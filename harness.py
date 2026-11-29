@@ -299,12 +299,17 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=()):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general=""):
     step = steps[index]
     analyse = step["kind"] == "analyse"
     lines = [
         "You are working on ticket #%d from the project board." % item["id"],
         'This is step %d of %d of the work on this ticket: "%s".' % (index + 1, len(steps), step["name"]),
+    ]
+    if general.strip():
+        # What the human wants every step to keep in mind comes first; the step's own instructions follow and build on it.
+        lines += ["", "# General instructions (they apply to every step of the work on this ticket)", general.strip()]
+    lines += [
         "",
         "# Your task in this step",
         step["prompt"],
@@ -463,7 +468,7 @@ def aider_command(prompt_file, kind, files=(), images=()):
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
-def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=()):
+def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general=""):
     """Runs Aider for one step.
 
     Returns (exit code or None if it was stopped, last output lines, reason it
@@ -472,7 +477,7 @@ def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(
     """
     prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
     with open(prompt_file, "w", encoding="utf-8") as handle:
-        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen))
+        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general))
     command = aider_command(prompt_file, steps[index]["kind"], conflicts, images)
     log("running: " + " ".join(shlex.quote(part) for part in command))
 
@@ -613,7 +618,7 @@ def step_verdict(answer):
 # --- One step ----------------------------------------------------------------
 
 
-def run_step(item, steps, index, max_returns, questions=False):
+def run_step(item, steps, index, max_returns, questions=False, general=""):
     """Runs one pipeline step for a claimed ticket and reports it.
 
     Returns "next" (the ticket moved on), "back" (it was sent back a step),
@@ -657,7 +662,7 @@ def run_step(item, steps, index, max_returns, questions=False):
             behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
             merged = git("rev-parse", "HEAD")
             images, unseen = fetch_attachments(item)
-            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts, images, unseen)
+            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
@@ -851,9 +856,10 @@ def main():
         raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
     max_returns = (pipeline or {}).get("max_returns") or 0
     questions = bool((pipeline or {}).get("questions"))
+    general = (pipeline or {}).get("general_prompt") or ""
     index = item.get("pipeline_step") or 0
     if index < len(steps):
-        outcome = run_step(item, steps, index, max_returns, questions)
+        outcome = run_step(item, steps, index, max_returns, questions, general)
         if outcome in ("gone", "asked"):
             return
         index += 1 if outcome == "next" else -1

@@ -887,6 +887,7 @@ const pipelineDialog = $('#pipeline-dialog');
 let pipelineDraft = []; // the steps as currently shown in the editor
 let pipelineMaxReturns = 0; // and the send-back limit shown there
 let pipelineQuestions = true; // and whether steps may ask the human a question
+let pipelineGeneral = ''; // and the general instructions that go in front of every step's own
 // Whose pipeline the editor shows: the one shared by all projects, or the current project's own.
 let pipelineScope = 'shared';
 let pipelineProject = ''; // the project the editor was opened for
@@ -901,6 +902,7 @@ function pipelineError(message) {
 function readPipelineDraft() {
   pipelineMaxReturns = Number($('#pipeline-form').elements.max_returns.value);
   pipelineQuestions = $('#pipeline-form').elements.questions.checked;
+  pipelineGeneral = $('#pipeline-form').elements.general_prompt.value;
   // A row shows either instructions or a command, depending on its kind; the one not shown is kept as it was.
   pipelineDraft = [...$('#pipeline-steps').children].map((row, index) => ({
     name: row.querySelector('[name=name]').value,
@@ -963,6 +965,7 @@ function renderPipelineDraft() {
   $('#pipeline-steps').replaceChildren(...rows);
   $('#pipeline-form').elements.max_returns.value = pipelineMaxReturns;
   $('#pipeline-form').elements.questions.checked = pipelineQuestions;
+  $('#pipeline-form').elements.general_prompt.value = pipelineGeneral;
 }
 
 const projectSettingsPath = (name) => `/api/projects/${encodeURIComponent(name)}/settings`;
@@ -986,6 +989,7 @@ async function loadPipelineEditor(scope) {
   pipelineDraft = pipeline.steps;
   pipelineMaxReturns = pipeline.max_returns;
   pipelineQuestions = pipeline.questions;
+  pipelineGeneral = pipeline.general_prompt;
   renderPipelineDraft();
   const form = $('#pipeline-form');
   form.elements.scope.value = scope;
@@ -1020,9 +1024,9 @@ async function savePipeline(steps) {
   pipelineError(null);
   try {
     if (pipelineScope === 'project') {
-      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions } });
+      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions, general_prompt: pipelineGeneral } });
     } else {
-      await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions });
+      await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions, general_prompt: pipelineGeneral });
     }
     await loadPipelineEditor(pipelineScope);
     refreshHarness();

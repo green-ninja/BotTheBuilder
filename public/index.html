@@ -334,6 +334,12 @@
       </label>
       <p id="pipeline-scope-hint" class="hint"></p>
       <p id="pipeline-error" class="form-error" role="alert" hidden></p>
+      <label>General instructions for every step
+        <textarea name="general_prompt" rows="5" maxlength="8000" placeholder="For example: You are a senior engineer on this project. Keep changes small and follow the existing style. Answer in English."></textarea>
+      </label>
+      <p class="hint">The model is given this text in every report and code step, followed by that step's own
+        "Instructions for this step". Put here what always applies, and keep the steps for what is specific to
+        each. Leave it empty if you do not need it. Test steps run a command and do not use it.</p>
       <ol id="pipeline-steps" class="pipeline-steps"></ol>
       <label>How often a ticket may be sent back a step
         <input name="max_returns" type="number" min="0" max="20" step="1" required>

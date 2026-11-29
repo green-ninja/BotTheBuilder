@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.22.0",
+    "version": "1.23.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.22.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.23.0" }, "paths": {} } } }
           }
         }
       }
@@ -800,7 +800,7 @@
       "get": {
         "tags": ["Harness"],
         "summary": "The pipeline",
-        "description": "The steps every ticket goes through when the harness works on it, in order. Each step is run by its own fresh harness container. A step of kind `analyse` asks the model for a written answer (a plan, a review, a QA report) and changes nothing; a step of kind `code` lets the model change the code; a step of kind `test` uses no model and runs a command instead (for example the project's tests). What a step produces is posted on the ticket as a comment, and that comment history plus the ticket's branch is all the next step is given.\n\nAny step after the first can find its requirements unmet and send the ticket back to the step before it, which then runs again. A test step whose command fails sends the ticket back to the nearest code step before it, and other steps skip over test steps when they send back; `max_returns` is how often that may happen per ticket. When it is used up the ticket moves on anyway and arrives in Review marked `pipeline_unresolved`.\n\nUntil a pipeline is saved, the built-in default applies (`is_default: true`): Plan, Check the plan against the codebase, Write the code, Review the code, Fix the review findings, Quality assurance.",
+        "description": "The steps every ticket goes through when the harness works on it, in order. Each step is run by its own fresh harness container. A step of kind `analyse` asks the model for a written answer (a plan, a review, a QA report) and changes nothing; a step of kind `code` lets the model change the code; a step of kind `test` uses no model and runs a command instead (for example the project's tests). What a step produces is posted on the ticket as a comment, and that comment history plus the ticket's branch is all the next step is given.\n\n`general_prompt` holds general instructions for the whole pipeline. The model is given them in every analyse and code step, followed by that step's own `prompt`, so what always applies is written once.\n\nAny step after the first can find its requirements unmet and send the ticket back to the step before it, which then runs again. A test step whose command fails sends the ticket back to the nearest code step before it, and other steps skip over test steps when they send back; `max_returns` is how often that may happen per ticket. When it is used up the ticket moves on anyway and arrives in Review marked `pipeline_unresolved`.\n\nUntil a pipeline is saved, the built-in default applies (`is_default: true`): Plan, Check the plan against the codebase, Write the code, Review the code, Fix the review findings, Quality assurance.",
         "responses": {
           "200": {
             "description": "The pipeline in force",
@@ -816,7 +816,7 @@
       "put": {
         "tags": ["Harness"],
         "summary": "Define the pipeline",
-        "description": "Replaces the whole pipeline with the given steps (1 to 12) and the send-back limit `max_returns` (0 to 20; 3 if left out). `{\"steps\": null}` puts the built-in default back. A `test` step needs a `command` instead of a `prompt`, and a code step somewhere before it (422 otherwise). The new pipeline applies from the next step that starts; a ticket that is part-way through continues at the same position in the new list, and is handed over for review if the new list is shorter than where it stands.\n\nThe first `code` step of a pipeline must produce a change or it fails; later `code` steps may find nothing to do. An `analyse` step fails if the model writes no answer.",
+        "description": "Replaces the whole pipeline with the given steps (1 to 12), the send-back limit `max_returns` (0 to 20; 3 if left out), the `questions` switch and the general instructions `general_prompt` (none if left out). `{\"steps\": null}` puts the built-in default back. A `test` step needs a `command` instead of a `prompt`, and a code step somewhere before it (422 otherwise). The new pipeline applies from the next step that starts; a ticket that is part-way through continues at the same position in the new list, and is handed over for review if the new list is shorter than where it stands.\n\nThe first `code` step of a pipeline must produce a change or it fails; later `code` steps may find nothing to do. An `analyse` step fails if the model writes no answer.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1143,7 +1143,7 @@
             "description": "The steps, in order",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "required": ["steps", "max_returns", "questions"], "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "description": "How often one ticket may be sent back a step; 0 means never" }, "questions": { "type": "boolean", "description": "Whether a step may ask the human a question (POST /api/agent/items/{id}/question) instead of guessing" } } },
+                "schema": { "type": "object", "required": ["steps", "max_returns", "questions", "general_prompt"], "properties": { "general_prompt": { "type": "string", "maxLength": 8000, "description": "General instructions: text the model is given in every analyse and code step, in front of that step's own `prompt`. Empty if there are none. Test steps do not use it" }, "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "description": "How often one ticket may be sent back a step; 0 means never" }, "questions": { "type": "boolean", "description": "Whether a step may ask the human a question (POST /api/agent/items/{id}/question) instead of guessing" } } },
                 "example": { "steps": [{ "name": "Plan", "kind": "analyse", "prompt": "Write an implementation plan for the ticket. Do not write code." }, { "name": "Write the code", "kind": "code", "prompt": "Implement the ticket by following the plan from the previous step." }], "max_returns": 3 }
               }
             }
@@ -1465,11 +1465,12 @@
       "Pipeline": {
         "type": "object",
         "description": "The pipeline in force.",
-        "required": ["steps", "max_returns", "questions", "is_default"],
+        "required": ["steps", "max_returns", "questions", "general_prompt", "is_default"],
         "properties": {
           "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" }, "description": "The steps in the order they run" },
           "max_returns": { "type": "integer", "minimum": 0, "maximum": 20, "description": "How often one ticket may be sent back a step. When it is used up, a step that is not satisfied lets the ticket move on, marked unresolved. 0: steps never send back" },
           "questions": { "type": "boolean", "description": "Whether a model step may ask the human a question when it cannot go on without a decision. The ticket then waits for the answer" },
+          "general_prompt": { "type": "string", "maxLength": 8000, "description": "General instructions: text the model is given in every analyse and code step, in front of that step's own `prompt`. Empty if there are none. Test steps do not use it" },
           "is_default": { "type": "boolean", "description": "true while the built-in default pipeline is in force" }
         }
       },
@@ -1480,7 +1481,8 @@
         "properties": {
           "steps": { "type": ["array", "null"], "items": { "$ref": "#/components/schemas/PipelineStep" }, "minItems": 1, "maxItems": 12, "description": "The new steps, or null to restore the default (steps and limit)" },
           "max_returns": { "type": "integer", "minimum": 0, "maximum": 20, "default": 3, "description": "How often one ticket may be sent back a step; 3 if left out" },
-          "questions": { "type": "boolean", "default": true, "description": "Whether steps may ask the human a question; true if left out" }
+          "questions": { "type": "boolean", "default": true, "description": "Whether steps may ask the human a question; true if left out" },
+          "general_prompt": { "type": "string", "maxLength": 8000, "default": "", "description": "General instructions for every analyse and code step, combined with each step's own `prompt`; none if left out" }
         }
       },
       "StepRequest": {
@@ -1604,7 +1606,7 @@
           "base_branch": { "type": ["string", "null"], "description": "Own base branch; an empty string means the branch checked out in the repository" },
           "read_files": { "type": ["string", "null"], "description": "Own comma-separated read-only context files" },
           "aider_args": { "type": ["string", "null"], "description": "Own extra Aider arguments" },
-          "pipeline": { "type": ["object", "null"], "description": "Own pipeline", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer" } } },
+          "pipeline": { "type": ["object", "null"], "description": "Own pipeline", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer" }, "questions": { "type": "boolean" }, "general_prompt": { "type": "string" } } },
           "shared": { "type": "object", "description": "The shared values these fall back to", "properties": { "base_branch": { "type": "string" }, "read_files": { "type": "string" }, "aider_args": { "type": "string" }, "pipeline": { "$ref": "#/components/schemas/Pipeline" } } }
         }
       },
@@ -1615,7 +1617,7 @@
           "base_branch": { "type": ["string", "null"], "maxLength": 200 },
           "read_files": { "type": ["string", "null"], "maxLength": 1000 },
           "aider_args": { "type": ["string", "null"], "maxLength": 2000 },
-          "pipeline": { "type": ["object", "null"], "description": "`{steps, max_returns}` as for PUT /api/harness/pipeline, or null", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "minimum": 0, "maximum": 20 } } }
+          "pipeline": { "type": ["object", "null"], "description": "`{steps, max_returns, questions, general_prompt}` as for PUT /api/harness/pipeline, or null", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "minimum": 0, "maximum": 20 } } }
         }
       },
       "Changes": {
@@ -1853,7 +1855,7 @@
     "examples": {
       "ProjectSettings": {
         "summary": "A project with its own base branch",
-        "value": { "project": "my-project", "base_branch": "develop", "read_files": null, "aider_args": null, "pipeline": null, "shared": { "base_branch": "", "read_files": "docs/CONVENTIONS.md", "aider_args": "", "pipeline": { "steps": [{ "name": "Write the code", "kind": "code", "prompt": "Implement the ticket." }], "max_returns": 3, "questions": true, "is_default": false } } }
+        "value": { "project": "my-project", "base_branch": "develop", "read_files": null, "aider_args": null, "pipeline": null, "shared": { "base_branch": "", "read_files": "docs/CONVENTIONS.md", "aider_args": "", "pipeline": { "steps": [{ "name": "Write the code", "kind": "code", "prompt": "Implement the ticket." }], "max_returns": 3, "questions": true, "general_prompt": "", "is_default": false } } }
       },
       "ItemBacklog": {
         "summary": "A new item in Backlog",

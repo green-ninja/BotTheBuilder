@@ -225,6 +225,11 @@ you define the steps. The built-in default is:
   ("Step 3/6 · Write the code ..."), and those comments plus the ticket's
   branch are all the next step is given. So the reviewer in step 4 really is a
   fresh pair of eyes, and you can read on the ticket what every step did.
+- **General instructions** at the top of the Pipeline editor apply to every
+  step: the model is given them first, then the step's own instructions. Write
+  there what always holds (the role to take, the style to follow, the language
+  to answer in) and keep each step's instructions for what only that step
+  does.
 - To change the steps, press **Pipeline** in the Harness box: rename, reorder,
   add or remove steps, choose each step's kind and write its instructions.
   "Reset to the default steps" brings the six above back. A single code step

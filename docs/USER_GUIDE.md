@@ -346,6 +346,15 @@ the ticket's branch.
 
 **To change the pipeline,** press **Pipeline** in the Harness box.
 
+- **General instructions for every step** is the field at the top. What you
+  write there is given to the model in every Report and Code step, directly
+  before that step's own instructions; the two together are what the step is
+  told. Use it for what always applies: who the model should be ("a careful
+  senior engineer on this project"), ground rules ("keep changes small, follow
+  the existing style, never add dependencies"), the language to answer in.
+  Then each step's instructions only need to say what that step does. Leave
+  the field empty if you do not need it. Test steps run a command and ignore
+  it. A project with its own pipeline has its own general instructions.
 - Each step has a **name**, a **kind** and **instructions**.
   - Kind "Report" means the step reads and writes an answer, which becomes its
     comment on the ticket. It changes no code. Use it for planning, checking,

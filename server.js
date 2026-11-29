@@ -445,6 +445,18 @@ export function validateMaxReturns(value) {
   return value;
 }
 
+const MAX_GENERAL_PROMPT = 8000;
+
+/**
+ * Checks the general instructions of a pipeline: text that every model step
+ * is given in front of its own instructions. Empty if left out.
+ */
+export function validateGeneralPrompt(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string' || value.length > MAX_GENERAL_PROMPT) throw new HttpError(422, `general_prompt must be text of at most ${MAX_GENERAL_PROMPT} characters`);
+  return value.trim();
+}
+
 /** Checks the switch that lets steps ask the human a question. On unless switched off. */
 export function validateQuestions(value) {
   if (value === undefined) return true;
@@ -491,7 +503,7 @@ export function loadProjectSettings(db, project) {
   }
   const settings = Object.fromEntries(PROJECT_FIELDS.map((name) => [name, typeof own[name] === 'string' ? own[name] : null]));
   const steps = own.pipeline?.steps;
-  settings.pipeline = Array.isArray(steps) && steps.length > 0 ? { steps, max_returns: own.pipeline.max_returns ?? DEFAULT_MAX_RETURNS, questions: own.pipeline.questions ?? true } : null;
+  settings.pipeline = Array.isArray(steps) && steps.length > 0 ? { steps, max_returns: own.pipeline.max_returns ?? DEFAULT_MAX_RETURNS, questions: own.pipeline.questions ?? true, general_prompt: own.pipeline.general_prompt ?? '' } : null;
   return settings;
 }
 
@@ -506,7 +518,7 @@ function saveProjectSettings(db, project, body) {
   if (body.pipeline !== undefined) {
     const pipeline = body.pipeline;
     if (pipeline !== null && (typeof pipeline !== 'object' || Array.isArray(pipeline))) throw new HttpError(422, 'pipeline must be an object with steps and max_returns, or null to use the shared pipeline');
-    next.pipeline = pipeline === null ? null : { steps: validatePipeline(pipeline.steps), max_returns: validateMaxReturns(pipeline.max_returns), questions: validateQuestions(pipeline.questions) };
+    next.pipeline = pipeline === null ? null : { steps: validatePipeline(pipeline.steps), max_returns: validateMaxReturns(pipeline.max_returns), questions: validateQuestions(pipeline.questions), general_prompt: validateGeneralPrompt(pipeline.general_prompt) };
   }
   let all = {};
   try {
@@ -533,12 +545,12 @@ export function loadPipeline(db, project = '') {
     // Version 1.6 stored just the list of steps.
     const steps = Array.isArray(stored) ? stored : stored?.steps;
     if (Array.isArray(steps) && steps.length > 0) {
-      return { steps, max_returns: stored.max_returns ?? DEFAULT_MAX_RETURNS, questions: stored.questions ?? true, is_default: false };
+      return { steps, max_returns: stored.max_returns ?? DEFAULT_MAX_RETURNS, questions: stored.questions ?? true, general_prompt: stored.general_prompt ?? '', is_default: false };
     }
   } catch {
     // Unreadable setting: fall back to the default.
   }
-  return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, questions: true, is_default: true };
+  return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, questions: true, general_prompt: '', is_default: true };
 }
 
 /**
@@ -1557,9 +1569,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   });
 
   app.put('/api/harness/pipeline', (req, res) => {
-    const { steps, max_returns, questions } = bodyOf(req);
+    const { steps, max_returns, questions, general_prompt } = bodyOf(req);
     // steps: null puts the built-in default pipeline (and its send-back limit) back.
-    const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns), questions: validateQuestions(questions) });
+    const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns), questions: validateQuestions(questions), general_prompt: validateGeneralPrompt(general_prompt) });
     db.setSetting('harness_pipeline', stored);
     res.json(loadPipeline(db));
   });
@@ -1672,8 +1684,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.get('/api/agent/pipeline', (req, res) => {
     // ?project= gives the pipeline for tickets of that project, which may have its own.
-    const { steps, max_returns, questions } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
-    res.json({ steps, max_returns, questions });
+    const { steps, max_returns, questions, general_prompt } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
+    res.json({ steps, max_returns, questions, general_prompt });
   });
 
   app.post('/api/agent/items/:id/step', (req, res) => {

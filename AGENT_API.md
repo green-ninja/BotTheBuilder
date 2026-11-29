@@ -288,7 +288,11 @@ If you want to work step by step, the item tells you where it stands:
 
 - `GET /api/agent/pipeline?project=<the item's project>` returns the steps
   for that item, in order (a project can have its own pipeline; without
-  `project` you get the shared one). Each has a `name`, a
+  `project` you get the shared one). It also returns `general_prompt`: the
+  human's general instructions, which apply to every `analyse` and `code`
+  step. Follow them in each step, together with that step's own `prompt`;
+  where the two differ, the step's `prompt` is the more specific one.
+  Each step has a `name`, a
   `kind` and, depending on the kind, a `prompt` or a `command`:
   - `analyse`: write an answer, change nothing. `prompt` has the human's
     instructions.

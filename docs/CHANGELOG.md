@@ -3,6 +3,35 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) General instructions for the whole pipeline
+
+Requested directly by the human, so there is no ticket id: "I want to have, on
+top of it, a general system prompt section that will be combined with pipeline
+step specific system prompt".
+
+What changed:
+
+- A pipeline has `general_prompt`: general instructions that the model is
+  given in every analyse and code step, directly before that step's own
+  instructions. Empty by default; at most 8000 characters. Test steps do not
+  use it.
+- `GET` and `PUT /api/harness/pipeline`, a project's own pipeline in
+  `/api/projects/{name}/settings`, and `GET /api/agent/pipeline` carry it.
+- The Pipeline editor has the field "General instructions for every step" at
+  the top.
+- `harness.py` puts it into each step's prompt as its own section.
+- API version is now 1.23.0.
+
+Files touched:
+
+- `server.js` (`validateGeneralPrompt`, `loadPipeline`,
+  `loadProjectSettings`, `saveProjectSettings`, the pipeline routes),
+  `harness.py` (`build_prompt`, `run_aider`, `run_step`, `main`)
+- `public/index.html`, `public/app.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Images and videos can be attached to tickets
 
 Requested directly by the human, so there is no ticket id: "I want to add

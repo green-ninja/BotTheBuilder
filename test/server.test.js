@@ -2587,7 +2587,7 @@ test('a project can have its own base branch, context files, Aider arguments and
   await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint' });
   const sharedSteps = [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Build', kind: 'code', prompt: 'Build it.' }];
   await human('PUT', '/api/harness/pipeline', { steps: sharedSteps, max_returns: 2 });
-  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, questions: true, is_default: false } };
+  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', is_default: false } };
 
   // Nothing of its own yet: everything is as shared.
   const initial = await human('GET', '/api/projects/alpha/settings');
@@ -2617,15 +2617,15 @@ test('a project can have its own base branch, context files, Aider arguments and
 
   const saved = await human('PATCH', '/api/projects/alpha/settings', { base_branch: 'main', aider_args: ' --test-cmd "make test" ', pipeline: { steps: ownSteps } });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3, questions: true }, shared });
+  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '' }, shared });
   assert.deepEqual((await human('GET', '/api/projects/beta/settings')).data.pipeline, null, 'another project is not affected');
   assert.deepEqual((await human('GET', '/api/harness/pipeline')).data.steps, sharedSteps, 'nor is the shared pipeline');
 
   // Each ticket goes through the pipeline of its own project.
   const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
   const b = (await human('POST', '/api/items', { title: 'In beta', project: 'beta', priority: 9 })).data.id;
-  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true });
-  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true });
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '' });
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '' });
   assert.deepEqual((await agent('GET', '/pipeline')).data.steps, sharedSteps);
   assert.deepEqual((await agent('GET', '/pipeline?project=never-heard-of')).data.steps, sharedSteps);
   assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Just do it', 'Unit tests'], 'the board shows the steps of the project on screen');
@@ -2663,6 +2663,13 @@ test('a project can have its own base branch, context files, Aider arguments and
   await human('GET', `/api/items/${b}/changes`);
   assert.deepEqual(launcher.diffs.at(-1), { repo: 'beta', ticket: b, base: 'develop' });
 
+  // A project's own pipeline has its own general instructions; the shared ones do not leak into it, nor the other way.
+  await human('PUT', '/api/harness/pipeline', { steps: sharedSteps, max_returns: 2, general_prompt: 'Shared rules.' });
+  assert.equal((await agent('GET', '/pipeline?project=alpha')).data.general_prompt, '');
+  await human('PATCH', '/api/projects/alpha/settings', { pipeline: { steps: ownSteps, general_prompt: ' Rules for alpha only. ' } });
+  assert.deepEqual([(await agent('GET', '/pipeline?project=alpha')).data.general_prompt, (await agent('GET', '/pipeline?project=beta')).data.general_prompt], ['Rules for alpha only.', 'Shared rules.']);
+  assert.equal((await human('PATCH', '/api/projects/alpha/settings', { pipeline: { steps: ownSteps, general_prompt: 7 } })).status, 422);
+
   // null gives a setting back to the shared value; with nothing left, nothing is stored for the project.
   const reset = await human('PATCH', '/api/projects/alpha/settings', { base_branch: null, aider_args: null, pipeline: null });
   assert.deepEqual([reset.data.base_branch, reset.data.aider_args, reset.data.pipeline], [null, null, null]);
@@ -2693,7 +2700,7 @@ test('the pipeline is the default six steps until the human defines their own', 
     ],
   );
   assert.deepEqual([initial.data.max_returns, DEFAULT_MAX_RETURNS], [3, 3], 'a ticket may be sent back a step three times by default');
-  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true }, 'the agent reads the same steps');
+  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true, general_prompt: '' }, 'the agent reads the same steps');
   assert.equal(initial.data.questions, true, 'steps may ask the human a question unless that is switched off');
 
   const step = { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' };
@@ -2719,6 +2726,9 @@ test('the pipeline is the default six steps until the human defines their own', 
     [{ steps: [step], max_returns: 21 }, /max_returns/],
     [{ steps: [step], max_returns: 1.5 }, /max_returns/],
     [{ steps: [step], max_returns: '2' }, /max_returns/],
+    [{ steps: [step], general_prompt: 5 }, /general_prompt must be text of at most 8000 characters/],
+    [{ steps: [step], general_prompt: ['a'] }, /general_prompt must be text/],
+    [{ steps: [step], general_prompt: 'x'.repeat(8001) }, /general_prompt must be text of at most 8000 characters/],
     [{ steps: [step], questions: 'no' }, /questions must be true/],
     [{ steps: [step], questions: 0 }, /questions must be true/],
   ];
@@ -2735,8 +2745,16 @@ test('the pipeline is the default six steps until the human defines their own', 
   ];
   const saved = await human('PUT', '/api/harness/pipeline', { steps: mine });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.data, { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think first.\nThen write it down.' }, step], max_returns: 3, questions: true, is_default: false });
+  assert.deepEqual(saved.data, { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think first.\nThen write it down.' }, step], max_returns: 3, questions: true, general_prompt: '', is_default: false });
   assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, questions: false })).data.questions, false);
+  // General instructions: text every model step is given in front of its own instructions.
+  const general = 'You are a careful senior engineer.\nKeep changes small.';
+  const withGeneral = await human('PUT', '/api/harness/pipeline', { steps: mine, general_prompt: `  ${general}\n\n` });
+  assert.deepEqual([withGeneral.status, withGeneral.data.general_prompt], [200, general], 'stored without the surrounding blank space');
+  assert.equal((await human('GET', '/api/harness/pipeline')).data.general_prompt, general);
+  assert.equal((await agent('GET', '/pipeline')).data.general_prompt, general, 'the agent is given it with the steps');
+  assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine })).data.general_prompt, '', 'saving the pipeline without it removes it: the pipeline is replaced as a whole');
+  await human('PUT', '/api/harness/pipeline', { steps: mine, questions: false, general_prompt: general });
   assert.equal((await agent('GET', '/pipeline')).data.questions, false, 'the agent is told whether it may ask');
   assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 0 })).data.max_returns, 0, 'sending back can be switched off');
   assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 7 })).data.max_returns, 7);
@@ -2746,7 +2764,7 @@ test('the pipeline is the default six steps until the human defines their own', 
   assert.equal((await agent('PUT', '/pipeline', { steps: mine })).status, 404, 'the agent cannot change the pipeline');
 
   const reset = await human('PUT', '/api/harness/pipeline', { steps: null });
-  assert.deepEqual([reset.data.is_default, reset.data.steps.length, reset.data.max_returns, reset.data.questions], [true, 6, 3, true]);
+  assert.deepEqual([reset.data.is_default, reset.data.steps.length, reset.data.max_returns, reset.data.questions, reset.data.general_prompt], [true, 6, 3, true, '']);
 });
 
 test('pipeline steps are completed one at a time, in order, and recorded on the ticket', async (t) => {
@@ -3776,13 +3794,16 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
 
   // A ticket of a project with its own pipeline goes through that one: here a single step, so one run hands it over.
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
-  await human('PATCH', '/api/projects/alpha/settings', { pipeline: { steps: [{ name: 'Only step', kind: 'code', prompt: 'Do it.' }], max_returns: 0 } });
+  assert.doesNotMatch(stubCalls().at(-1).prompt, /# General instructions/, 'a pipeline without general instructions adds no such section');
+  await human('PATCH', '/api/projects/alpha/settings', { pipeline: { steps: [{ name: 'Only step', kind: 'code', prompt: 'Do it.' }], max_returns: 0, general_prompt: 'ALWAYS-APPLIES: keep it small.\nAnswer in English.' } });
   const own = await itemIn('To Do', { title: 'Own pipeline', project: 'alpha' });
   await ok();
   ticket = await item(own);
   assert.equal(ticket.status, 'Review');
   assert.match(ticket.comments.at(-2).body, /^\*\*Step 1\/1 · Only step\*\*/);
   assert.match(stubCalls().at(-1).prompt, /This is step 1 of 1 of the work on this ticket: "Only step"\./);
+  // The general instructions of the pipeline come first, the step's own instructions right after them.
+  assert.match(stubCalls().at(-1).prompt, /\n# General instructions \(they apply to every step of the work on this ticket\)\nALWAYS-APPLIES: keep it small\.\nAnswer in English\.\n\n# Your task in this step\nDo it\.\n/);
 
   // A step that cannot go on without a decision asks. The ticket waits; nothing is reported, pushed or repeated.
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
