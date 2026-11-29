@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
+import { reconcileNotice } from '../public/notice.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
@@ -1260,6 +1261,32 @@ test('a drop on a filtered board lands next to the visible neighbour in the full
   assert.equal(fullColumnIndex(column, [11, 13], 2), 4, 'directly below visible #13, above hidden #14');
   assert.equal(fullColumnIndex(column, [], 0), 5, 'nothing visible: bottom of the column');
   assert.equal(fullColumnIndex([], [], 0), 0, 'empty column');
+});
+
+test('the warning line can be closed, stays closed while it says the same, and returns when there is something new', () => {
+  const stopped = 'The Aider harness stopped with an error (exit code 143) and will not start again by itself.';
+  const other = 'The Aider harness is not ready, so tickets in To Do are not picked up.';
+  // Nothing closed: a message is shown, no message is not.
+  assert.deepEqual(reconcileNotice(stopped, '', 'exited'), { show: true, dismissed: '' });
+  assert.deepEqual(reconcileNotice('', '', 'idle'), { show: false, dismissed: '' });
+  // Closed: it stays away for as long as it says the same thing, look after look, and across a reload.
+  assert.deepEqual(reconcileNotice(stopped, stopped, 'exited'), { show: false, dismissed: stopped });
+  // A server that has just restarted does not know the harness state yet and says nothing for a moment: that is not "over".
+  assert.deepEqual(reconcileNotice('', stopped, 'unknown'), { show: false, dismissed: stopped });
+  // Something else to say: shown, and the old closing is forgotten.
+  assert.deepEqual(reconcileNotice(other, stopped, 'needs_config'), { show: true, dismissed: '' });
+  assert.deepEqual(reconcileNotice(`${stopped} A ticket is waiting for your answer to a question: #7.`, stopped, 'exited'), { show: true, dismissed: '' });
+  // The trouble is over (the human pressed Start): forgotten, so the same words are shown if it happens again.
+  assert.deepEqual(reconcileNotice('', stopped, 'running'), { show: false, dismissed: '' });
+  assert.deepEqual(reconcileNotice(stopped, '', 'exited'), { show: true, dismissed: '' });
+
+  // The page has the button inside the line, and the script wires it up and keeps the choice in the browser.
+  const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(html, /<div id="harness-notice" class="notice" role="status" hidden>\s*<span id="harness-notice-text"><\/span>\s*<button type="button" id="harness-notice-close" class="icon" aria-label="Close this message"/);
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(script, /\$\('#harness-notice-close'\)\.addEventListener\('click', dismissNotice\)/);
+  assert.match(script, /reconcileNotice\(message, dismissedNotice, harness\.state\)/);
+  assert.match(script, /localStorage\.setItem\(NOTICE_DISMISSED_KEY, message\)/);
 });
 
 test('the filter form in index.html has exactly the fields the filter logic expects', () => {

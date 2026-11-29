@@ -3,6 +3,30 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The warning line can be closed
+
+Requested directly by the human, so there is no ticket id: "warning messages
+... cannot be removed once they appear. Add a little X that can be clicked to
+remove such messages".
+
+What changed:
+
+- The yellow line under the top bar has a "×" that closes it. A closed
+  message stays closed, across reloads, while it would say the same thing; it
+  returns when it has something else to say, or when the same thing happens
+  again after having been resolved.
+- Closing hides the message only. The state of the harness does not change.
+- New file `public/notice.js` with the decision (`reconcileNotice`), kept
+  free of the DOM so that it is tested.
+- No change to the API.
+
+Files touched:
+
+- `public/notice.js` (new), `public/index.html`, `public/app.js`
+  (`dismissNotice`, `rememberDismissed`, `renderHarness`),
+  `public/style.css`, `test/server.test.js`
+- `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The search and filter bar can be hidden
 
 Requested directly by the human, so there is no ticket id: "I want search and

@@ -2,6 +2,7 @@
 // innerHTML), because titles, comments and file names may come from an agent.
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
+import { reconcileNotice } from './notice.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
@@ -869,6 +870,31 @@ function harnessTrouble(harness) {
   return '';
 }
 
+// The warning line the human has closed with its "×". Kept in this browser, so that a reload does not bring it back.
+const NOTICE_DISMISSED_KEY = 'botthebuilder.notice-dismissed';
+let dismissedNotice = '';
+try {
+  dismissedNotice = localStorage.getItem(NOTICE_DISMISSED_KEY) ?? '';
+} catch {
+  // Private mode, or storage switched off.
+}
+
+function rememberDismissed(message) {
+  if (message === dismissedNotice) return;
+  dismissedNotice = message;
+  try {
+    localStorage.setItem(NOTICE_DISMISSED_KEY, message);
+  } catch {
+    // Not remembered beyond this page, then.
+  }
+}
+
+/** Closes the warning line. It stays closed until it has something else to say. */
+function dismissNotice() {
+  rememberDismissed($('#harness-notice-text').textContent);
+  $('#harness-notice').hidden = true;
+}
+
 function renderHarness(harness) {
   const box = $('#harness');
   const notice = $('#harness-notice');
@@ -881,8 +907,11 @@ function renderHarness(harness) {
   box.hidden = !harness.configured; // servers without a launcher have no harness to show
   notice.hidden = true;
   if (!harness.configured) return;
-  notice.textContent = harnessNotice(harness);
-  notice.hidden = notice.textContent === '';
+  const message = harnessNotice(harness);
+  const decided = reconcileNotice(message, dismissedNotice, harness.state);
+  rememberDismissed(decided.dismissed);
+  $('#harness-notice-text').textContent = message;
+  notice.hidden = !decided.show;
   const { label, tone } = describeHarness(harness);
   const state = $('#harness-state');
   state.textContent = `Harness: ${label}`;
@@ -1588,6 +1617,7 @@ $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 
+$('#harness-notice-close').addEventListener('click', dismissNotice);
 $('#filters-toggle').addEventListener('click', toggleFilters);
 filterForm.addEventListener('input', applyFilters);
 filterForm.addEventListener('submit', (event) => event.preventDefault());

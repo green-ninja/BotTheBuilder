@@ -594,12 +594,25 @@ textarea {
 
 /* Says why waiting tickets are not being picked up by the harness. */
 .notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
   margin: 0;
   padding: 8px 16px;
   border-bottom: 1px solid var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-text);
   overflow-wrap: anywhere;
+}
+
+.notice span {
+  flex: 1;
+}
+
+/* The "×" that closes the line. */
+.notice button.icon {
+  flex: none;
+  color: inherit;
 }
 
 /* --- Filter bar ------------------------------------------------------------ */

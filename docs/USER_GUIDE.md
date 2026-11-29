@@ -511,6 +511,17 @@ themselves, a yellow line under the top bar says why and what to do: the
 harness is not set up, it stopped with an error, you stopped it, or
 Auto-start is off.
 
+Once you have read it you can close the line with the **×** at its right end.
+
+- Closing only hides the message. It changes nothing about the harness: one
+  that has stopped stays stopped until you press **Start**, and the status
+  text in the Harness box still says so.
+- The message stays closed, also after reloading the page, for as long as it
+  would say the same thing.
+- It comes back when there is something new to say (a different problem, or a
+  ticket that waits for your answer), and when the same thing happens again
+  after it had been resolved.
+
 The status text tells you where things stand:
 
 | Status | Meaning |

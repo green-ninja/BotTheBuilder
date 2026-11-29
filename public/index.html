@@ -35,7 +35,10 @@
     </nav>
   </header>
 
-  <p id="harness-notice" class="notice" role="status" hidden></p>
+  <div id="harness-notice" class="notice" role="status" hidden>
+    <span id="harness-notice-text"></span>
+    <button type="button" id="harness-notice-close" class="icon" aria-label="Close this message" title="Close this message. It only hides the message: a harness that has stopped stays stopped until you press Start.">&times;</button>
+  </div>
 
   <form id="filters" class="filters" aria-label="Filter tickets">
     <label>Search
