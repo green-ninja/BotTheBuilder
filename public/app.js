@@ -22,7 +22,7 @@ const docsChecked = $('#docs-checked');
 let items = []; // last board snapshot: everything the server sent, before filtering
 let boardText = ''; // raw JSON of that snapshot, for change detection
 let draggingId = null;
-// What the filter bar currently says. Not stored anywhere: every page load
+// What the filter bar currently says. The filters are not stored anywhere: every page load
 // starts unfiltered, with archived tickets hidden.
 let filters = { ...DEFAULT_FILTERS };
 let pipelineSteps = []; // names and kinds of the pipeline steps, for the step badge on cards
@@ -198,6 +198,43 @@ function renderBoard() {
   const filtering = activeFilterCount(filters) > 0;
   $('#clear-filters').disabled = !filtering;
   $('#filter-summary').textContent = filtering ? `Showing ${shown.length} of ${items.length} tickets` : '';
+  renderFiltersToggle();
+}
+
+// Whether the search and filter bar is shown. A preference of this browser, kept between visits. (The filters
+// themselves are not kept: every visit starts unfiltered.) Storage may be unavailable; then it is simply shown.
+const FILTERS_SHOWN_KEY = 'botthebuilder.filters-shown';
+let filtersShown = true;
+try {
+  filtersShown = localStorage.getItem(FILTERS_SHOWN_KEY) !== 'no';
+} catch {
+  // Private mode, or storage switched off.
+}
+
+/**
+ * Shows or hides the filter bar and keeps its button in step. While the bar
+ * is hidden the button says how many filters are in force, so that tickets
+ * are never missing from the board without a visible reason.
+ */
+function renderFiltersToggle() {
+  const active = activeFilterCount(filters);
+  const button = $('#filters-toggle');
+  filterForm.hidden = !filtersShown;
+  button.setAttribute('aria-expanded', String(filtersShown));
+  button.textContent = `${active > 0 ? `Filters (${active})` : 'Filters'} ${filtersShown ? '▴' : '▾'}`;
+  button.classList.toggle('filtering', active > 0);
+  button.title = `${filtersShown ? 'Hide' : 'Show'} the search and filter bar${active > 0 ? `. ${active} filter${active === 1 ? ' is' : 's are'} in force.` : ''}`;
+}
+
+function toggleFilters() {
+  filtersShown = !filtersShown;
+  try {
+    localStorage.setItem(FILTERS_SHOWN_KEY, filtersShown ? 'yes' : 'no');
+  } catch {
+    // Not remembered, then.
+  }
+  renderFiltersToggle();
+  if (filtersShown) filterForm.elements.text.focus();
 }
 
 /** Reads the filter bar and shows the matching tickets. */
@@ -1551,6 +1588,7 @@ $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 
+$('#filters-toggle').addEventListener('click', toggleFilters);
 filterForm.addEventListener('input', applyFilters);
 filterForm.addEventListener('submit', (event) => event.preventDefault());
 $('#clear-filters').addEventListener('click', () => {
@@ -1630,6 +1668,7 @@ moveForm.addEventListener('submit', (event) => {
 });
 
 buildBoard();
+renderFiltersToggle();
 refresh();
 setInterval(() => {
   if (!document.hidden) refresh();

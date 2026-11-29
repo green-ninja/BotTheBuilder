@@ -1270,6 +1270,15 @@ test('the filter form in index.html has exactly the fields the filter logic expe
   const options = [...form.matchAll(/<option value="(\w+)"/g)].map((match) => match[1]);
   assert.deepEqual(options, ['active', 'archived', 'all']);
   assert.equal(options[0], DEFAULT_FILTERS.archived, 'archived tickets are hidden by default');
+
+  // The bar can be hidden with a button in the top bar. The button names the bar it controls, the bar starts out
+  // shown, and the script keeps the choice for the next visit and says on the button how many filters are in force.
+  assert.match(html, /<button type="button" id="filters-toggle" aria-controls="filters" aria-expanded="true">Filters<\/button>/);
+  assert.doesNotMatch(html.match(/<form id="filters"[^>]*>/)[0], /hidden/);
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(script, /filterForm\.hidden = !filtersShown;/);
+  assert.match(script, /localStorage\.setItem\(FILTERS_SHOWN_KEY, filtersShown \? 'yes' : 'no'\)/);
+  assert.match(script, /active > 0 \? `Filters \(\$\{active\}\)` : 'Filters'/);
 });
 
 // --- Harness: supervision in botthebuilder -------------------------------------------

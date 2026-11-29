@@ -3,6 +3,26 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The search and filter bar can be hidden
+
+Requested directly by the human, so there is no ticket id: "I want search and
+filter section to be hideable like a toggle / dropdown".
+
+What changed:
+
+- A **Filters** button in the top bar hides and shows the filter bar. The
+  choice is remembered in the browser (`localStorage`); the filters
+  themselves are still not remembered.
+- While filters are in force the button is highlighted and shows their
+  number, also when the bar is hidden.
+- No change to the API.
+
+Files touched:
+
+- `public/index.html`, `public/app.js` (`toggleFilters`,
+  `renderFiltersToggle`), `public/style.css`, `test/server.test.js`
+- `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) General instructions for the whole pipeline
 
 Requested directly by the human, so there is no ticket id: "I want to have, on

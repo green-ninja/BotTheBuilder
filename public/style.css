@@ -614,6 +614,14 @@ textarea {
   background: var(--surface);
 }
 
+/* The button that shows and hides the filter bar: marked while filters are in force. */
+#filters-toggle.filtering {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
 .filters label {
   margin: 0;
 }

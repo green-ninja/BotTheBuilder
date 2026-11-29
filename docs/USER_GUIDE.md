@@ -39,7 +39,8 @@ agent claims or submits something. You never need to reload.
   harness is doing, with **Auto-start**, **Start**, **Stop** and **Log** (see
   "Letting Aider do the work").
 - **Filter bar:** the row under the top bar. It narrows down which tickets
-  the board shows (see "Filtering the board").
+  the board shows (see "Filtering the board"). The **Filters** button in the
+  top bar hides and shows it.
 - **Board:** five columns. Each shows how many cards it holds, or for example
   "3 of 7" when filters hide some of them.
 - **Card:** the title, a priority badge such as `P1`, and the ticket number.
@@ -589,6 +590,16 @@ can take many minutes. Two places show what the steps cost:
 The filter bar under the top bar decides which tickets are shown. Filters only
 change what you see; they never change a ticket. They apply as you type, and
 you can combine them: a ticket is shown only if it matches all of them.
+
+**Hiding the bar.** If you do not need it, press **Filters** in the top bar:
+the bar folds away and the board moves up. Press it again to bring the bar
+back; the cursor then sits in the search field. Your choice is remembered in
+this browser for the next visit.
+
+Hiding the bar does not switch filters off. While filters are in force the
+button is highlighted and says how many, for example **Filters (2)**, so you
+can always tell why the board shows fewer tickets. Open the bar to change or
+clear them.
 
 | Filter | Shows tickets... |
 | --- | --- |
