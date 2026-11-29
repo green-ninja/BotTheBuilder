@@ -3,6 +3,37 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Merge conflicts can be handed back to the agent
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Eighth of ten.
+
+What changed:
+
+- The merge script reports a conflict with its own exit code (6) and names
+  the conflicting files. The launcher and the server pass that on: a 409 from
+  `POST /api/items/{id}/move` (to Done) or `.../merge` carries
+  `"conflict": true`.
+- The board then asks whether to send the ticket back to the agent. If so, it
+  goes to To Do with the conflict as the comment, to start again at the first
+  code step.
+- `harness.py`: before a code step, the base branch is merged into the
+  ticket's branch if it has moved on (`merge_base`). Conflicted files are
+  given to Aider with instructions to resolve them; if markers remain the
+  step fails and nothing is pushed.
+- API version is now 1.18.0.
+
+Files touched:
+
+- `launcher.js` (`MERGE_SCRIPT`, `mergeTicket`, `handle`), `server.js`
+  (`launcherClient`, `deliver`, `mergeWork`, the error handler), `harness.py`
+  (`merge_base`, `unresolved_conflicts`, `build_prompt`, `aider_command`,
+  `run_step`)
+- `public/app.js` (`api`, `offerConflictFix`)
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) A rejection can name the pipeline step to start again from
 
 Requested directly by the human ("implement all of the suggestions"), so there

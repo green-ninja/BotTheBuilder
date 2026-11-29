@@ -191,6 +191,43 @@ def checkout_ticket_branch(branch):
     return existing
 
 
+def merge_base(branch):
+    """Brings the ticket's branch up to date with the base branch, which may have moved on since the ticket was started.
+
+    Returns (how many commits the branch was behind, the files left with
+    conflicts). With conflicts the merge is committed as it is, conflict
+    markers included, so that resolving them is an ordinary edit for the model;
+    nothing of this leaves the working copy unless the step succeeds.
+    """
+    behind = int(git("rev-list", "--count", "HEAD..origin/" + BASE_BRANCH) or 0)
+    if behind == 0:
+        return 0, []
+    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + BASE_BRANCH], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if merged.returncode == 0:
+        log("merged %s into %s (it was %d commit(s) ahead)" % (BASE_BRANCH, branch, behind))
+        return behind, []
+    conflicted = [path for path in git("diff", "--name-only", "--diff-filter=U").splitlines() if path]
+    if not conflicted:
+        raise TicketFailed("Merging %s into %s failed:\n%s" % (BASE_BRANCH, branch, merged.stdout.strip()[-2000:]))
+    git("add", "-A")
+    git("commit", "--quiet", "--no-verify", "-m", "Merge %s into %s (conflicts to resolve)" % (BASE_BRANCH, branch))
+    log("merged %s into %s with conflicts in: %s" % (BASE_BRANCH, branch, ", ".join(conflicted)))
+    return behind, conflicted
+
+
+def unresolved_conflicts(paths):
+    """Those of `paths` that still contain conflict markers."""
+    left = []
+    for path in paths:
+        try:
+            with open(os.path.join(CLONE, path), encoding="utf-8", errors="replace") as handle:
+                if re.search(r"^(<<<<<<< |>>>>>>> )", handle.read(), flags=re.MULTILINE):
+                    left.append(path)
+        except OSError:
+            pass  # deleted in the resolution
+    return left
+
+
 def is_doc(path):
     lower = path.lower()
     return lower.startswith("docs/") or lower.endswith(DOC_SUFFIXES) or os.path.basename(lower) in DOC_NAMES
@@ -217,7 +254,7 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=()):
     step = steps[index]
     analyse = step["kind"] == "analyse"
     lines = [
@@ -252,6 +289,19 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False):
     if analyse:
         diff = branch_diff()
         lines += ["", "# Changes made for this ticket so far (diff against the base branch)", diff or "(no code has been changed for this ticket yet)"]
+    if conflicts:
+        lines += [
+            "",
+            "# Merge conflicts to resolve first",
+            "The base branch `%s` has changed since this ticket was started. It has been merged into the ticket's" % BASE_BRANCH,
+            "branch, and these files have conflicts:",
+        ]
+        lines += ["- " + path for path in conflicts]
+        lines += [
+            "They are in the chat and contain conflict markers (<<<<<<<, =======, >>>>>>>). Before anything else,",
+            "resolve every conflict: keep what both sides intended (this ticket's change and the change from `%s`)" % BASE_BRANCH,
+            "and remove all the markers. Then do the task of this step.",
+        ]
     lines += ["", "# Rules"]
     if analyse:
         lines += [
@@ -302,7 +352,7 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False):
     return "\n".join(lines) + "\n"
 
 
-def aider_command(prompt_file, kind):
+def aider_command(prompt_file, kind, files=()):
     command = AIDER_CMD + [
         "--message-file", prompt_file,
         "--yes-always",
@@ -334,10 +384,11 @@ def aider_command(prompt_file, kind):
     for name in READ_FILES:
         if os.path.isfile(os.path.join(CLONE, name)):
             command += ["--read", name]
-    return command + AIDER_ARGS
+    # Files named here are added to the chat for editing (used for files with merge conflicts).
+    return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
-def run_aider(item, steps, index, may_send_back, may_ask):
+def run_aider(item, steps, index, may_send_back, may_ask, conflicts=()):
     """Runs Aider for one step.
 
     Returns (exit code or None if it was stopped, last output lines, reason it
@@ -346,8 +397,8 @@ def run_aider(item, steps, index, may_send_back, may_ask):
     """
     prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
     with open(prompt_file, "w", encoding="utf-8") as handle:
-        handle.write(build_prompt(item, steps, index, may_send_back, may_ask))
-    command = aider_command(prompt_file, steps[index]["kind"])
+        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts))
+    command = aider_command(prompt_file, steps[index]["kind"], conflicts)
     log("running: " + " ".join(shlex.quote(part) for part in command))
 
     process = subprocess.Popen(command, cwd=CLONE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -509,7 +560,10 @@ def run_step(item, steps, index, max_returns, questions=False):
                 result = "The command `%s` passed.%s" % (command, shown)
             answer = ""
         else:
-            code, output, stopped = run_aider(item, steps, index, may_send_back, questions)
+            # A step that changes code first brings the branch up to date with the base branch.
+            behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
+            merged = git("rev-parse", "HEAD")
+            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts)
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
@@ -536,15 +590,27 @@ def run_step(item, steps, index, max_returns, questions=False):
                 raise TicketFailed("Aider finished without writing an answer.")
             result = answer
         else:
-            commits = git("log", "--format=- %s", "%s..HEAD" % start)
+            left = unresolved_conflicts(conflicts)
+            if left:
+                raise TicketFailed(
+                    "The base branch `%s` was merged into the ticket's branch, but Aider left conflict markers in: %s. Nothing was pushed."
+                    % (BASE_BRANCH, ", ".join(left))
+                )
+            commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
-            if not commits and index == first_code_step and not send_back:
+            if not commits and index == first_code_step and not send_back and not behind:
                 raise TicketFailed("Aider finished without committing any change.")
             result = "No changes were needed in this step."
             if commits:
-                changed = [path for path in git("diff", "--name-only", "%s..HEAD" % start).splitlines() if path]
-                git("push", "--quiet", "origin", branch)
+                changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
                 result = "Committed to `%s`:\n%s\n\nFiles changed in this step:\n%s" % (branch, commits, "\n".join("- " + path for path in changed))
+            if behind:
+                note = "The base branch `%s` had moved on by %d commit(s) and was merged into `%s` first." % (BASE_BRANCH, behind, branch)
+                if conflicts:
+                    note += " That gave conflicts in %s, which were resolved in this step." % ", ".join("`%s`" % path for path in conflicts)
+                result = "%s\n\n%s" % (note, result)
+            if git("rev-parse", "HEAD") != start:
+                git("push", "--quiet", "origin", branch)
             if send_back:
                 # The reason for sending back is what the model wrote; that is what the previous step needs to read.
                 result = "%s\n\n%s" % (answer[-6000:], result if commits else "No code was changed in this step.")

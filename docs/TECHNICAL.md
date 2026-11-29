@@ -569,6 +569,13 @@ the ticket delivers it.
     with `git update-ref`, or, if it has diverged, a merge commit is built
     with `git merge-tree --write-tree` and `git commit-tree`. A conflict is a
     refusal.
+  - A conflict has its own exit code, 6, and the last line names the
+    conflicting files. `mergeTicket` marks the refusal (`conflict` on the
+    `Refused` error and in the launcher's HTTP answer), and the server passes
+    it on as `"conflict": true` next to `error` in its 409. The board uses it
+    to offer sending the ticket back (`offerConflictFix` in `app.js`: a move
+    to To Do with the message as the comment and `restart_step` set to the
+    first code step). Every other refusal stays a plain message.
   - After a merge the ticket's branch is deleted (it is fully contained in the
     base branch); if it is the branch checked out, it stays.
 - On success `merged_at` is set and a comment by `pm-tool` records what was
@@ -703,6 +710,18 @@ Per step:
   applies the limit); 126 and 127 (the program cannot be run) and a timeout
   are failures of the run instead (exit code 1, the harness is held), because
   repeating the code step cannot fix them.
+- Keeping the branch current (`merge_base`): before a `code` step runs the
+  model, the harness merges `origin/<base branch>` into the ticket's branch if
+  the base branch has commits the branch lacks. A clean merge is just
+  recorded in the step's comment. With conflicts, the merge is committed with
+  the conflict markers in place, the conflicted files are added to Aider's
+  chat (`--file`) and the prompt gets a section "Merge conflicts to resolve
+  first". Afterwards `unresolved_conflicts` looks for lines starting with
+  `<<<<<<< ` or `>>>>>>> ` in those files; if any are left the step fails and
+  nothing is pushed (the commit with the markers exists only in the
+  container's clone). Otherwise the branch, which now contains the base
+  branch, is pushed, so the merge at Done is clean. `analyse` and `test`
+  steps do not merge.
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
@@ -991,6 +1010,7 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| Conflicts are resolved by merging the base branch into the ticket's branch, in a code step | The alternative, resolving at delivery time in the user's repository, would mean a model editing the working tree of the mounted repository. This way everything happens in the container's clone, the result goes through the remaining pipeline steps and the human's review, and delivery stays a merge that cannot conflict. |
 | The human chooses where a rejected ticket starts again | Only the human knows whether the plan or just the code was wrong. Restarting at the first step every time repeats model runs whose results were fine; a fixed "restart at the code step" would be wrong when the plan was the problem. |
 | A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the single harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
 | Any comment by the human answers a pending question | A separate "answer" action would be one more thing to learn, and a human commenting on a ticket that waits for them is answering it in every case that matters. |

@@ -416,10 +416,24 @@ not, the card stays in Review and a red message says why:
 - You have changes in the project folder that you have not committed, and the
   merge would overwrite them. Commit or put them aside, then approve again.
 - Your main branch has changed in a way that conflicts with the ticket's
-  work. Reject the ticket with a comment that says so (Aider then continues
-  on the same branch), or merge it by hand.
+  work (both changed the same lines). The board then asks: **Send ticket #n
+  back to the agent to resolve the conflict?**
+  - **OK:** the ticket returns to To Do with the conflict as its instruction,
+    to start again at the code step. The harness merges your main branch into
+    the ticket's branch, gives the model the files with the conflicts and has
+    it resolve them, keeping what both sides intended. The steps after the
+    code step (review, tests) run again, and the ticket comes back to Review.
+    Approve it then as usual.
+  - **Cancel:** nothing happens. You can merge by hand instead.
 
 In both cases nothing in your project is changed.
+
+The harness also does this by itself during normal work: whenever a step that
+changes code starts and your main branch has moved on since the ticket was
+started, it first merges the main branch into the ticket's branch. The step's
+comment says so ("The base branch `main` had moved on by 2 commit(s) and was
+merged..."). If the model leaves conflict markers behind, the step fails with
+a comment that names the files, and nothing is pushed.
 
 If you would rather merge yourself, untick **When I move a ticket to Done,
 merge its branch...** in **Settings**. A ticket that is in Done but not merged
@@ -717,7 +731,7 @@ Add a comment that explains why.
 | Tickets sit in To Do and nothing happens | Read the yellow line under the top bar; it names the reason. Most often the harness is "not set up" (the yellow line says what is missing), **Auto-start** is unticked, or it was stopped and waits for **Start**. |
 | Harness stopped because it "could not push" | You have the ticket's branch checked out. Switch to another branch and press **Start**. |
 | I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge the ticket's branch now**. |
-| A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. Sort that out and approve again. |
+| A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: answer OK when the board offers to send the ticket back to the agent. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
 | The yellow line says the last run "ended without making progress" | A harness finished without completing its step, so it was not started again. Press **Log** to see what happened, then **Start**. |
 | A ticket keeps going back and forth between two steps | A step keeps finding its requirements unmet. It stops by itself when the send-back limit is used up, and the ticket then reaches Review marked "not all steps satisfied". To stop it sooner press **Stop**, read the latest "sent back" comment, and either add a comment with guidance and press **Start**, or loosen that step's requirement in **Pipeline**. |

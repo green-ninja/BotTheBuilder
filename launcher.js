@@ -58,6 +58,10 @@ git -c user.name="PM Tool" -c user.email="pm-tool@localhost" commit --quiet -m "
  * would overwrite uncommitted changes. Otherwise only the base branch is
  * moved and the working tree is left alone. The last line printed is
  * "RESULT: merged <branch> into <base>" or "RESULT: nothing".
+ *
+ * Exit codes: 0 = merged or nothing to merge; 6 = the branch conflicts with
+ * the base branch (the last line names the files); 3 and 5 = it could not be
+ * merged for another reason. In every failure nothing is left changed.
  */
 export const MERGE_SCRIPT = `
 cd "\${REPO_DIR:-/repo}"
@@ -73,15 +77,20 @@ if git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$base"; then
   : # everything on the ticket's branch is already in the base branch
 elif [ "$(git symbolic-ref --quiet --short HEAD || true)" = "$base" ]; then
   if ! git -c user.name="$name" -c user.email="$email" merge --quiet --no-edit "$branch" 2>&1; then
+    conflicted=$(git diff --name-only --diff-filter=U | tr '\\n' ' ' | sed 's/ *$//')
     git merge --abort 2>/dev/null || true
+    if [ -n "$conflicted" ]; then echo "The branch $branch conflicts with $base in: $conflicted. Nothing was changed."; exit 6; fi
     echo "The branch $branch could not be merged into $base (see above). Nothing was changed."
     exit 5
   fi
 elif git merge-base --is-ancestor "refs/heads/$base" "refs/heads/$branch"; then
   git update-ref "refs/heads/$base" "$(git rev-parse "refs/heads/$branch")"
 else
-  if ! tree=$(git merge-tree --write-tree "refs/heads/$base" "refs/heads/$branch" 2>&1); then
-    echo "The branch $branch conflicts with $base and could not be merged. Nothing was changed."
+  if ! tree=$(git merge-tree --write-tree --name-only "refs/heads/$base" "refs/heads/$branch" 2>/dev/null); then
+    # On a conflict the output is the tree, then the conflicting files, then an empty line and messages.
+    conflicted=$(printf '%s\\n' "$tree" | sed -n '2,/^$/p' | tr '\\n' ' ' | sed 's/ *$//')
+    if [ -n "$conflicted" ]; then echo "The branch $branch conflicts with $base in: $conflicted. Nothing was changed."; exit 6; fi
+    echo "The branch $branch could not be merged into $base. Nothing was changed."
     exit 5
   fi
   commit=$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git commit-tree "$tree" -p "refs/heads/$base" -p "refs/heads/$branch" -m "Merge branch '$branch' into $base")
@@ -487,7 +496,8 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
     const { exitCode, output } = await runHelper(REPO_MERGE_CONTAINER, mergeSpec(config, { image, repoPath, ticket, base }));
-    if (exitCode !== 0) throw new Refused(output || `The merge failed with exit code ${exitCode}.`);
+    // Exit code 6: the branch conflicts with the base branch. The caller is told, because that is something an agent can put right.
+    if (exitCode !== 0) throw Object.assign(new Refused(output || `The merge failed with exit code ${exitCode}.`), { conflict: exitCode === 6 });
     const result = output.split('\n').at(-1).match(/^RESULT: merged (.+) into (.+)$/);
     return result ? { merged: true, branch: result[1], base: result[2] } : { merged: false, branch: null, base: base || null };
   }
@@ -680,7 +690,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       }
       return json(404, { error: `Not found: ${route}` });
     } catch (err) {
-      return json(err instanceof Refused ? 400 : 500, { error: err.message });
+      return json(err instanceof Refused ? 400 : 500, { error: err.message, ...(err.conflict ? { conflict: true } : {}) });
     }
   }
 

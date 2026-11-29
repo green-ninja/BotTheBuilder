@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.17.0",
+    "version": "1.18.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.17.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.18.0" }, "paths": {} } } }
           }
         }
       }
@@ -341,7 +341,8 @@
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
                 "examples": {
-                  "conflict": { "summary": "The merge was refused", "value": { "error": "The branch of ticket #7 could not be merged: error: Your local changes to the following files would be overwritten by merge: game.js\nThe branch pm/7-add-export could not be merged into main (see above). Nothing was changed. (nothing was changed)." } },
+                  "conflicting": { "summary": "The branch conflicts with the base branch", "value": { "error": "The branch of ticket #7 could not be merged: The branch pm/7-add-export conflicts with main in: game.js. Nothing was changed. (nothing was changed).", "conflict": true } },
+                  "conflict": { "summary": "The merge was refused for another reason", "value": { "error": "The branch of ticket #7 could not be merged: error: Your local changes to the following files would be overwritten by merge: game.js\nThe branch pm/7-add-export could not be merged into main (see above). Nothing was changed. (nothing was changed)." } },
                   "nothing": { "summary": "Nothing to merge", "value": { "error": "No branch of ticket #7 was found in the repository \"my-project\". There is nothing to merge." } }
                 }
               }
@@ -1572,7 +1573,8 @@
         "description": "Every error response.",
         "required": ["error"],
         "properties": {
-          "error": { "type": "string", "description": "What went wrong, in plain words" }
+          "error": { "type": "string", "description": "What went wrong, in plain words" },
+          "conflict": { "type": "boolean", "description": "Present and true only when a merge was refused because the item's branch conflicts with the base branch (POST /api/items/{id}/move to Done, POST /api/items/{id}/merge). Unlike other refusals this one can be put right by the agent: move the item to To Do with the error as the comment and `restart_step` set to the first code step, and the harness merges the base branch into the item's branch and has the model resolve the conflicts" }
         }
       }
     },

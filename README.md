@@ -298,9 +298,16 @@ pytest.
   merged into that base branch, and the files appear in the project folder.
   If the merge would overwrite changes you have not committed, or conflicts
   with what is on the base branch, nothing is changed, the ticket stays in
-  Review and you are told why. Afterwards the ticket's branch is removed.
+  Review and you are told why. For a conflict the board offers to send the
+  ticket back to the agent, which then merges the base branch into the
+  ticket's branch and resolves the conflicts. Afterwards the ticket's branch
+  is removed.
   You can switch this off in the settings and merge yourself. Nothing is
   ever pushed to a remote.
+- **A ticket's branch is kept up to date.** Before a step changes code, the
+  harness merges the base branch into the ticket's branch if the base branch
+  has moved on. Conflicts are handed to the model to resolve in that step; if
+  it leaves any, the step fails and nothing is pushed.
 - **Rejected tickets go through the pipeline again**, on the same branch,
   with your rejection comment and the earlier history given to every step.
 - **It stops when something is wrong.** If a step fails (Aider fails or times

@@ -1008,11 +1008,12 @@ function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
     },
     merges: [], // every request to merge a ticket's branch
     mergeRefuse: null, // message with which merges are refused
+    mergeConflict: false, // whether that refusal is because of a conflict
     mergeFinds: true, // whether the ticket has a branch to merge
     async mergeTicket(payload) {
       if (fake.fail) throw new Error('connect ECONNREFUSED');
       fake.merges.push(payload);
-      if (fake.mergeRefuse) throw Object.assign(new Error(fake.mergeRefuse), { refused: true });
+      if (fake.mergeRefuse) throw Object.assign(new Error(fake.mergeRefuse), { refused: true, conflict: fake.mergeConflict });
       return fake.mergeFinds ? { merged: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main' } : { merged: false, branch: null, base: null };
     },
     diffs: [], // every request for a ticket's changes
@@ -1640,6 +1641,11 @@ test('moving a ticket to Done merges its branch, and the ticket stays put if tha
   const refused = await human('POST', `/api/items/${second}/move`, { status: 'Done' });
   assert.equal(refused.status, 409);
   assert.equal(refused.data.error, `The branch of ticket #${second} could not be merged: The branch pm/2-x conflicts with develop and could not be merged. Nothing was changed. (so the ticket was not moved to Done).`);
+  assert.equal(refused.data.conflict, undefined, 'an ordinary refusal');
+  // A refusal because of a conflict says so, on both routes, so that the board can offer to send the ticket back to the agent.
+  launcher.mergeConflict = true;
+  assert.deepEqual([(await human('POST', `/api/items/${second}/move`, { status: 'Done' })).data.conflict, (await human('POST', `/api/items/${second}/merge`)).data.conflict], [true, true]);
+  launcher.mergeConflict = false;
   assert.deepEqual([(await human('GET', `/api/items/${second}`)).data.status, (await human('GET', `/api/items/${second}`)).data.merged_at], ['Review', null]);
   launcher.fail = true;
   assert.equal((await human('POST', `/api/items/${second}/move`, { status: 'Done' })).status, 502, 'nor if the launcher cannot be reached');
@@ -1739,8 +1745,17 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
   assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { merged: false, branch: null, base: 'develop' });
   assert.equal(daemon.merges[1].Env[1], 'WORK_BASE=develop');
 
-  daemon.repoMerge = () => ({ exit: 5, output: 'CONFLICT (content): Merge conflict in app.js\nThe branch pm/9-x could not be merged into main (see above). Nothing was changed.\n' });
-  await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && /CONFLICT \(content\)[\s\S]*Nothing was changed\./.test(err.message));
+  daemon.repoMerge = () => ({ exit: 5, output: 'error: Your local changes to the following files would be overwritten by merge: app.js\nThe branch pm/9-x could not be merged into main (see above). Nothing was changed.\n' });
+  await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && !err.conflict && /would be overwritten[\s\S]*Nothing was changed\./.test(err.message));
+  // A conflict is reported as one, to callers of the function and of the HTTP interface alike.
+  daemon.repoMerge = () => ({ exit: 6, output: 'CONFLICT (content): Merge conflict in app.js\nThe branch pm/9-x conflicts with main in: app.js. Nothing was changed.\n' });
+  await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && err.conflict === true && /conflicts with main in: app\.js/.test(err.message));
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/merge`, { method: 'POST', body: JSON.stringify({ repo: 'alpha', ticket: 9 }) });
+  assert.equal(answer.status, 400);
+  assert.equal((await answer.json()).conflict, true);
 });
 
 test('the merge script delivers a ticket branch safely in every situation', { skip: !hasGit ? 'needs git' : false }, (t) => {
@@ -1804,7 +1819,8 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r.git('commit', '--quiet', '-m', 'human: conflicting');
   const conflictMain = r.git('rev-parse', 'main');
   run = merge(r.repo);
-  assert.equal(run.status, 5);
+  assert.equal(run.status, 6, 'a conflict has its own exit code: it is the one failure an agent can put right');
+  assert.equal(lastLine(run), 'The branch pm/7-feature conflicts with main in: feature.txt. Nothing was changed.');
   assert.deepEqual([r.git('rev-parse', 'main'), r.git('status', '--porcelain'), readFileSync(join(r.repo, 'feature.txt'), 'utf8')], [conflictMain, '', 'a different feature\n']);
 
   // 5. The human is on another branch: main is updated behind the scenes, their folder is left alone.
@@ -1834,8 +1850,8 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r.git('checkout', '--quiet', '-b', 'wip');
   const untouched = r.git('rev-parse', 'main');
   run = merge(r.repo, 7, 'main');
-  assert.equal(run.status, 5);
-  assert.match(run.stdout, /conflicts with main and could not be merged\. Nothing was changed\./);
+  assert.equal(run.status, 6);
+  assert.equal(lastLine(run), 'The branch pm/7-feature conflicts with main in: feature.txt. Nothing was changed.');
   assert.equal(r.git('rev-parse', 'main'), untouched);
 
   // 8. The human is looking at the ticket's branch itself: main gets the work, the branch stays for them.
@@ -3264,7 +3280,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   const stubLog = join(dir, 'stub-log.jsonl');
   writeFileSync(stub, `
     import { execFileSync } from 'node:child_process';
-    import { appendFileSync, readFileSync } from 'node:fs';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
     const args = process.argv.slice(2);
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     const id = prompt.match(/ticket #(\\d+)/)[1];
@@ -3272,7 +3288,12 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
     const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
     const back = (process.env.STUB_SEND_BACK ?? '').split(',').includes(String(step));
     const question = (process.env.STUB_QUESTION ?? '').split(',').includes(String(step));
-    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt }) + '\\n');
+    // Files handed over with merge conflicts: "resolve" them by dropping the marker lines, unless told to leave them.
+    const conflictFiles = args.filter((arg) => arg.startsWith('--file=')).map((arg) => arg.slice(7));
+    if (process.env.STUB_RESOLVE !== 'no') {
+      for (const file of conflictFiles) writeFileSync(file, readFileSync(file, 'utf8').split('\\n').filter((line) => !/^(<<<<<<<|=======|>>>>>>>)/.test(line)).join('\\n'));
+    }
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt, conflictFiles }) + '\\n');
     const answer = question
       ? 'Should the export be CSV or JSON? The ticket does not say.\\n\\nSTEP RESULT: QUESTION'
       : back
@@ -3285,8 +3306,8 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
       execFileSync('git', ['commit', '--quiet', '-m', 'stub: build ticket ' + id]);
     }
   `);
-  const runHarness = async (sendBack = '', question = '') => {
-    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question };
+  const runHarness = async (sendBack = '', question = '', resolve = '') => {
+    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question, STUB_RESOLVE: resolve };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -3443,6 +3464,47 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.equal(answered.step, 2);
   assert.match(answered.prompt, /QUESTION for the human\*\*\n\nShould the export be CSV or JSON\?[\s\S]*\] human wrote:\nCSV, please\./);
   await human('POST', `/api/items/${asking}/move`, { status: 'Done' });
+
+  // The main branch moves on while a ticket waits in Review. A code step first merges it into the ticket's branch.
+  const clash = await itemIn('To Do', { title: 'Clash' });
+  await ok();
+  await ok();
+  await ok();
+  assert.equal((await item(clash)).status, 'Review');
+  const clashBranch = `pm/${clash}-clash`;
+  const contains = (branch, commit) => spawnSync('git', ['merge-base', '--is-ancestor', commit, branch], { cwd: repo, env: gitEnv }).status === 0;
+  writeFileSync(join(repo, 'elsewhere.txt'), 'unrelated work by the human\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'human: unrelated');
+  await human('POST', `/api/items/${clash}/move`, { status: 'To Do', comment: 'One more line, please.', restart_step: 1 });
+  await ok(); // Build: no conflict, the merge just happens
+  assert.equal(contains(clashBranch, 'main'), true, 'the branch now contains what happened on main');
+  assert.deepEqual(stubCalls().at(-1).conflictFiles, []);
+  assert.doesNotMatch(stubCalls().at(-1).prompt, /Merge conflicts to resolve/);
+  assert.match((await item(clash)).comments.at(-1).body, /^\*\*Step 2\/3 · Build\*\*\n\nThe base branch `main` had moved on by 1 commit\(s\) and was merged into `pm\/\d+-clash` first\.\n\nCommitted to/);
+  await ok(); // QA
+  // Now the human changes the very file the ticket changed: a conflict. The board sends the ticket back to the code step.
+  writeFileSync(join(repo, `feature-${clash}.txt`), 'the human wrote this meanwhile\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'human: the same file');
+  await human('POST', `/api/items/${clash}/move`, { status: 'To Do', comment: 'The branch conflicts with main. Resolve the conflicts.', restart_step: 1 });
+  const pushedBefore = git('rev-parse', clashBranch);
+  // If the model leaves the conflict markers in, the step fails and nothing is pushed.
+  const markersLeft = await runHarness('', '', 'no');
+  assert.equal(markersLeft.code, 1, markersLeft.stdout);
+  assert.match((await item(clash)).comments.at(-1).body, new RegExp(`was merged into the ticket's branch, but Aider left conflict markers in: feature-${clash}\\.txt\\. Nothing was pushed\\.`));
+  assert.equal(git('rev-parse', clashBranch), pushedBefore);
+  // The next try resolves them: the model is given the files and told what to do.
+  await ok();
+  const resolving = stubCalls().at(-1);
+  assert.deepEqual(resolving.conflictFiles, [`feature-${clash}.txt`]);
+  assert.match(resolving.prompt, new RegExp(`# Merge conflicts to resolve first\\nThe base branch \`main\` has changed since this ticket was started\\.[\\s\\S]*\\n- feature-${clash}\\.txt\\nThey are in the chat and contain conflict markers`));
+  assert.equal(contains(clashBranch, 'main'), true);
+  const resolved = git('show', `${clashBranch}:feature-${clash}.txt`);
+  assert.doesNotMatch(resolved, /<<<<<<<|>>>>>>>/);
+  assert.match(resolved, /the human wrote this meanwhile/);
+  assert.match((await item(clash)).comments.at(-1).body, new RegExp(`had moved on by 1 commit\\(s\\) and was merged into \`${clashBranch}\` first\\. That gave conflicts in \`feature-${clash}\\.txt\`, which were resolved in this step\\.`));
+  await human('POST', `/api/items/${clash}/move`, { status: 'Backlog' });
 
   // With sending back and questions switched off, no verdict is asked for or acted on.
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0, questions: false });

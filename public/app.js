@@ -52,7 +52,8 @@ async function api(method, path, body) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error ?? `Request failed (${res.status})`);
+  // The answer travels with the error: some refusals carry more than a message.
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? `Request failed (${res.status})`), { data });
   return data;
 }
 
@@ -273,9 +274,30 @@ async function requestMove(item, status, position) {
     const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment, restart_step });
     if (moved.merged_at && !item.merged_at) toast(`#${item.id} is done. Its branch was merged, so the files are now in the project folder.`);
   } catch (err) {
-    toast(err.message, 'error');
+    if (!(await offerConflictFix(item, err))) toast(err.message, 'error');
   }
   return refresh();
+}
+
+/**
+ * A merge that was refused because the ticket's branch conflicts with the
+ * main branch is something the agent can put right. Asks the human whether to
+ * send the ticket back for that; if yes, it goes to To Do with the conflict as
+ * its instruction, to start again at the first code step. Returns whether the
+ * error was dealt with here.
+ */
+async function offerConflictFix(item, err) {
+  if (!err.data?.conflict || !['Review', 'Done'].includes(item.status)) return false;
+  if (!confirm(`${err.message}\n\nSend ticket #${item.id} back to the agent to resolve the conflict? It returns to To Do and the agent merges the main branch into the ticket's branch.`)) return false;
+  const codeStep = pipelineSteps.findIndex((step) => step.kind === 'code');
+  const comment = `The branch of this ticket could not be merged, because it conflicts with the main branch, which has changed since the ticket was started:\n\n${err.message}\n\nBring the ticket's branch up to date with the main branch and resolve the conflicts, keeping what both sides intended. Change nothing else.`;
+  try {
+    await api('POST', `/api/items/${item.id}/move`, { status: 'To Do', comment, restart_step: codeStep > 0 ? codeStep : undefined });
+    toast(`#${item.id} was sent back to the agent to resolve the conflict.`);
+  } catch (failure) {
+    toast(failure.message, 'error');
+  }
+  return true;
 }
 
 /** Opens the reject/approve dialog. Resolves to { comment, restart_step } for a rejection, true for an approval, or null if cancelled. */
@@ -1318,7 +1340,7 @@ $('#merge-now').addEventListener('click', async () => {
     await api('POST', `/api/items/${open.detail.id}/merge`);
     toast(`Merged the branch of #${open.detail.id}. Its files are now in the project folder.`);
   } catch (err) {
-    toast(err.message, 'error');
+    if (!(await offerConflictFix(open.detail, err))) toast(err.message, 'error');
   }
   button.disabled = false;
   refresh();

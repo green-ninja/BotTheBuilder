@@ -513,7 +513,8 @@ export function launcherClient(baseUrl) {
     const data = await res.json();
     if (!res.ok) {
       // 400: the launcher answered and refuses the request (bad repository, name or setting).
-      throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { refused: res.status === 400 });
+      // conflict: a merge was refused because the ticket's branch conflicts with the base branch.
+      throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { refused: res.status === 400, conflict: data.conflict === true });
     }
     return data;
   }
@@ -1079,7 +1080,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       const result = await launcher.mergeTicket({ repo: repo || undefined, ticket: item.id, base: config.base_branch });
       return { ...result, repo: repo || last.default_repo || '' };
     } catch (err) {
-      if (err.refused) throw new HttpError(409, `The branch of ticket #${item.id} could not be merged: ${err.message}`);
+      if (err.refused) throw Object.assign(new HttpError(409, `The branch of ticket #${item.id} could not be merged: ${err.message}`), { conflict: err.conflict === true });
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
     }
   }
@@ -1119,7 +1120,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     try {
       result = await harness.deliver(item);
     } catch (err) {
-      if (err instanceof HttpError && err.status === 409) throw new HttpError(409, `${err.message.replace(/\s*$/, '')} (${consequence}).`);
+      if (err instanceof HttpError && err.status === 409) throw Object.assign(new HttpError(409, `${err.message.replace(/\s*$/, '')} (${consequence}).`), { conflict: err.conflict });
       throw err;
     }
     if (result.merged) {
@@ -1515,7 +1516,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     let message = err.message;
     if (unexpected) message = 'Internal server error';
     else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
-    res.status(status).json({ error: message });
+    // conflict: true marks a merge refused because of conflicts, which the board offers to hand back to the agent.
+    res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}) });
   });
 
   return app;
