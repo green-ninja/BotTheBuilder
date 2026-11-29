@@ -3,6 +3,26 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The harness image comes with pytest
+
+Requested directly by the human, so there is no ticket id: "There is still no
+pytest ... well fix it then, add it".
+
+What changed:
+
+- `Dockerfile.harness` installs pytest 9.2.0 with pip into the Python
+  environment of the Aider image. It adds pytest, pluggy and iniconfig and
+  changes none of Aider's packages; the build ends with `aider --version`.
+- Building the image now downloads from PyPI once.
+- No change to the API.
+
+Files touched:
+
+- `Dockerfile.harness`, `docker-compose.yml` and `.env.example` (comments),
+  `public/app.js` (placeholder text), `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The harness image comes with Node.js as well as Python
 
 Requested directly by the human, so there is no ticket id: "is it possible to

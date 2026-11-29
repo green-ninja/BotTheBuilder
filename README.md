@@ -267,16 +267,17 @@ the project on the ticket's branch.
 
 The harness image is built on your machine by `docker compose up -d --build`,
 as `pm-harness:local` (see `Dockerfile.harness`). It is the Aider image
-(`paulgauthier/aider-full`: Python 3, git, make, Aider) with **Node.js 26.13.1
-and npm** added. So `npm test`, `node --test`, `python3 -m unittest` and
-`make test` all work as commands of a test step. It has no pytest; a project
-that needs it can install it in the command (`pip install -q pytest && pytest`).
+(`paulgauthier/aider-full`: Python 3, git, make, Aider) with **Node.js 26.13.1,
+npm and pytest** added. So `npm test`, `node --test`, `pytest`,
+`python3 -m unittest` and `make test` all work as commands of a test step.
 
-- The first build copies Node.js into the Aider image and takes a moment;
-  after that it is cached.
+- The first build copies Node.js into the Aider image and downloads pytest
+  from PyPI, so it needs internet access and takes a moment; after that it is
+  cached.
 - A project's own packages are not in the image. A command such as
-  `npm ci && npm test` installs them into the fresh clone each time, which
-  needs network access and time; a project without dependencies needs neither.
+  `npm ci && npm test` or `pip install -q -r requirements.txt && pytest`
+  installs them each time, which needs network access and time; a project
+  without dependencies needs neither.
 - If your command needs something else, write a Dockerfile that starts
   `FROM pm-harness:local` and adds it, build it, and set `HARNESS_IMAGE` in
   `.env` to its name.

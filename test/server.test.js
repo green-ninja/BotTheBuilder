@@ -1547,7 +1547,8 @@ test('the harness image is built locally with Node.js added, and a missing local
   assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version PM Tool runs on');
   assert.match(dockerfile, /^FROM \$\{AIDER_IMAGE\}$/m);
   assert.match(dockerfile, /COPY --from=node \/usr\/local\/bin\/node /);
-  assert.match(dockerfile, /\nUSER appuser\n$/, 'it ends as the unprivileged user again');
+  assert.match(dockerfile, /\nUSER appuser\n[\s\S]*pip install [^\n]*pytest==\d+\.\d+\.\d+[\s\S]*aider --version\n$/, 'pytest is added as the unprivileged user, at a fixed version, and Aider must still start');
+  assert.doesNotMatch(dockerfile.split('USER appuser')[1], /^USER /m, 'and the image stays on that user');
 
   const daemon = await fakeDocker(t, { imagePresent: false });
   const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_REPO: '/repo/on/host', HARNESS_IMAGE: 'pm-harness:local' }), script: () => '' });

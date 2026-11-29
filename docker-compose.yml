@@ -35,7 +35,7 @@ services:
       - no-new-privileges:true
 
   # Not a running service: it only builds the image the Aider harness
-  # container is created from (the Aider image plus Node.js and npm, see
+  # container is created from (the Aider image plus Node.js, npm and pytest, see
   # Dockerfile.harness). Its container starts, does nothing and exits.
   harness-image:
     build:

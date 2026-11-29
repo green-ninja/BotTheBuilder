@@ -1,12 +1,12 @@
 # The image the Aider harness container is created from: the Aider image
-# (Python, git, make, aider) with Node.js and npm added, so that a "test" step
-# of the pipeline can run a JavaScript project's tests as well as a Python
-# one's. `docker compose up -d --build` builds it as pm-harness:local (service
+# (Python, git, make, aider) with Node.js, npm and pytest added, so that a
+# "test" step of the pipeline can run a JavaScript project's tests as well as
+# a Python one's. `docker compose up -d --build` builds it as pm-harness:local (service
 # harness-image in docker-compose.yml).
 #
 # Node.js is copied from the official Node image, the same version PM Tool
-# itself runs on, so nothing is downloaded from anywhere else. Both images are
-# Debian 12, which is why the binary runs here.
+# itself runs on. Both images are Debian 12, which is why the binary runs
+# here. pytest is the one thing downloaded at build time, from PyPI.
 ARG AIDER_IMAGE=paulgauthier/aider-full:latest
 FROM node:26.13.1-slim AS node
 
@@ -19,3 +19,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npm --version
 USER appuser
+# pytest, in the same Python environment as Aider and `python3`. At this
+# version it adds three packages (pytest, pluggy, iniconfig) and changes none
+# of Aider's own. The last line fails the build if Aider no longer starts.
+RUN python3 -m pip install --no-cache-dir --disable-pip-version-check pytest==9.2.0 \
+ && pytest --version && aider --version

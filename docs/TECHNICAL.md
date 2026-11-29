@@ -1021,8 +1021,12 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   `true` and exits (no network, read-only, no capabilities). The Dockerfile
   takes the Aider image (`HARNESS_BASE_IMAGE`, default
   `paulgauthier/aider-full:latest`) and copies the `node` binary and npm from
-  `node:26.13.1-slim` into it; both are Debian 12, and nothing is downloaded
-  from elsewhere. The launcher is given `HARNESS_IMAGE=pm-harness:local`
+  `node:26.13.1-slim` into it (both are Debian 12), then installs pytest at
+  a fixed version with pip, as the image's unprivileged user, into the Python
+  environment Aider and `python3` use. At that version pytest adds three
+  packages and changes none of Aider's; the build ends with `aider --version`
+  so that it fails if Aider no longer starts. pytest is the one thing the
+  build downloads (from PyPI). The launcher is given `HARNESS_IMAGE=pm-harness:local`
   unless `.env` names another image. If that local image is missing, the
   launcher does not try to pull it (it exists on no registry): the start fails
   with a message that says to build it.
@@ -1075,7 +1079,7 @@ README.
 | One harness, enforced by a fixed container name | "At most one" then rests on Docker's unique names, not on bookkeeping that could drift. Sequential work follows: one harness, one ticket at a time. |
 | Projects are folders, not rows | The folders already exist and are what the human thinks in. A project table would have to be kept in step with the disk; listing the folders, plus the names tickets carry, cannot drift. |
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
-| A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`); the default image has Python and Node.js, and anything else has to be added to it. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
+| A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`); the default image has Python with pytest and Node.js with npm, and anything else has to be added to it. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
 | The agent proposes tickets but cannot create them | The human decides what gets done; that is the first rule of this board. A list the human accepts from keeps that rule and still captures what the agent noticed, which would otherwise be lost in a comment. Decided suggestions are kept so that a discarded idea does not come back with every step. |
 | Conflicts are resolved by merging the base branch into the ticket's branch, in a code step | The alternative, resolving at delivery time in the user's repository, would mean a model editing the working tree of the mounted repository. This way everything happens in the container's clone, the result goes through the remaining pipeline steps and the human's review, and delivery stays a merge that cannot conflict. |
