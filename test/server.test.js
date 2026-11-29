@@ -484,7 +484,7 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   // Started: a run is open. It has no end, no outcome and no stored log yet.
   await next();
   assert.deepEqual(await runs(), [
-    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
+    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
   ]);
   assert.equal((await human('GET', `/api/items/${id}/runs/1/log`)).status, 404, 'no log while it runs');
   await next(30);
@@ -806,6 +806,53 @@ test('images and videos can be attached to a ticket; what a file is, is decided 
   assert.deepEqual(db.listAttachments(id), []);
 });
 
+test('a ticket has an assignee: the agent that took it, kept while the work is reviewed and after it is done', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-11-30T09:00:00Z');
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Build', kind: 'code', prompt: 'b' }] });
+  await human('PATCH', '/api/harness/config', { model: 'sonnet' });
+  const id = await itemIn('To Do', { title: 'Add export' });
+  const item = async () => (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual([(await item()).assignee, (await item()).assignments], [null, []], 'nobody\'s until an agent takes it');
+
+  // Taking it makes the agent the assignee.
+  clock += 60_000;
+  await harness.tick();
+  const claimed = await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  assert.deepEqual([claimed.data.assignee, claimed.data.claimed_by], ['aider', 'aider']);
+  assert.deepEqual((await human('GET', '/api/items')).data.map((entry) => entry.assignee), ['aider'], 'the board is told, for the card');
+  assert.deepEqual((await agent('GET', '/items?status=In%20Progress')).data.map((entry) => entry.assignee), ['aider'], 'and so are agents');
+  // The harness run records who did it and with which model.
+  assert.deepEqual([(await item()).runs[0].agent, (await item()).runs[0].model], ['aider', 'sonnet']);
+
+  // Handed over for review and approved: it is still that agent's ticket, although the agent no longer holds it.
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'built' });
+  const review = await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  assert.deepEqual([review.data.status, review.data.assignee, review.data.claimed_by], ['Review', 'aider', null]);
+  await human('PATCH', '/api/harness/config', { merge_on_done: false });
+  assert.deepEqual([(await human('POST', `/api/items/${id}/move`, { status: 'Done' })).data.assignee, (await human('POST', `/api/items/${id}/move`, { status: 'Review' })).data.assignee], ['aider', 'aider']);
+
+  // Rejected: back in To Do it is nobody's again, and whoever takes it next becomes the assignee.
+  const rejected = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Handle the empty case.' });
+  assert.equal(rejected.data.assignee, null);
+  const again = await agent('POST', `/items/${id}/claim`, { agent: 'second-agent' });
+  assert.deepEqual([again.data.assignee, again.data.claimed_by], ['second-agent', 'second-agent']);
+  // Who has worked on it stays on record, in order.
+  const history = (await item()).assignments;
+  assert.deepEqual(history.map((entry) => entry.agent), ['aider', 'second-agent']);
+  assert.ok(history.every((entry) => !Number.isNaN(Date.parse(entry.at))));
+  assert.deepEqual((await agent('GET', `/items/${id}`)).data.assignments.map((entry) => entry.agent), ['aider', 'second-agent'], 'an agent can see who worked on it before');
+
+  // The human taking it out of an agent's hands by moving it: to Backlog it is unassigned, to Review it keeps its assignee.
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Review' })).data.assignee, 'second-agent');
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Backlog' })).data.assignee, null);
+  // A ticket the human puts In Progress by hand has no assignee: no agent took it.
+  assert.deepEqual([(await human('POST', `/api/items/${id}/move`, { status: 'In Progress' })).data.assignee, (await item()).claimed_by], [null, null]);
+  // The assignee cannot be set from outside; it follows from who claims.
+  assert.equal((await human('PATCH', `/api/items/${id}`, { assignee: 'someone' })).data.assignee, null);
+});
+
 test('review payload: docs fields are validated', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const id = await itemIn('To Do');
@@ -1112,9 +1159,19 @@ test('a database from before archiving is upgraded in place and keeps its data',
       INSERT INTO items (id, title, status, priority, position, claimed_by, docs_updated, docs_files, created_at, updated_at)
         VALUES (4, 'Old ticket', 'In Progress', 2, 0, 'bot', 1, '["README.md"]', '2026-11-01T10:00:00.000Z', '2026-11-02T10:00:00.000Z');
       INSERT INTO comments (id, item_id, author, body, created_at) VALUES (9, 4, 'bot', 'Working on it.', '2026-11-02T10:00:00.000Z');
+      INSERT INTO items (id, title, status, priority, position, created_at, updated_at) VALUES
+        (5, 'Finished long ago', 'Done', 3, 0, '2026-10-01T10:00:00.000Z', '2026-10-03T10:00:00.000Z'),
+        (6, 'Never started', 'Backlog', 3, 0, '2026-10-01T10:00:00.000Z', '2026-10-01T10:00:00.000Z'),
+        (7, 'Rejected', 'To Do', 3, 0, '2026-10-01T10:00:00.000Z', '2026-10-05T10:00:00.000Z');
       INSERT INTO activity (id, item_id, actor, action, from_status, to_status, detail, created_at) VALUES
         (20, 4, 'human', 'created', NULL, 'Backlog', NULL, '2026-11-01T10:00:00.000Z'),
-        (21, 4, 'bot', 'status', 'To Do', 'In Progress', 'claimed by bot', '2026-11-02T10:00:00.000Z');
+        (21, 4, 'bot', 'status', 'To Do', 'In Progress', 'claimed by bot', '2026-11-02T10:00:00.000Z'),
+        (22, 5, 'first-bot', 'status', 'To Do', 'In Progress', 'claimed by first-bot', '2026-10-01T11:00:00.000Z'),
+        (23, 5, 'human', 'status', 'Review', 'To Do', NULL, '2026-10-02T10:00:00.000Z'),
+        (24, 5, 'second-bot', 'status', 'To Do', 'In Progress', 'claimed by second-bot', '2026-10-02T11:00:00.000Z'),
+        (25, 5, 'human', 'status', 'Review', 'Done', NULL, '2026-10-03T10:00:00.000Z'),
+        (26, 7, 'bot', 'status', 'To Do', 'In Progress', 'claimed by bot', '2026-10-04T10:00:00.000Z'),
+        (27, 7, 'human', 'status', 'Review', 'To Do', NULL, '2026-10-05T10:00:00.000Z');
     `);
     old.close();
 
@@ -1128,6 +1185,9 @@ test('a database from before archiving is upgraded in place and keeps its data',
     assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
     );
     assert.deepEqual([before.blocked_by, before.blockers_open, before.question_at, before.resume_step], [[], [], null, null], 'and wait for nothing');
+    // Assignees are worked out from what is known: the agent holding a ticket, or the one that last took a finished one.
+    assert.deepEqual([4, 5, 6, 7].map((id) => db.getItem(id).assignee), ['bot', 'second-bot', null, null], 'a ticket that is back in To Do or still in Backlog is nobody\'s');
+    assert.deepEqual(db.getItemDetail(5).assignments.map((entry) => entry.agent), ['first-bot', 'second-bot'], 'and the history of who took it is there too');
     assert.equal(before.project, 'webGame', 'tickets from before projects existed go to the project that was selected'
     );
     assert.deepEqual(before.comments.map((comment) => [comment.id, comment.body]), [[9, 'Working on it.']]);
@@ -1142,8 +1202,8 @@ test('a database from before archiving is upgraded in place and keeps its data',
     db = openDb(file); // opening it again must change nothing
     const after = db.getItemDetail(4, { activity: true });
     assert.deepEqual(after.activity.map((entry) => entry.action), ['created', 'status', 'archived']);
-    assert.equal(after.activity.at(-1).id, 22, 'activity ids continue after the old ones');
-    assert.deepEqual(db.listItems().map((item) => item.title), ['New after upgrade']);
+    assert.equal(after.activity.at(-1).id, 28, 'activity ids continue after the old ones');
+    assert.deepEqual(db.listItems().map((item) => item.title), ['Finished long ago', 'Never started', 'Rejected', 'New after upgrade'], 'the archived one is left out');
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1209,6 +1269,8 @@ test('board filters: dates, text, priority and archived state', () => {
   const shown = (overrides, ticket = item) => matchesFilters(ticket, { ...DEFAULT_FILTERS, ...overrides });
 
   assert.equal(shown({}), true, 'no filters: every active ticket is shown');
+  // The search also finds a ticket by its assignee, which stays on it after the agent has handed it over.
+  assert.deepEqual([shown({ text: 'qa-agent' }, { ...item, claimed_by: null, assignee: 'qa-agent' }), shown({ text: 'qa-agent' })], [true, false]);
 
   // Date ranges include both end days, from the first minute to the last.
   assert.equal(shown({ createdFrom: '2026-11-10' }), true, 'created at 00:00 on the from day');

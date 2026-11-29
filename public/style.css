@@ -774,6 +774,92 @@ body.panel-open {
   color: var(--agent-text);
 }
 
+/* --- Assignee: the agent whose ticket it is ----------------------------------- */
+
+.assignee {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--agent-text);
+}
+
+.assignee-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assignee-name.unassigned {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+/* One colour per agent name; dark enough for white letters in both themes. */
+.avatar.hue-0 { background: #2459d6; }
+.avatar.hue-1 { background: #1f7a4d; }
+.avatar.hue-2 { background: #a04a00; }
+.avatar.hue-3 { background: #7a3db8; }
+.avatar.hue-4 { background: #b3261e; }
+.avatar.hue-5 { background: #0b7285; }
+.avatar.hue-6 { background: #9c3d7a; }
+.avatar.hue-7 { background: #5d6673; }
+
+.assignee-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--column);
+}
+
+.assignee-box .assignee {
+  font-size: 14px;
+}
+
+.assignee-box .avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.assignee-label {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.assignee-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.assignee-box .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .badge.archived {
   border-style: dashed;
   color: var(--muted);

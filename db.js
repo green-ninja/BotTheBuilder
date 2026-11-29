@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS items (
   project             TEXT    NOT NULL DEFAULT '',
   blocked_by          TEXT    NOT NULL DEFAULT '[]',
   question_at         TEXT,
-  resume_step         INTEGER
+  resume_step         INTEGER,
+  assignee            TEXT
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -74,6 +75,8 @@ CREATE TABLE IF NOT EXISTS runs (
   step_name  TEXT    NOT NULL DEFAULT '',
   step_kind  TEXT    NOT NULL DEFAULT '',
   returns    INTEGER NOT NULL DEFAULT 0,
+  agent      TEXT    NOT NULL DEFAULT '',
+  model      TEXT    NOT NULL DEFAULT '',
   started_at TEXT    NOT NULL,
   ended_at   TEXT,
   exit_code  INTEGER,
@@ -165,6 +168,24 @@ function migrate(db) {
   // 1.17: the pipeline step a ticket in To Do starts at when it is claimed (set by a rejection)
   if (!itemColumns.some((column) => column.name === 'resume_step')) {
     db.exec('ALTER TABLE items ADD COLUMN resume_step INTEGER');
+  }
+
+  // 1.24: the assignee of an item, the agent whose work it is. Items that
+  // exist already get the agent that holds them or, in Review and Done, the
+  // agent that last claimed them, as the activity log tells.
+  if (!itemColumns.some((column) => column.name === 'assignee')) {
+    db.exec('ALTER TABLE items ADD COLUMN assignee TEXT');
+    db.exec(`
+      UPDATE items SET assignee = COALESCE(claimed_by, (
+        SELECT actor FROM activity
+         WHERE item_id = items.id AND action = 'status' AND to_status = 'In Progress' AND detail LIKE 'claimed by %'
+         ORDER BY id DESC LIMIT 1))
+       WHERE status IN ('In Progress', 'Review', 'Done')`);
+  }
+  // 1.24: which agent, with which model, a harness run was done by
+  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'agent')) {
+    db.exec("ALTER TABLE runs ADD COLUMN agent TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE runs ADD COLUMN model TEXT NOT NULL DEFAULT ''");
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -301,6 +322,12 @@ export function openDb(path = './data.db') {
         .map((row) => ({ ...row }));
       item.runs = listRuns(id);
     }
+    // Every agent that has taken the item, in order: who worked on it, and when each started.
+    item.assignments = q(
+      "SELECT actor AS agent, created_at AS at FROM activity WHERE item_id = ? AND action = 'status' AND to_status = 'In Progress' AND detail LIKE 'claimed by %' ORDER BY id",
+    )
+      .all(id)
+      .map((row) => ({ ...row }));
     return item;
   }
 
@@ -396,7 +423,8 @@ export function openDb(path = './data.db') {
    * Admin (human) move and/or reorder. No workflow rules are checked here;
    * server.js decides whether the move is allowed. Any status change clears
    * claimed_by: only the agent's claim sets it, so it can only be non-null
-   * while the item is In Progress.
+   * while the item is In Progress. The assignee stays with the item unless it
+   * goes back to Backlog or To Do, where it is nobody's until it is claimed.
    */
   function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null } = {}) {
     return tx(() => {
@@ -404,7 +432,11 @@ export function openDb(path = './data.db') {
       if (!item) return undefined;
       if (item.status !== to) {
         // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
-        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ? WHERE id = ?').run(to, resumeStep, now(), id);
+        q(
+          `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ?,
+                  assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
+            WHERE id = ?`,
+        ).run(to, resumeStep, now(), to, id);
         const detail = resumeStep ? `to start again at pipeline step ${resumeStep + 1}` : null;
         logActivity(id, actor, 'status', { from: item.status, to, detail });
         place(id, to, index);
@@ -426,11 +458,11 @@ export function openDb(path = './data.db') {
     return tx(() => {
       const { changes } = q(
         `UPDATE items
-            SET status = 'In Progress', claimed_by = ?, updated_at = ?,
+            SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?,
                 pipeline_step = ?, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
-      ).run(agent, now(), step, id);
+      ).run(agent, agent, now(), step, id);
       if (changes === 0) return false;
       logActivity(id, agent, 'status', { from: 'To Do', to: 'In Progress', detail: `claimed by ${agent}` });
       return true;
@@ -603,7 +635,7 @@ export function openDb(path = './data.db') {
     const seconds = run.ended_at ? Math.max(0, Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 1000)) : null;
     return { ...run, seconds, has_log: has_log === 1 };
   }
-  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
+  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, agent, model, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
 
   /** The harness runs of an item, oldest first, without their output. */
   function listRuns(itemId) {
@@ -620,10 +652,10 @@ export function openDb(path = './data.db') {
   }
 
   /** Notes that a harness container was started for an item. `returns` is the item's send-back count at that moment. */
-  function startRun({ item_id, project, step, step_name, step_kind, returns, started_at }) {
+  function startRun({ item_id, project, step, step_name, step_kind, returns, agent = '', model = '', started_at }) {
     const { lastInsertRowid } = q(
-      'INSERT INTO runs (item_id, project, step, step_name, step_kind, returns, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run(item_id, project, step, step_name, step_kind, returns, started_at);
+      'INSERT INTO runs (item_id, project, step, step_name, step_kind, returns, agent, model, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(item_id, project, step, step_name, step_kind, returns, agent, model, started_at);
     return Number(lastInsertRowid);
   }
 

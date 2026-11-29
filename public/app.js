@@ -72,6 +72,32 @@ function formatTime(iso) {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** One or two letters to stand for an agent: "AI" for aider, "C1" for claude-1, "QR" for qa-reviewer. */
+function initials(name) {
+  const parts = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? '?').slice(0, 2);
+  return letters.toUpperCase();
+}
+
+/**
+ * The assignee as it is shown everywhere: a round badge with the agent's
+ * initials, in a colour that belongs to that name, followed by the name. The
+ * same agent looks the same on every card, so that several agents can be
+ * told apart at a glance.
+ */
+function assigneeChip(name, title) {
+  const hue = [...name].reduce((sum, character) => sum + character.codePointAt(0), 0) % 8;
+  return el('span', { className: 'assignee', title }, el('span', { className: `avatar hue-${hue}`, textContent: initials(name) }), el('span', { className: 'assignee-name', textContent: name }));
+}
+
+/** In words, what the assignee is to the ticket right now. */
+function assigneeRole(item) {
+  if (item.status === 'In Progress') return item.claimed_by === item.assignee ? 'is working on it now' : 'was working on it; no agent holds it at the moment';
+  if (item.status === 'Review') return 'did the work and handed it over for your review';
+  if (item.status === 'Done') return 'did the work';
+  return 'is assigned';
+}
+
 /** The docs checklist the agent submitted with its last review request. */
 function docsChecklist(item) {
   if (item.docs_updated === true) {
@@ -120,9 +146,9 @@ function card(item, isNext) {
     el('span', { className: 'badge priority', textContent: `P${item.priority}`, title: 'Priority (lower = sooner)' }),
     el('span', { className: 'card-id', textContent: `#${item.id}` }),
   );
-  if (item.claimed_by) {
-    meta.append(el('span', { className: 'badge claimed', textContent: `agent: ${item.claimed_by}`, title: 'Claimed by this agent' }));
-  }
+  // Whose ticket it is: the agent that took it. It stays on the card through Review and Done.
+  const assignee = item.assignee ?? item.claimed_by;
+  if (assignee) meta.append(assigneeChip(assignee, `Assignee: ${assignee} ${assigneeRole(item)}`));
   if (isNext) {
     meta.append(el('span', { className: 'badge next', textContent: 'next', title: 'The agent will pick this item next' }));
   }
@@ -419,6 +445,7 @@ function openNewItem() {
   itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
   $('#project-field').hidden = !hasProjects();
   $('#panel-heading').textContent = 'New item';
+  $('#assignee-box').hidden = true;
   for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'runs-box', 'comments-box', 'activity-box', 'blocked-status']) $(`#${id}`).hidden = true;
   showPanel();
   itemForm.elements.title.focus();
@@ -459,8 +486,16 @@ function renderPanel(detail) {
   open.detail = detail;
 
   const archived = detail.archived_at !== null;
-  $('#panel-heading').textContent =
-    `#${detail.id} · ${detail.status}${detail.claimed_by ? ` · agent: ${detail.claimed_by}` : ''}${archived ? ' · archived' : ''}`;
+  $('#panel-heading').textContent = `#${detail.id} · ${detail.status}${archived ? ' · archived' : ''}`;
+
+  // Assignee: the agent whose ticket this is, and every agent that has taken it before.
+  const assignee = detail.assignee ?? detail.claimed_by;
+  $('#assignee-box').hidden = false;
+  $('#assignee').replaceChildren(...(assignee ? assigneeChip(assignee, '').childNodes : [el('span', { className: 'assignee-name unassigned', textContent: 'Unassigned' })]));
+  $('#assignee-status').textContent = assignee ? assigneeRole(detail) : 'no agent has taken this ticket';
+  const history = detail.assignments ?? [];
+  $('#assignee-history').hidden = history.length === 0 || (history.length === 1 && history[0].agent === assignee);
+  $('#assignee-history').textContent = `Taken by: ${history.map((entry) => `${entry.agent} (${formatTime(entry.at)})`).join(', then ')}.`;
   for (const id of ['status-field', 'archive-item', 'delete-item', 'comments-box', 'activity-box']) $(`#${id}`).hidden = false;
   $('#project-field').hidden = !hasProjects();
   const projectField = itemForm.elements.project;
@@ -666,7 +701,13 @@ function runTitle(run) {
   return `Step ${run.step + 1}${run.step_name ? `: ${run.step_name}` : ''}`;
 }
 
-/** One harness run in the ticket panel: which step, when, how long, how it ended, and its log if kept. */
+/** Who did a run: "by aider (model name)", as far as it was recorded. */
+function runBy(run) {
+  if (!run.agent) return '';
+  return `by ${run.agent}${run.model ? ` (${run.model})` : ''}`;
+}
+
+/** One harness run in the ticket panel: which step, when, how long, how it ended, who did it, and its log if kept. */
 function runRow(itemId, run) {
   let outcome = run.ended_at === null ? 'running…' : (RUN_OUTCOMES[run.outcome] ?? run.outcome ?? '');
   if (run.outcome === 'failed' && run.exit_code !== null) outcome += ` (exit code ${run.exit_code})`;
@@ -674,7 +715,7 @@ function runRow(itemId, run) {
     'li',
     { className: run.outcome === 'failed' ? 'failed' : '' },
     el('span', { className: 'run-step', textContent: runTitle(run) }),
-    el('span', { className: 'run-meta', textContent: [formatTime(run.started_at), run.seconds === null ? '' : formatDuration(run.seconds), outcome].filter(Boolean).join(' · ') }),
+    el('span', { className: 'run-meta', textContent: [formatTime(run.started_at), run.seconds === null ? '' : formatDuration(run.seconds), outcome, runBy(run)].filter(Boolean).join(' · ') }),
   );
   if (run.has_log) {
     const button = el('button', { type: 'button', textContent: 'Log', title: 'What this run printed' });

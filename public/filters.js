@@ -37,7 +37,7 @@ export function matchesFilters(item, filters) {
 
   const words = filters.text.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length > 0) {
-    const haystack = `#${item.id} ${item.title} ${item.description} ${item.acceptance_criteria} ${item.claimed_by ?? ''}`.toLowerCase();
+    const haystack = `#${item.id} ${item.title} ${item.description} ${item.acceptance_criteria} ${item.assignee ?? ''} ${item.claimed_by ?? ''}`.toLowerCase();
     if (!words.every((word) => haystack.includes(word))) return false;
   }
   return true;

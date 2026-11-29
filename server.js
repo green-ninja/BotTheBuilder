@@ -977,6 +977,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       step_name: steps[step]?.name ?? '',
       step_kind: steps[step]?.kind ?? '',
       returns: underWay ? item.pipeline_returns : 0,
+      // Who does this run: the harness's agent name, and the model it is given.
+      agent: last.agent ?? '',
+      model: llm?.model ?? configFor(item.project).model,
       started_at: new Date(now()).toISOString(),
     });
   }

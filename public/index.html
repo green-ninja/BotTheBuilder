@@ -78,6 +78,12 @@
       <button type="button" id="panel-close" class="icon" aria-label="Close panel">&times;</button>
     </header>
     <div class="panel-body">
+      <div id="assignee-box" class="assignee-box" hidden>
+        <span class="assignee-label">Assignee</span>
+        <span id="assignee" class="assignee"></span>
+        <span id="assignee-status" class="assignee-status"></span>
+        <p id="assignee-history" class="hint" hidden></p>
+      </div>
       <form id="item-form">
         <label>Title
           <input name="title" required maxlength="200" autocomplete="off">

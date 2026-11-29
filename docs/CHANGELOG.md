@@ -3,6 +3,44 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-30 · (no ticket id) Tickets have an assignee
+
+Requested directly by the human, so there is no ticket id: "I want to
+introduce the concept of assignees. When AI model takes a ticket to work on, I
+want to see it visually as assignee in the kanban board as well as in the
+ticket itself ... so we can trace which agent did what".
+
+What changed:
+
+- Items have `assignee`: the agent that claimed the item. Unlike `claimed_by`
+  it stays on the item in Review and Done. It is cleared when the item goes
+  back to Backlog or To Do. It cannot be set through the API.
+- A single item also has `assignments`: every claim with agent and time.
+- Each harness run records `agent` and `model`.
+- UI: the card shows the assignee as a round badge with initials and the
+  name, in a colour that belongs to that name; the ticket panel has an
+  Assignee box with the agent's role and, where there is more than one, who
+  has had the ticket; the list of harness runs says who did each run. The
+  search finds tickets by assignee.
+- Existing databases are upgraded on startup: tickets in progress get the
+  agent that holds them, tickets in Review and Done the agent that last
+  claimed them according to the activity log.
+- API version is now 1.24.0.
+
+Not part of this change: assigning a ticket to a particular agent in advance.
+The assignee follows from who claims.
+
+Files touched:
+
+- `db.js` (`assignee` column, `runs.agent`, `runs.model`, `migrate`,
+  `claimItem`, `moveItem`, `getItemDetail`, `startRun`), `server.js`
+  (`openRun`)
+- `public/index.html`, `public/app.js` (`assigneeChip`, `assigneeRole`,
+  `initials`, `runBy`), `public/style.css`, `public/filters.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The warning line can be closed
 
 Requested directly by the human, so there is no ticket id: "warning messages

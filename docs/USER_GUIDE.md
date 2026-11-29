@@ -44,7 +44,8 @@ agent claims or submits something. You never need to reload.
 - **Board:** five columns. Each shows how many cards it holds, or for example
   "3 of 7" when filters hide some of them.
 - **Card:** the title, a priority badge such as `P1`, and the ticket number.
-  - A coloured `agent: name` badge means that agent is working on the card.
+  - A round badge with initials and a name, for example **AI aider**, is the
+    **assignee**: the agent that took the ticket (see "Assignees").
   - A `step 3/6: ...` badge shows which pipeline step the card is on, and how
     often the ticket was sent back a step.
   - A green `merged` badge means the ticket's work has been merged into your
@@ -313,7 +314,7 @@ Things to know about the settings:
 
 1. You move a ticket to To Do.
 2. Within a few seconds the harness starts and the card moves to In Progress
-   with an `agent: aider` badge.
+   with the agent as its assignee, for example **AI aider**.
 3. The ticket goes through the **pipeline**, one step after the other. The
    card shows where it is, for example `step 3/6: Write the code`, and so does
    the Harness box. After each step a comment appears on the ticket with what
@@ -614,7 +615,7 @@ clear them.
 
 | Filter | Shows tickets... |
 | --- | --- |
-| **Search** | that contain every word you type, in the title, description, acceptance criteria, ticket number (`#12`) or agent name. Capital letters do not matter. |
+| **Search** | that contain every word you type, in the title, description, acceptance criteria, ticket number (`#12`) or the name of the assignee. Capital letters do not matter. |
 | **Created from** / **Created to** | created on or between these days. Fill in one or both. |
 | **Updated from** / **Updated to** | last changed on or between these days. A ticket counts as changed when it is edited, moved, commented on, archived or unarchived. |
 | **Priority up to** | with this priority number or lower, so `1` shows P0 and P1. |
@@ -646,6 +647,30 @@ Good to know:
   the notice tells you it is hidden.
 - Filters do not affect the agent. It works through To Do in the same order
   whatever you are looking at.
+
+## Assignees
+
+Every ticket has an assignee: the agent whose ticket it is.
+
+- **How a ticket gets one:** you do not assign tickets. The agent that takes
+  a ticket from To Do becomes its assignee at that moment.
+- **On the board:** the card shows a round badge with the agent's initials,
+  followed by its name. Each agent name has its own colour, the same on every
+  card, so that with several agents you can tell at a glance whose ticket is
+  whose. Hover over it to read what the agent is to the ticket right now.
+- **In the ticket:** the **Assignee** box at the top of the panel shows the
+  same badge and says where things stand: "is working on it now", "did the
+  work and handed it over for your review", or "did the work". A ticket that
+  no agent has taken says **Unassigned**.
+- **It stays.** The assignee remains on the ticket in Review and in Done, so
+  you can still see who did the work after the agent has let go of it.
+- **Rejected tickets** are nobody's again while they wait in To Do; whichever
+  agent takes the ticket next becomes the assignee. The box then also lists
+  everyone who has had it: "Taken by: aider (29 Nov, 10:01), then
+  second-agent (30 Nov, 09:12)".
+- **Who did which step:** under **Harness runs** every run ends with "by
+  aider (model name)": the agent, and the model it was using for that run.
+- **Finding an agent's tickets:** type its name into **Search**.
 
 ## Following the agent's work
 

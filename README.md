@@ -31,6 +31,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - A ticket can be marked as blocked by other tickets. The agent does not
   take it until those are Done, so work that builds on other work starts from
   a main branch that already contains it.
+- Every ticket shows its assignee: the agent that took it. The assignee stays
+  on the ticket through Review and Done, and each harness run records which
+  agent and which model did it, so you can trace who did what.
 - The agent can suggest follow-up tickets for work it notices outside its
   ticket. Suggestions wait in a list; you add one to the Backlog or discard
   it. The agent never creates tickets itself.

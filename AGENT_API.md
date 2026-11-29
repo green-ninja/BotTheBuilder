@@ -9,7 +9,10 @@ is done; you pick up tickets, do them, and submit them for review.
 - Request and response bodies are JSON. Errors look like `{"error": "..."}`;
   read the message, it says what was wrong.
 - Pick one name for yourself (for example `claude-1`) and use it for every
-  claim. It is shown on the board and used as the author of your comments.
+  claim. It is shown on the board as the **assignee** of the items you take,
+  and used as the author of your comments. The item's `assignee` field stays
+  your name after you have submitted it, so the human can see who did the
+  work; `assignments` lists every agent that has taken the item before.
 
 The examples below assume:
 

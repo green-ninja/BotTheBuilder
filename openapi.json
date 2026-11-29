@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.23.0",
-    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
+    "version": "1.24.0",
+    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
     { "url": "http://127.0.0.1:8000", "description": "From the host (the UI and API are published on loopback only)" },
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.23.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.24.0" }, "paths": {} } } }
           }
         }
       }
@@ -1177,7 +1177,7 @@
             "content": {
               "application/json": {
                 "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to the previous step" }, "limit_reached": { "type": "boolean", "description": "true if the step asked to send back but the limit was used up, so the item moved on marked unresolved" } } }] },
-                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0, "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
+                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "assignee": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0, "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
               }
             }
           },
@@ -1327,7 +1327,7 @@
       "Item": {
         "type": "object",
         "description": "A ticket on the board.",
-        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project", "blocked_by", "blockers_open", "question_at", "resume_step", "attachment_count"],
+        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project", "blocked_by", "blockers_open", "question_at", "resume_step", "attachment_count", "assignee"],
         "properties": {
           "id": { "type": "integer", "description": "Unique id" },
           "title": { "type": "string", "description": "Short title, at most 200 characters" },
@@ -1336,7 +1336,8 @@
           "status": { "$ref": "#/components/schemas/Status" },
           "priority": { "type": "integer", "minimum": 0, "description": "Lower number = worked on sooner. Default 3" },
           "position": { "type": "integer", "minimum": 0, "description": "Order within the column among the items that are not archived, 0 = top" },
-          "claimed_by": { "type": ["string", "null"], "description": "Name of the agent working on the item. Only set while the item is In Progress" },
+          "claimed_by": { "type": ["string", "null"], "description": "Name of the agent that holds the item right now. Only set while the item is In Progress; `assignee` says whose item it is afterwards" },
+          "assignee": { "type": ["string", "null"], "description": "The agent whose item this is. Set when an agent claims the item, and kept while the item is in Review and after it is Done, so that it stays visible who did the work. null if no agent has taken the item, and again when it goes back to Backlog or To Do, where it is nobody's until the next claim. It cannot be set directly" },
           "docs_updated": { "type": ["boolean", "null"], "description": "Docs checklist from the last review submission; null if the item was never submitted by an agent" },
           "docs_files": { "type": "array", "items": { "type": "string" }, "description": "Doc files the agent reported as updated in the last review submission" },
           "docs_skipped_reason": { "type": ["string", "null"], "description": "Why docs were not updated, when docs_updated is false" },
@@ -1362,10 +1363,11 @@
           { "$ref": "#/components/schemas/Item" },
           {
             "type": "object",
-            "required": ["comments", "attachments"],
+            "required": ["comments", "attachments", "assignments"],
             "properties": {
               "comments": { "type": "array", "items": { "$ref": "#/components/schemas/Comment" }, "description": "All comments, oldest first" },
-              "attachments": { "type": "array", "items": { "$ref": "#/components/schemas/Attachment" }, "description": "The images and videos attached to the item, oldest first, without their content" }
+              "attachments": { "type": "array", "items": { "$ref": "#/components/schemas/Attachment" }, "description": "The images and videos attached to the item, oldest first, without their content" },
+              "assignments": { "type": "array", "description": "Every claim of the item, oldest first: which agent took it and when. More than one entry means the item was rejected and taken again, possibly by another agent", "items": { "type": "object", "required": ["agent", "at"], "properties": { "agent": { "type": "string" }, "at": { "type": "string", "format": "date-time" } } } }
             }
           }
         ]
@@ -1581,7 +1583,7 @@
       "Run": {
         "type": "object",
         "description": "One run of the harness for an item: one container, which does one pipeline step.",
-        "required": ["id", "item_id", "project", "step", "step_name", "step_kind", "started_at", "ended_at", "seconds", "exit_code", "outcome", "has_log"],
+        "required": ["id", "item_id", "project", "step", "step_name", "step_kind", "agent", "model", "started_at", "ended_at", "seconds", "exit_code", "outcome", "has_log"],
         "properties": {
           "id": { "type": "integer" },
           "item_id": { "type": "integer" },
@@ -1589,6 +1591,8 @@
           "step": { "type": "integer", "description": "Index (0 = first) of the pipeline step the run was started for" },
           "step_name": { "type": "string", "description": "Name of that step at the time" },
           "step_kind": { "type": "string", "description": "analyse, code or test" },
+          "agent": { "type": "string", "description": "Name of the agent that did the run (the harness's AGENT_NAME). Empty for runs recorded before version 1.24" },
+          "model": { "type": "string", "description": "The model the run was given: the local server's model, else the model from the settings. Empty if it comes from the host's .env, or was not recorded" },
           "started_at": { "type": "string", "format": "date-time" },
           "ended_at": { "type": ["string", "null"], "format": "date-time", "description": "null while the run is still going" },
           "seconds": { "type": ["integer", "null"], "description": "How long it ran; null while it is still going" },
@@ -1867,7 +1871,7 @@
           "status": "Backlog",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": null,
           "docs_updated": null,
           "docs_files": [],
           "docs_skipped_reason": null,
@@ -1893,7 +1897,7 @@
             "status": "Backlog",
             "priority": 1,
             "position": 4,
-            "claimed_by": null,
+            "claimed_by": null, "assignee": null,
             "docs_updated": null,
             "docs_files": [],
             "docs_skipped_reason": null,
@@ -1915,7 +1919,7 @@
             "status": "Backlog",
             "priority": 2,
             "position": 5,
-            "claimed_by": null,
+            "claimed_by": null, "assignee": null,
             "docs_updated": null,
             "docs_files": [],
             "docs_skipped_reason": null,
@@ -1981,7 +1985,7 @@
           "status": "Done",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": "claude-1",
           "docs_updated": true,
           "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
           "docs_skipped_reason": null,
@@ -2006,7 +2010,7 @@
           "status": "To Do",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": null,
           "docs_updated": null,
           "docs_files": [],
           "docs_skipped_reason": null,
@@ -2032,7 +2036,7 @@
             "status": "To Do",
             "priority": 1,
             "position": 0,
-            "claimed_by": null,
+            "claimed_by": null, "assignee": null,
             "docs_updated": null,
             "docs_files": [],
             "docs_skipped_reason": null,
@@ -2054,7 +2058,7 @@
             "status": "In Progress",
             "priority": 2,
             "position": 0,
-            "claimed_by": "claude-1",
+            "claimed_by": "claude-1", "assignee": "claude-1",
             "docs_updated": null,
             "docs_files": [],
             "docs_skipped_reason": null,
@@ -2080,7 +2084,7 @@
           "status": "In Progress",
           "priority": 1,
           "position": 0,
-          "claimed_by": "claude-1",
+          "claimed_by": "claude-1", "assignee": "claude-1",
           "docs_updated": null,
           "docs_files": [],
           "docs_skipped_reason": null,
@@ -2093,6 +2097,7 @@
           "work_repo": null,
           "merged_at": null,
           "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0,
+          "assignments": [{ "agent": "claude-1", "at": "2026-11-29T09:30:00.000Z" }],
           "attachments": [],
           "comments": []
         }
@@ -2107,7 +2112,7 @@
           "status": "Review",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": "claude-1",
           "docs_updated": true,
           "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
           "docs_skipped_reason": null,
@@ -2120,6 +2125,7 @@
           "work_repo": null,
           "merged_at": null,
           "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0,
+          "assignments": [{ "agent": "claude-1", "at": "2026-11-29T09:30:00.000Z" }],
           "attachments": [],
           "comments": [
             {
@@ -2142,7 +2148,7 @@
           "status": "To Do",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": null,
           "docs_updated": true,
           "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
           "docs_skipped_reason": null,
@@ -2155,6 +2161,7 @@
           "work_repo": null,
           "merged_at": null,
           "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0,
+          "assignments": [{ "agent": "claude-1", "at": "2026-11-29T09:30:00.000Z" }],
           "attachments": [],
           "comments": [
             {
@@ -2184,7 +2191,7 @@
           "status": "Review",
           "priority": 1,
           "position": 0,
-          "claimed_by": null,
+          "claimed_by": null, "assignee": "claude-1",
           "docs_updated": true,
           "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
           "docs_skipped_reason": null,
@@ -2197,6 +2204,7 @@
           "work_repo": null,
           "merged_at": null,
           "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0,
+          "assignments": [{ "agent": "claude-1", "at": "2026-11-29T09:30:00.000Z" }],
           "attachments": [],
           "comments": [
             {
@@ -2215,7 +2223,7 @@
             { "id": 35, "item_id": 7, "actor": "claude-1", "action": "comment", "from_status": null, "to_status": null, "detail": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.", "created_at": "2026-11-29T10:30:00.000Z" }
           ],
           "runs": [
-            { "id": 12, "item_id": 7, "project": "my-project", "step": 0, "step_name": "Write the code", "step_kind": "code", "started_at": "2026-11-29T09:30:05.000Z", "ended_at": "2026-11-29T10:29:55.000Z", "seconds": 3590, "exit_code": 0, "outcome": "done", "has_log": true }
+            { "id": 12, "item_id": 7, "project": "my-project", "step": 0, "step_name": "Write the code", "step_kind": "code", "agent": "aider", "model": "qwen2.5-coder-32b", "started_at": "2026-11-29T09:30:05.000Z", "ended_at": "2026-11-29T10:29:55.000Z", "seconds": 3590, "exit_code": 0, "outcome": "done", "has_log": true }
           ]
         }
       }

@@ -51,7 +51,9 @@ add `items.work_repo` and `items.merged_at` (1.9), and add `items.project`
 (1.10), filling it for existing items with the repository their work was done
 in, else the repository selected at the time of the upgrade; add
 `items.blocked_by` (1.14), `items.question_at` (1.15) and
-`items.resume_step` (1.17).
+`items.resume_step` (1.17); add `items.assignee`, filled for existing items
+from the claiming agent or the activity log, and `runs.agent` and
+`runs.model` (1.24).
 
 ### `items`
 
@@ -64,7 +66,8 @@ in, else the repository selected at the time of the upgrade; add
 | `status` | TEXT | NOT NULL, default `'Backlog'`, CHECK one of the five columns | Current column |
 | `priority` | INTEGER | NOT NULL, default 3 | Lower = more important |
 | `position` | INTEGER | NOT NULL, default 0 | Order within the column among items that are not archived, 0 = top |
-| `claimed_by` | TEXT | CHECK (`claimed_by IS NULL OR status = 'In Progress'`) | Agent working on the item |
+| `claimed_by` | TEXT | CHECK (`claimed_by IS NULL OR status = 'In Progress'`) | Agent that holds the item right now |
+| `assignee` | TEXT | nullable | Agent whose item it is: set by a claim, kept in Review and Done, NULL in Backlog and To Do |
 | `docs_updated` | INTEGER | NULL, 0 or 1 | Docs checklist of the last review submission; NULL if never submitted |
 | `docs_files` | TEXT | NOT NULL, default `'[]'` | JSON array of doc file paths from the last submission |
 | `docs_skipped_reason` | TEXT | nullable | Reason given when `docs_updated` is 0 |
@@ -122,6 +125,7 @@ with their item.
 | `item_id` | INTEGER | NOT NULL, references `items`, ON DELETE CASCADE |
 | `project` | TEXT | the item's project when the run started |
 | `step`, `step_name`, `step_kind` | INTEGER, TEXT, TEXT | the pipeline step the run was started for (0 for a ticket taken from To Do) |
+| `agent`, `model` | TEXT | who did the run: the harness's agent name and the model it was given; empty if not recorded |
 | `returns` | INTEGER | the item's `pipeline_returns` at the start, to tell a send-back from a step forward |
 | `started_at`, `ended_at` | TEXT | `ended_at` is NULL while the container runs |
 | `exit_code` | INTEGER | NULL while running, or if the container never started |
@@ -337,6 +341,34 @@ In Progress.
   ticket and to write other work as lines `FOLLOW-UP: title | description`,
   at most three. `suggest_follow_ups` in `harness.py` finds those lines in
   the step's answer and posts them. A step that asks a question posts none.
+
+### Assignees
+
+`claimed_by` is a lock: it says which agent holds an item, and exists only
+while the item is In Progress. `assignee` is the lasting answer to "whose
+item is this".
+
+- `db.claimItem` sets both to the claiming agent, in the same conditional
+  UPDATE that makes the claim atomic.
+- `db.moveItem` keeps the assignee on a status change, except into Backlog or
+  To Do, where it is set to NULL: there the item is nobody's until it is
+  claimed again. `db.submitReview` leaves it alone, so an item in Review or
+  Done still names the agent that did the work.
+- It cannot be set through the API; `PATCH /api/items/:id` ignores it.
+- `getItemDetail` adds `assignments`: every claim of the item with its agent
+  and time, read from the activity log (status changes into In Progress with
+  the detail "claimed by ..."). This is the history when an item was rejected
+  and taken again, by the same agent or another.
+- Each row of `runs` carries `agent` (the launcher's `AGENT_NAME`, from its
+  status) and `model` (the detected local model, else the `model` setting
+  that applies to the item's project), written by `openRun`.
+- The board's search matches the assignee (`matchesFilters` in
+  `public/filters.js`). The colour of an assignee's badge is derived from the
+  name alone (`assigneeChip` in `app.js`), so it is the same everywhere
+  without anything being stored.
+- There is one harness with one agent name today. Nothing in this is specific
+  to that: any agent that claims through the agent API becomes the assignee
+  under the name it gives.
 
 ### Harness runs and their logs
 
@@ -1166,6 +1198,7 @@ README.
 | A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
 | General instructions are a field of the pipeline, placed before each step's own | Role, style and ground rules were being repeated in every step's instructions, or forgotten in some. One field that every step gets, in front of what is specific to the step, keeps them in one place; putting it first lets the step's instructions refine or narrow it. |
+| The assignee is a field of its own, next to `claimed_by` | `claimed_by` has to disappear when the agent lets go, or a stale claim would lock the item; that is exactly when the human wants to know who did the work. Deriving the assignee from the activity log on every read would work for one item but not for a board of cards. So it is stored, set by the claim, and cleared only where the item really is nobody's. |
 | A pipeline of steps, each in its own container | Planning, checking, coding, reviewing, fixing and QA are different jobs. Separate runs give each a focused prompt and a clean context, and a reviewer that has not seen the author's reasoning. One container per step extends the "nothing carries over" guarantee from tickets to steps. |
 | Steps hand over through ticket comments | The human can read exactly what each step was given and produced, it survives restarts, and it needs no extra storage or files in the repository. |
 | Two step kinds, report and code | Aider's ask mode cannot change files and its code mode commits, so the kind is enforced by the tool, not by hoping the model obeys "do not write code". |
