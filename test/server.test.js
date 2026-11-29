@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
-import { CREATE_REPO_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -767,6 +767,16 @@ function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
       if (fake.mergeRefuse) throw Object.assign(new Error(fake.mergeRefuse), { refused: true });
       return fake.mergeFinds ? { merged: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main' } : { merged: false, branch: null, base: null };
     },
+    diffs: [], // every request for a ticket's changes
+    diffRefuse: null,
+    diffFinds: true,
+    async diffTicket(payload) {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      fake.diffs.push(payload);
+      if (fake.diffRefuse) throw Object.assign(new Error(fake.diffRefuse), { refused: true });
+      if (!fake.diffFinds) return { found: false, branch: null, base: payload.base || null, files: [], patch: '', truncated: false };
+      return { found: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main', files: [{ path: 'app.js', added: 2, removed: 1 }], patch: 'diff --git a/app.js b/app.js\n+new line\n', truncated: false };
+    },
     async createRepo(name) {
       if (fake.fail) throw new Error('connect ECONNREFUSED');
       if (fake.available.includes(name)) throw Object.assign(new Error(`"${name}" already exists in the projects folder.`), { refused: true });
@@ -930,7 +940,7 @@ test('without a launcher the harness is reported as not configured', async (t) =
 async function fakeDocker(t, { imagePresent = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pmd-'));
   const socketPath = join(dir, 'docker.sock');
-  const daemon = { socketPath, requests: [], container: null, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
+  const daemon = { socketPath, requests: [], container: null, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -942,10 +952,10 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
     const missing = () => send(404, { message: 'No such container: pm-harness' });
 
     // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
-    const helperName = ['pm-repo-init', 'pm-repo-merge'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    const helperName = ['pm-repo-init', 'pm-repo-merge', 'pm-repo-diff'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
     if (route === 'POST /containers/create' && helperName) {
       daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
-      (helperName === 'pm-repo-init' ? daemon.helpers : daemon.merges).push(daemon.helper.spec);
+      ({ 'pm-repo-init': daemon.helpers, 'pm-repo-merge': daemon.merges, 'pm-repo-diff': daemon.diffs })[helperName].push(daemon.helper.spec);
       return send(201, { Id: 'helper1' });
     }
     if (helperName && req.method === 'DELETE') {
@@ -953,7 +963,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return send(204);
     }
     if (helperName && route.endsWith('/start')) {
-      Object.assign(daemon.helper, (helperName === 'pm-repo-init' ? daemon.repoInit : daemon.repoMerge)(daemon.helper.spec));
+      Object.assign(daemon.helper, ({ 'pm-repo-init': daemon.repoInit, 'pm-repo-merge': daemon.repoMerge, 'pm-repo-diff': daemon.repoDiff })[helperName](daemon.helper.spec));
       return send(204);
     }
     if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
@@ -1607,6 +1617,136 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   run = merge(r.repo, 7, '');
   assert.equal(run.status, 3);
   assert.match(run.stdout, /not on a branch/);
+});
+
+// --- Changes of a ticket (the diff) -------------------------------------------------
+
+test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent, harness } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop' });
+  const id = (await human('POST', '/api/items', { title: 'Add export' })).data.id;
+  await human('PATCH', '/api/harness/config', { repo: 'beta' }); // looking at another project does not matter
+
+  const changes = await human('GET', `/api/items/${id}/changes`);
+  assert.equal(changes.status, 200);
+  assert.deepEqual(launcher.diffs, [{ repo: 'alpha', ticket: id, base: 'develop' }], 'asked for this ticket, in its project, against the configured base');
+  assert.deepEqual(changes.data, {
+    found: true,
+    branch: `pm/${id}-some-title`,
+    base: 'develop',
+    files: [{ path: 'app.js', added: 2, removed: 1 }],
+    patch: 'diff --git a/app.js b/app.js\n+new line\n',
+    truncated: false,
+    repo: 'alpha',
+  });
+
+  launcher.diffFinds = false;
+  const none = (await human('GET', `/api/items/${id}/changes`)).data;
+  assert.deepEqual([none.found, none.files, none.patch], [false, [], ''], 'a ticket without a branch has no changes; that is not an error');
+
+  launcher.diffRefuse = '"alpha" is not a git repository directly inside the projects folder.';
+  const refused = await human('GET', `/api/items/${id}/changes`);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.error, `The changes of ticket #${id} could not be read: "alpha" is not a git repository directly inside the projects folder.`);
+  launcher.fail = true;
+  assert.equal((await human('GET', `/api/items/${id}/changes`)).status, 502);
+  assert.equal((await human('GET', '/api/items/999/changes')).status, 404);
+  assert.equal((await agent('GET', `/items/${id}/changes`)).status, 404, 'the agent API has no such route');
+  assert.equal(typeof harness.changes, 'function');
+
+  const plain = await start(t); // a server without a launcher
+  const other = (await plain.human('POST', '/api/items', { title: 'x' })).data.id;
+  assert.equal((await plain.human('GET', `/api/items/${other}/changes`)).status, 409);
+});
+
+test('launcher reads a ticket\'s diff through a one-off container that cannot change the repository', async (t) => {
+  const daemon = await fakeDocker(t);
+  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  t.after(() => rmSync(projects, { recursive: true, force: true }));
+  mkdirSync(join(projects, 'alpha', '.git'), { recursive: true });
+  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  const config = readConfig({ HARNESS_PROJECTS_MOUNT: projects });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '', selfId: 'launcher-self' });
+
+  for (const request of [{}, { repo: 'alpha' }, { repo: 'alpha', ticket: '7' }, { repo: 'alpha', ticket: 0 }, { repo: 'alpha', ticket: 7, base: '--output=/repo/x' }, { repo: '../alpha', ticket: 7 }, { repo: 'missing', ticket: 7 }, { ticket: 7 }]) {
+    await assert.rejects(() => launcher.diffTicket(request), Refused, JSON.stringify(request));
+  }
+  assert.deepEqual(daemon.diffs, [], 'nothing was started for any of those');
+
+  const patch = 'diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1,2 @@\n one\n+two\n';
+  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff pm/7-add-export against main\n1\t0\tapp.js\n-\t-\tlogo.png\n3\t2\tdocs/a\tb.md\nPATCH:\n${patch}` });
+  assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 7 }), {
+    found: true,
+    branch: 'pm/7-add-export',
+    base: 'main',
+    files: [
+      { path: 'app.js', added: 1, removed: 0 },
+      { path: 'logo.png', added: null, removed: null }, // binary
+      { path: 'docs/a\tb.md', added: 3, removed: 2 },
+    ],
+    patch: patch.trim(),
+    truncated: false,
+  });
+  const spec = daemon.diffs[0];
+  assert.deepEqual(spec, diffSpec(config, { image: 'pm-tool:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
+  assert.deepEqual(spec.Entrypoint, ['sh', '-euc', DIFF_SCRIPT]);
+  assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp']);
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/alpha:/repo:ro'], 'the repository is mounted read-only');
+  assert.deepEqual([spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.Privileged, spec.HostConfig.CapDrop], ['none', true, false, ['ALL']]);
+  assert.ok(daemon.requests.some((request) => request.includes('/containers/pm-repo-diff/logs') && request.includes('tail=all')), 'the whole output is read, not just its end');
+  assert.equal(daemon.helper, null, 'the helper container is removed afterwards');
+
+  daemon.repoDiff = () => ({ exit: 0, output: 'RESULT: nothing\n' });
+  assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { found: false, branch: null, base: 'develop', files: [], patch: '', truncated: false });
+  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff pm/9-x against main\n400000\t0\tbig.txt\nPATCH:\n${'+x\n'.repeat(140_000)}` });
+  assert.equal((await launcher.diffTicket({ repo: 'alpha', ticket: 9 })).truncated, true, 'a diff as long as the limit was cut off');
+  daemon.repoDiff = () => ({ exit: 3, output: "The base branch 'develop' does not exist in the repository.\n" });
+  await assert.rejects(() => launcher.diffTicket({ repo: 'alpha', ticket: 9, base: 'develop' }), (err) => err instanceof Refused && /does not exist/.test(err.message));
+});
+
+test('the diff script shows what a ticket branch changed, and nothing else', { skip: !hasGit ? 'needs git' : false }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pm-diff-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  git('checkout', '--quiet', '-b', 'pm/7-feature');
+  writeFileSync(join(repo, 'feature.txt'), 'the feature\nsecond line\n');
+  writeFileSync(join(repo, 'README.md'), '# Project\n\nNow with a feature.\n');
+  writeFileSync(join(repo, 'logo.bin'), Buffer.from([0, 1, 2, 0, 255, 254]));
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'feat: the feature');
+  git('checkout', '--quiet', 'main');
+  // The human has carried on working on main meanwhile; that is not part of the ticket's changes.
+  writeFileSync(join(repo, 'other.txt'), 'human work\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'human: other work');
+  const before = git('rev-parse', 'main', 'pm/7-feature') + git('status', '--porcelain');
+  const diff = (ticket = 7, base = '') => spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { ...env, REPO_DIR: repo, TICKET_ID: String(ticket), WORK_BASE: base }, encoding: 'utf8' });
+
+  const run = diff();
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const [head, patch] = run.stdout.split('\nPATCH:\n');
+  assert.deepEqual(head.split('\n'), ['RESULT: diff pm/7-feature against main', '2\t0\tREADME.md', '2\t0\tfeature.txt', '-\t-\tlogo.bin']);
+  assert.match(patch, /^diff --git a\/README\.md b\/README\.md/);
+  assert.match(patch, /\n\+Now with a feature\.\n/);
+  assert.match(patch, /\n\+the feature\n\+second line\n/);
+  assert.ok(!patch.includes('other.txt') && !patch.includes('human work'), 'what happened on main since is not shown');
+  assert.equal(git('rev-parse', 'main', 'pm/7-feature') + git('status', '--porcelain'), before, 'reading the diff changed nothing');
+
+  assert.equal(diff(8).stdout.trim(), 'RESULT: nothing', 'a ticket without a branch');
+  assert.equal(diff(70).stdout.trim(), 'RESULT: nothing', 'ticket 70 does not get the branch of ticket 7');
+  const missing = diff(7, 'develop');
+  assert.equal(missing.status, 3);
+  assert.match(missing.stdout, /base branch 'develop' does not exist/);
 });
 
 test('harness settings are edited in the board, keys are write-only, and they reach the launcher', async (t) => {

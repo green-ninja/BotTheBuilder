@@ -385,6 +385,26 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 - Because the script is copied in at start, the harness always matches the
   running PM Tool version; there is no separate harness image to rebuild.
 
+### Changes of a ticket
+
+`GET /api/items/:id/changes` returns what the item's branch changes, for the
+"Changes" section of the panel.
+
+- The supervisor's `changes` asks the launcher's `diffTicket` with the item's
+  project as the repository, the item's id and `base_branch` from the
+  settings, exactly as a merge is asked for.
+- The launcher runs the one-off container `pm-repo-diff` (`diffSpec`: like
+  the merge container, but the repository is mounted read-only) with the
+  fixed `DIFF_SCRIPT`. The branch is found by ticket number, as in a merge.
+  The script prints `git diff --numstat` and the patch of
+  `base...branch` (three dots: what the branch added since it left the base),
+  with `--no-ext-diff --no-textconv`, so nothing configured in the repository
+  is run. The patch is cut off after 400,000 bytes (`truncated`).
+- No branch gives `found: false`, not an error. A refusal by the launcher is
+  a 409, an unreachable launcher a 502, no launcher a 409.
+- The board renders the patch line by line with `textContent`; the colour of a
+  line comes from its first character only.
+
 ### Delivery
 
 The harness leaves a ticket's work on the branch `pm/<id>-<title>`. Approving
@@ -789,7 +809,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Thirty-five routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Thirty-six routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |

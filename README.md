@@ -22,6 +22,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - Tickets belong to a project, which is a folder (a git repository). The
   board shows one project at a time, and each ticket is worked on in its own
   project's folder.
+- A ticket's changes can be read on the board: the files its branch changes
+  and the diff, so a ticket in Review can be reviewed without leaving the
+  board.
 - Tickets can be archived: hidden from the board and from the agent, but never
   deleted, and they can be brought back at any time.
 
@@ -308,8 +311,10 @@ is saved in the board takes precedence. In `.env`, put values that contain a
 - `harness-launcher`, a small sidecar that holds the Docker socket. It accepts
   requests only from `pm-tool` over a private network and can only start, stop
   and inspect the one `pm-harness` container, plus run a short-lived helper
-  container without network that either creates a new repository
-  (`pm-repo-init`) or merges an approved ticket's branch (`pm-repo-merge`).
+  container without network that creates a new repository
+  (`pm-repo-init`), merges an approved ticket's branch (`pm-repo-merge`) or
+  reads what a ticket's branch changes (`pm-repo-diff`, repository mounted
+  read-only).
   A new repository is always a new folder inside the projects folder, and a
   merge only ever takes a ticket's own `pm/` branch into the base branch of
   its repository. The board can tell it which

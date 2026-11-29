@@ -326,7 +326,7 @@ function openNewItem() {
   itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
   $('#project-field').hidden = !hasProjects();
   $('#panel-heading').textContent = 'New item';
-  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'comments-box', 'activity-box']) $(`#${id}`).hidden = true;
+  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'comments-box', 'activity-box']) $(`#${id}`).hidden = true;
   showPanel();
   itemForm.elements.title.focus();
 }
@@ -334,11 +334,14 @@ function openNewItem() {
 async function openItem(id) {
   try {
     const detail = await api('GET', `/api/items/${id}`);
-    open = { id, detail: null, loaded: null };
+    open = { id, detail: null, loaded: null, changes: null };
     docsChecked.checked = false;
     commentForm.reset();
+    renderChanges();
     renderPanel(detail);
     showPanel();
+    // A ticket waiting for review is opened to be reviewed: fetch what it changes straight away.
+    if (detail.status === 'Review' && harnessConfigured && !detail.archived_at && !detail.merged_at) loadChanges();
   } catch (err) {
     toast(err.message, 'error');
     refresh();
@@ -389,6 +392,9 @@ function renderPanel(detail) {
       ? "This ticket's work has not been merged: it is still only on the ticket's branch."
       : "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
 
+  // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
+  $('#changes-box').hidden = !harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
+
   if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
     $('#comments').replaceChildren(
       ...detail.comments.map((comment) =>
@@ -419,6 +425,81 @@ function describeActivity(entry) {
   if (entry.action === 'archived') return `${who} archived the item`;
   if (entry.action === 'unarchived') return `${who} unarchived the item`;
   return `${who} moved ${entry.from_status} → ${entry.to_status}${entry.detail ? ` (${entry.detail})` : ''}`;
+}
+
+// --- Changes of a ticket ---------------------------------------------------------
+
+/** Shows what is known about the open ticket's changes: nothing yet, the list of files, or why there is none. */
+function renderChanges() {
+  const changes = open?.changes;
+  const files = $('#changes-files');
+  files.replaceChildren();
+  $('#changes-view').hidden = true;
+  $('#changes-load').textContent = changes ? 'Refresh' : 'Show changes';
+  if (!changes) {
+    $('#changes-status').textContent = "See which files this ticket's branch changes, and the diff.";
+    return;
+  }
+  if (changes.error) {
+    $('#changes-status').textContent = changes.error;
+    return;
+  }
+  if (!changes.found) {
+    $('#changes-status').textContent = open.detail?.merged_at
+      ? "The ticket's branch was merged and removed, so there is no separate diff any more: the changes are part of the main branch."
+      : 'There is no branch for this ticket yet, so nothing has been changed.';
+    return;
+  }
+  const count = changes.files.length;
+  $('#changes-status').textContent = count === 0
+    ? `The branch ${changes.branch} does not differ from ${changes.base}.`
+    : `The branch ${changes.branch} changes ${count} file${count === 1 ? '' : 's'} compared with ${changes.base}:`;
+  for (const file of changes.files) {
+    const counts = file.added === null ? 'binary' : `+${file.added} −${file.removed}`;
+    files.append(el('li', {}, el('span', { className: 'path', textContent: file.path }), el('span', { className: 'counts', textContent: counts })));
+  }
+  $('#changes-view').hidden = count === 0;
+}
+
+/** Asks the server what the open ticket's branch changes. */
+async function loadChanges() {
+  if (open?.id == null) return;
+  const id = open.id;
+  const button = $('#changes-load');
+  button.disabled = true;
+  let changes;
+  try {
+    changes = await api('GET', `/api/items/${id}/changes`);
+  } catch (err) {
+    changes = { error: err.message };
+  }
+  button.disabled = false;
+  if (open?.id !== id) return; // another ticket was opened meanwhile
+  open.changes = changes;
+  renderChanges();
+}
+
+/** One line of a patch, coloured by what it is. Text only: file content may come from an agent. */
+function patchLine(line) {
+  let kind = '';
+  if (line.startsWith('diff --git ')) kind = 'file';
+  else if (line.startsWith('@@')) kind = 'hunk';
+  else if (line.startsWith('+') && !line.startsWith('+++')) kind = 'add';
+  else if (line.startsWith('-') && !line.startsWith('---')) kind = 'del';
+  return el('span', { className: kind, textContent: line === '' ? ' ' : line });
+}
+
+function showDiff() {
+  const changes = open?.changes;
+  if (!changes?.found) return;
+  $('#diff-heading').textContent = `Changes of #${open.id}`;
+  $('#diff-status').textContent = `${changes.branch} compared with ${changes.base}${changes.repo ? `, in ${changes.repo}` : ''}.${changes.truncated ? ' The diff is long and was cut off; see the rest with git in the project folder.' : ''}`;
+  const text = $('#diff-text');
+  const lines = document.createDocumentFragment();
+  for (const line of changes.patch.split('\n')) lines.append(patchLine(line));
+  text.replaceChildren(lines);
+  $('#diff-dialog').showModal();
+  text.scrollTop = 0;
 }
 
 async function refreshPanel() {
@@ -963,6 +1044,9 @@ variableForm.addEventListener('submit', async (event) => {
   const { name, value } = variableForm.elements;
   if (await saveSettings({ variables: { [name.value.trim()]: value.value } }, { full: false })) variableForm.reset();
 });
+$('#changes-load').addEventListener('click', loadChanges);
+$('#changes-view').addEventListener('click', showDiff);
+$('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', showHarnessLog);
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 

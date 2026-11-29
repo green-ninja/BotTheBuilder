@@ -3,6 +3,30 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The changes of a ticket are shown on the board
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. First of ten.
+
+What changed:
+
+- New endpoint `GET /api/items/{id}/changes`: the files the ticket's branch
+  changes and the diff against the base branch.
+- The ticket panel has a "Changes" section with the file list and a "View the
+  diff" dialog. It is loaded automatically for a ticket in Review.
+- The launcher has a new operation, `POST /diff`, which runs the one-off
+  container `pm-repo-diff` with the repository mounted read-only.
+- API version is now 1.11.0.
+
+Files touched:
+
+- `launcher.js` (`DIFF_SCRIPT`, `diffSpec`, `diffTicket`), `server.js`
+  (`changes` in `createHarnessControl`, the route)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Tickets belong to a project
 
 Requested directly by the human, not through the board, so there is no ticket

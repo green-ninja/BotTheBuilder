@@ -427,6 +427,7 @@ export function launcherClient(baseUrl) {
     repos: () => call('GET', '/repos'),
     createRepo: (name) => call('POST', '/repos', { name }),
     mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
+    diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
     start: ({ agentToken, repo, env }) => call('POST', '/start', { agent_token: agentToken, repo, env }),
     stop: () => call('POST', '/stop'),
     logs: (tail) => call('GET', `/logs?tail=${tail}`),
@@ -907,7 +908,24 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, mergesOnDone, deliver };
+  /**
+   * What a ticket's branch changes compared with the base branch of its
+   * project's repository: { found, branch, base, files, patch, truncated,
+   * repo }. Nothing is changed by asking.
+   */
+  async function changes(item) {
+    assertConfigured();
+    const repo = item.project;
+    try {
+      const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: loadConfig().base_branch });
+      return { ...result, repo: repo || last.default_repo || '' };
+    } catch (err) {
+      if (err.refused) throw new HttpError(409, `The changes of ticket #${item.id} could not be read: ${err.message}`);
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+  }
+
+  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,6 +1055,10 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const result = await mergeWork(item, 'nothing was changed');
     if (!result.merged) throw new HttpError(409, `No branch of ticket #${item.id} was found in the repository${result.repo ? ` "${result.repo}"` : ''}. There is nothing to merge.`);
     res.json(db.getItemDetail(item.id, { activity: true }));
+  });
+
+  app.get('/api/items/:id/changes', async (req, res) => {
+    res.json(await harness.changes(existingItem(req)));
   });
 
   app.post('/api/items/:id/reorder', (req, res) => {

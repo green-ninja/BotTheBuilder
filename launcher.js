@@ -15,6 +15,8 @@
 //     can never touch a folder that already exists there.
 //   - merging the branch of one ticket (pm/<ticket id>-...) into the base
 //     branch of a repository from the projects folder. No other branch.
+//   - reading what the branch of one ticket changes compared with the base
+//     branch (a diff). The repository is mounted read-only for that.
 // Image, user, network, privileges and the command that is run come from this
 // process's own configuration (the host's .env), never from a caller.
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
@@ -25,6 +27,8 @@ import { join } from 'node:path';
 const CONTAINER = 'pm-harness';
 const REPO_INIT_CONTAINER = 'pm-repo-init';
 const REPO_MERGE_CONTAINER = 'pm-repo-merge';
+const REPO_DIFF_CONTAINER = 'pm-repo-diff';
+const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
@@ -85,6 +89,28 @@ else
 fi
 git branch -D "$branch" >/dev/null 2>&1 || true
 echo "RESULT: merged $branch into $base"
+`;
+
+/**
+ * What the one-off container runs to show a ticket's changes: the diff of the
+ * ticket's branch against the base branch (what the branch added since it
+ * left the base), for the repository mounted read-only at /repo. It prints
+ * "RESULT: nothing" if the ticket has no branch, otherwise "RESULT: diff
+ * <branch> against <base>", one line per changed file (added, removed, path;
+ * tab-separated), the line "PATCH:" and the patch, cut off after a fixed size.
+ */
+export const DIFF_SCRIPT = `
+cd "\${REPO_DIR:-/repo}"
+git config --global --add safe.directory '*'
+base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
+if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
+branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/pm/$TICKET_ID" "refs/heads/pm/$TICKET_ID-*" | head -n 1)
+if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
+echo "RESULT: diff $branch against $base"
+git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "refs/heads/$base...refs/heads/$branch"
+echo "PATCH:"
+git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/heads/$base...refs/heads/$branch" | head -c ${MAX_DIFF_BYTES}
 `;
 const HARNESS_SCRIPT = join(import.meta.dirname, 'harness.py');
 
@@ -252,6 +278,20 @@ export function mergeSpec(config, { image, repoPath, ticket, base }) {
   };
 }
 
+/**
+ * The one-off container that reads a ticket's diff: like the one that merges,
+ * but the repository is mounted read-only, so it cannot change anything.
+ */
+export function diffSpec(config, { image, repoPath, ticket, base }) {
+  const spec = mergeSpec(config, { image, repoPath, ticket, base });
+  return {
+    ...spec,
+    Entrypoint: ['sh', '-euc', DIFF_SCRIPT],
+    Labels: { 'pm-tool.role': 'repo-diff' },
+    HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`] },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Docker Engine API over the unix socket
 // ---------------------------------------------------------------------------
@@ -413,7 +453,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   }
 
   /** Runs one one-off container to the end and returns its exit code and output. It is removed afterwards. */
-  async function runHelper(container, spec) {
+  async function runHelper(container, spec, { tail = 40 } = {}) {
     if (helperBusy) throw new Refused('The launcher is busy with another repository operation. Try again in a moment.');
     helperBusy = true;
     const path = `/containers/${container}`;
@@ -425,7 +465,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       if (started.status !== 204) throw new Error(`Could not start the helper container: ${dockerMessage(started)}`);
       const waited = await docker.request('POST', `${path}/wait`);
       const exitCode = parseJson(waited.body.toString())?.StatusCode;
-      const output = demuxLogs((await docker.request('GET', `${path}/logs?stdout=1&stderr=1&tail=40`)).body).trim();
+      const output = demuxLogs((await docker.request('GET', `${path}/logs?stdout=1&stderr=1&tail=${tail}`)).body).trim();
       return { exitCode, output };
     } finally {
       await docker.request('DELETE', `${path}?force=true`).catch(() => {});
@@ -450,6 +490,35 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (exitCode !== 0) throw new Refused(output || `The merge failed with exit code ${exitCode}.`);
     const result = output.split('\n').at(-1).match(/^RESULT: merged (.+) into (.+)$/);
     return result ? { merged: true, branch: result[1], base: result[2] } : { merged: false, branch: null, base: base || null };
+  }
+
+  /**
+   * What the branch of one ticket changes compared with the base branch. The
+   * caller names the repository, the ticket and optionally the base branch,
+   * exactly as for a merge. Returns { found: false } if the ticket has no
+   * branch, else { found, branch, base, files: [{ path, added, removed }],
+   * patch, truncated }; added and removed are null for a binary file.
+   */
+  async function diffTicket({ repo, ticket, base = '' } = {}) {
+    if (!Number.isInteger(ticket) || ticket < 1) throw new Refused('ticket must be the number of a ticket');
+    if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
+    const repoPath = await resolveRepo(repo);
+    const image = await helperImage();
+    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base }), { tail: 'all' });
+    if (exitCode !== 0) throw new Refused(output.slice(-2000) || `Reading the changes failed with exit code ${exitCode}.`);
+    const result = output.match(/^RESULT: diff (.+) against (.+)$/m);
+    if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false };
+    const rest = output.slice(result.index + result[0].length + 1);
+    const split = rest.match(/^PATCH:$/m);
+    const stats = split ? rest.slice(0, split.index) : rest;
+    const patch = split ? rest.slice(split.index + split[0].length + 1) : '';
+    const count = (value) => (/^\d+$/.test(value) ? Number(value) : null);
+    const files = stats
+      .split('\n')
+      .map((line) => line.split('\t'))
+      .filter((parts) => parts.length >= 3)
+      .map(([added, removed, ...path]) => ({ path: path.join('\t'), added: count(added), removed: count(removed) }));
+    return { found: true, branch: result[1], base: result[2], files, patch, truncated: Buffer.byteLength(patch) >= MAX_DIFF_BYTES - 4 };
   }
 
   /**
@@ -587,7 +656,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     return parseJson(Buffer.concat(chunks).toString()) ?? {};
   }
 
-  /** HTTP interface for pm-tool: GET /status, GET /repos, POST /repos, POST /merge, POST /start, POST /stop, GET /logs, GET /healthz. */
+  /** HTTP interface for pm-tool: GET /status, GET /repos, POST /repos, POST /merge, POST /diff, POST /start, POST /stop, GET /logs, GET /healthz. */
   async function handle(req, res) {
     const url = new URL(req.url, 'http://launcher');
     const route = `${req.method} ${url.pathname}`;
@@ -600,6 +669,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       if (route === 'GET /repos') return json(200, await repos());
       if (route === 'POST /repos') return json(201, await createRepo((await readBody(req)).name));
       if (route === 'POST /merge') return json(200, await mergeTicket(await readBody(req)));
+      if (route === 'POST /diff') return json(200, await diffTicket(await readBody(req)));
       if (route === 'POST /stop') return json(200, await stop());
       if (route === 'GET /logs') {
         return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(await logs(url.searchParams.get('tail') ?? undefined));
@@ -614,7 +684,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     }
   }
 
-  return { status, repos, createRepo, mergeTicket, start, stop, logs, handle };
+  return { status, repos, createRepo, mergeTicket, diffTicket, start, stop, logs, handle };
 }
 
 // ---------------------------------------------------------------------------

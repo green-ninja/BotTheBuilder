@@ -117,6 +117,16 @@
         <div class="actions"><button type="button" id="merge-now">Merge the ticket's branch now</button></div>
       </section>
 
+      <section id="changes-box" hidden>
+        <h3>Changes</h3>
+        <p id="changes-status" class="hint"></p>
+        <ul id="changes-files" class="changes-files"></ul>
+        <div class="actions">
+          <button type="button" id="changes-load">Show changes</button>
+          <button type="button" id="changes-view" hidden>View the diff</button>
+        </div>
+      </section>
+
       <section id="comments-box">
         <h3>Comments</h3>
         <ol id="comments" class="comments"></ol>
@@ -274,6 +284,15 @@
         <button type="submit" class="primary">Save pipeline</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="diff-dialog">
+    <h2 id="diff-heading">Changes</h2>
+    <p id="diff-status" class="hint"></p>
+    <pre id="diff-text" class="logs patch" tabindex="0"></pre>
+    <div class="actions">
+      <button type="button" id="diff-close" class="primary">Close</button>
+    </div>
   </dialog>
 
   <dialog id="logs-dialog">

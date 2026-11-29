@@ -487,8 +487,27 @@ When the agent finishes, the card moves to Review. Open it. You will find:
     changed, or
   - a highlighted "Docs NOT updated" with the agent's reason.
 
+- **Changes** (when the ticket was worked on by the Aider harness): the files
+  the ticket's branch changes, each with the number of lines added and
+  removed. Press **View the diff** to read the changes themselves: added lines
+  are green, removed lines red. For a ticket in Review the list is fetched
+  when you open it; otherwise press **Show changes**. **Refresh** fetches it
+  again.
+
 Check the work against the acceptance criteria, and check that the listed docs
 really were updated and are correct.
+
+About the Changes section:
+
+- It shows what the ticket's branch added compared with the main branch. Work
+  you did on the main branch in the meantime is not part of it.
+- You can also look at it while a ticket is In Progress, to see what the
+  pipeline has produced so far.
+- Once a ticket is merged its branch is removed, so there is no separate diff
+  any more; the section says so.
+- A very long diff is cut off after about 400,000 characters. The file list is
+  always complete.
+- Looking at the changes never modifies your project folder.
 
 ### Approving
 

@@ -16,6 +16,8 @@
   --warn-border: #d98a00;
   --agent-bg: #e6e4fb;
   --agent-text: #3a2e9c;
+  --del-bg: #fde3e1;
+  --del-text: #8c1d18;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.12);
   --panel-width: 460px;
 }
@@ -38,6 +40,8 @@
     --warn-border: #e0a030;
     --agent-bg: #2c2a55;
     --agent-text: #c3bdff;
+    --del-bg: #4a1f1c;
+    --del-text: #ffb4ab;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.5);
   }
 }
@@ -246,6 +250,63 @@ textarea {
 
 #logs-dialog {
   width: min(900px, calc(100vw - 32px));
+}
+
+/* --- A ticket's changes: file list in the panel, diff in a dialog ------------ */
+
+#diff-dialog {
+  width: min(1100px, calc(100vw - 32px));
+}
+
+.changes-files {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.changes-files li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.changes-files .path {
+  overflow-wrap: anywhere;
+}
+
+.changes-files .counts {
+  flex: none;
+  color: var(--muted);
+}
+
+.patch {
+  white-space: pre;
+  overflow: auto;
+}
+
+.patch span {
+  display: block;
+  min-width: max-content;
+}
+
+.patch .add {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.patch .del {
+  background: var(--del-bg);
+  color: var(--del-text);
+}
+
+.patch .hunk {
+  color: var(--accent);
+}
+
+.patch .file {
+  margin-top: 8px;
+  font-weight: 700;
 }
 
 #settings-dialog {
