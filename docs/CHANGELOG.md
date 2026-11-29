@@ -3,6 +3,33 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The harness image comes with Node.js as well as Python
+
+Requested directly by the human, so there is no ticket id: "is it possible to
+make harness image to come with nodejs installed together with python?"
+
+What changed:
+
+- New `Dockerfile.harness`: the Aider image with the Node.js 26.13.1 binary
+  and npm copied in from `node:26.13.1-slim`. `docker compose up -d --build`
+  builds it as `pm-harness:local` (new build-only service `harness-image`).
+- `pm-harness:local` is now the default harness image, so test steps can run
+  `npm test` or `node --test` as well as `python3 -m unittest`. `HARNESS_IMAGE`
+  in `.env` still overrides it; `HARNESS_BASE_IMAGE` chooses the Aider image
+  it is built on.
+- The launcher does not try to pull `pm-harness:local` if it is missing; the
+  start fails with a message that says to build it.
+- No change to the API.
+
+Files touched:
+
+- `Dockerfile.harness` (new), `docker-compose.yml`, `launcher.js`
+  (`LOCAL_HARNESS_IMAGE`, `launch`), `.env.example`, `public/app.js`
+  (placeholder text)
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Timings per pipeline step
 
 Requested directly by the human ("implement all of the suggestions"), so there

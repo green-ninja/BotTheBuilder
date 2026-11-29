@@ -28,6 +28,8 @@ const CONTAINER = 'pm-harness';
 const REPO_INIT_CONTAINER = 'pm-repo-init';
 const REPO_MERGE_CONTAINER = 'pm-repo-merge';
 const REPO_DIFF_CONTAINER = 'pm-repo-diff';
+// The harness image that docker compose builds from Dockerfile.harness. It exists only on this machine.
+const LOCAL_HARNESS_IMAGE = 'pm-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -606,6 +608,10 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     const create = () => docker.request('POST', `/containers/create?name=${CONTAINER}`, { body: harnessSpec(config, settings) });
     let created = await create();
     if (created.status === 404) {
+      // An image that is built here cannot be pulled from anywhere, and must not be looked for on a registry.
+      if (config.image === LOCAL_HARNESS_IMAGE) {
+        throw new Error(`The harness image ${LOCAL_HARNESS_IMAGE} has not been built yet. Run "docker compose up -d --build" in the PM Tool folder.`);
+      }
       await pullImage();
       phase = 'creating the harness container';
       created = await create();

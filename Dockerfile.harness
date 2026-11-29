@@ -1,0 +1,21 @@
+# The image the Aider harness container is created from: the Aider image
+# (Python, git, make, aider) with Node.js and npm added, so that a "test" step
+# of the pipeline can run a JavaScript project's tests as well as a Python
+# one's. `docker compose up -d --build` builds it as pm-harness:local (service
+# harness-image in docker-compose.yml).
+#
+# Node.js is copied from the official Node image, the same version PM Tool
+# itself runs on, so nothing is downloaded from anywhere else. Both images are
+# Debian 12, which is why the binary runs here.
+ARG AIDER_IMAGE=paulgauthier/aider-full:latest
+FROM node:26.13.1-slim AS node
+
+FROM ${AIDER_IMAGE}
+# The Aider image runs as the unprivileged user "appuser"; installing needs root.
+USER root
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && node --version && npm --version
+USER appuser

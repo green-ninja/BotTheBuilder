@@ -1537,6 +1537,27 @@ test('launcher refuses to start without a repository and pulls a missing image',
   assert.equal((await call('DELETE', '/status'))[0], 404);
 });
 
+test('the harness image is built locally with Node.js added, and a missing local image is never pulled', async (t) => {
+  // The compose file builds the image and hands its name to the launcher; .env can still name another.
+  const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /harness-image:\n\s+build:\n\s+context: \.\n\s+dockerfile: Dockerfile\.harness/);
+  assert.match(compose, /image: pm-harness:local\n\s+entrypoint: \["true"\]/, 'the build-only service runs nothing');
+  assert.match(compose, /HARNESS_IMAGE: \$\{HARNESS_IMAGE:-pm-harness:local\}/);
+  const dockerfile = readFileSync(join(ROOT, 'Dockerfile.harness'), 'utf8');
+  assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version PM Tool runs on');
+  assert.match(dockerfile, /^FROM \$\{AIDER_IMAGE\}$/m);
+  assert.match(dockerfile, /COPY --from=node \/usr\/local\/bin\/node /);
+  assert.match(dockerfile, /\nUSER appuser\n$/, 'it ends as the unprivileged user again');
+
+  const daemon = await fakeDocker(t, { imagePresent: false });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_REPO: '/repo/on/host', HARNESS_IMAGE: 'pm-harness:local' }), script: () => '' });
+  await launcher.start({ agentToken: 'tok' });
+  const status = await settled(launcher);
+  assert.equal(status.state, 'idle');
+  assert.match(status.detail, /The harness image pm-harness:local has not been built yet\. Run "docker compose up -d --build"/);
+  assert.deepEqual(daemon.pulls, [], 'nothing was looked for on a registry');
+});
+
 test('launcher helpers: forwarded environment, tar header and log frames', () => {
   assert.deepEqual(forwardedEnv(LAUNCHER_ENV), { AIDER_MODEL: 'sonnet', ANTHROPIC_API_KEY: 'sk-test', HARNESS_BASE_BRANCH: 'main', MY_PROXY: 'http://proxy:3128', OPENAI_API_BASE: 'http://llm.local/v1' });
   assert.deepEqual(forwardedEnv({ PATH: '/bin', AGENT_TOKEN: 'x', HARNESS_REPO: '/r', HARNESS_PROJECTS_DIR: '/p', HOME: '/root' }), {});

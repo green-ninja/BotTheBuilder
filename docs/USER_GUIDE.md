@@ -356,10 +356,13 @@ Things to know:
   back to step 3 (Write the code)" with the failing output, then step 3 and
   the tests again.
 - **The command runs inside the harness container**, in a fresh copy of the
-  project. The standard harness image has Python, git and make, but not
-  Node.js or npm. If the command's program is not installed, the harness stops
-  with an error that says so (it does not send the ticket back); the README
-  explains how to use an image that has your tools.
+  project. The harness image has Python, Node.js with npm, git and make, so
+  commands such as `npm test`, `node --test`, `python3 -m unittest` and `make
+  test` work. Packages your project depends on are not there: install them in
+  the command, for example `npm ci && npm test`. If the command calls a
+  program that is not installed, the harness stops with an error that says so
+  (it does not send the ticket back); the README explains how to add more
+  tools to the image.
 - **Steps can send a ticket back.** Each step after the first checks whether
   its own requirements are met. If they are not, and it cannot put that right
   itself, it sends the ticket back one step and says what is wrong. The

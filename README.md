@@ -263,12 +263,26 @@ you define the steps. The built-in default is:
 ### Test steps and the harness image
 
 A test step's command runs inside the harness container, in a fresh clone of
-the project on the ticket's branch. The default image
-(`paulgauthier/aider-full`) has Python, git and make, but no Node.js, npm or
-pytest.
+the project on the ticket's branch.
 
-- If your command needs something else, build an image that has both Aider and
-  your tools, and set `HARNESS_IMAGE` in `.env` to it.
+The harness image is built on your machine by `docker compose up -d --build`,
+as `pm-harness:local` (see `Dockerfile.harness`). It is the Aider image
+(`paulgauthier/aider-full`: Python 3, git, make, Aider) with **Node.js 26.13.1
+and npm** added. So `npm test`, `node --test`, `python3 -m unittest` and
+`make test` all work as commands of a test step. It has no pytest; a project
+that needs it can install it in the command (`pip install -q pytest && pytest`).
+
+- The first build copies Node.js into the Aider image and takes a moment;
+  after that it is cached.
+- A project's own packages are not in the image. A command such as
+  `npm ci && npm test` installs them into the fresh clone each time, which
+  needs network access and time; a project without dependencies needs neither.
+- If your command needs something else, write a Dockerfile that starts
+  `FROM pm-harness:local` and adds it, build it, and set `HARNESS_IMAGE` in
+  `.env` to its name.
+- To build on another Aider image, set `HARNESS_BASE_IMAGE` in `.env`. To use
+  the plain Aider image without Node.js, set
+  `HARNESS_IMAGE=paulgauthier/aider-full:latest`.
 - A command that cannot be started at all (exit code 126 or 127, "not found")
   does not send the ticket back: the harness stops with an error that says so,
   because repeating the code step would not help.
@@ -353,7 +367,8 @@ is and what it can reach, so they cannot be changed from the board. Run
 | --- | --- | --- |
 | `HARNESS_PROJECTS_DIR` | the folder containing the PM tool folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
 | `HARNESS_REPO` | not set | Pins one repository by absolute path (it may lie outside the projects folder). Used while no repository is chosen in the board |
-| `HARNESS_IMAGE` | `paulgauthier/aider-full:latest` | Image of the harness container. Needs `python3`, `git` and `aider` on its PATH. Pulled on first use if missing |
+| `HARNESS_IMAGE` | `pm-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
+| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `pm-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
@@ -369,8 +384,11 @@ is saved in the board takes precedence. In `.env`, put values that contain a
 
 ### What runs, and with which rights
 
-`docker compose up` now starts two services:
+`docker compose up` now starts two services, and builds a third image:
 
+- `harness-image` is not a running service. It only builds `pm-harness:local`,
+  the image the harness container is created from; its own container exits at
+  once.
 - `pm-tool`, the board. Unchanged: no Docker socket, read-only, no privileges.
 - `harness-launcher`, a small sidecar that holds the Docker socket. It accepts
   requests only from `pm-tool` over a private network and can only start, stop

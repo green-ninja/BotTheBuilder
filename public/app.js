@@ -819,7 +819,7 @@ function renderPipelineDraft() {
         ? el(
             'label',
             { textContent: 'Command (run in the ticket\'s working copy inside the harness container; if it fails, the ticket goes back to the last code step)' },
-            el('input', { name: 'command', value: step.command ?? '', required: true, maxLength: 500, placeholder: 'for example python3 -m unittest', autocomplete: 'off', spellcheck: false }),
+            el('input', { name: 'command', value: step.command ?? '', required: true, maxLength: 500, placeholder: 'for example npm test, or python3 -m unittest', autocomplete: 'off', spellcheck: false }),
           )
         : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 }));
     const button = (text, title, action, disabled = false) => {

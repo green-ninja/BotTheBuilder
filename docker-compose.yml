@@ -34,6 +34,26 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Not a running service: it only builds the image the Aider harness
+  # container is created from (the Aider image plus Node.js and npm, see
+  # Dockerfile.harness). Its container starts, does nothing and exits.
+  harness-image:
+    build:
+      context: .
+      dockerfile: Dockerfile.harness
+      args:
+        # The Aider image to build on. Must be Debian-based, with a user "appuser".
+        AIDER_IMAGE: ${HARNESS_BASE_IMAGE:-paulgauthier/aider-full:latest}
+    image: pm-harness:local
+    entrypoint: ["true"]
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   # The only container with access to the Docker socket. It starts, stops and
   # inspects exactly one container, the Aider harness `pm-harness`, and takes
   # requests only from pm-tool over control-net. It publishes no port.
@@ -53,7 +73,8 @@ services:
       # Optional: pin one repository by absolute host path. Normally the
       # repository is chosen in the board from the projects folder below.
       HARNESS_REPO: ${HARNESS_REPO:-}
-      HARNESS_IMAGE: ${HARNESS_IMAGE:-paulgauthier/aider-full:latest}
+      # The image built by the harness-image service above, unless .env names another.
+      HARNESS_IMAGE: ${HARNESS_IMAGE:-pm-harness:local}
       HARNESS_NETWORK: agent-net
       PM_URL: http://pm-tool:8000
       AGENT_NAME: ${AGENT_NAME:-aider}
