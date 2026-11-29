@@ -48,6 +48,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PM_URL = os.environ.get("PM_URL", "http://pm-tool:8000").rstrip("/")
@@ -636,19 +637,23 @@ def take_ticket():
 def main():
     if not AGENT_TOKEN:
         raise ConfigError("AGENT_TOKEN is not set.")
-    status, pipeline = api("GET", "/pipeline")
+    status, _ = api("GET", "/pipeline")
     if status == 401:
         raise ConfigError("PM Tool rejected the agent token.")
-    steps = (pipeline or {}).get("steps") or []
-    if status != 200 or not steps:
+    if status != 200:
         raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
-    max_returns = (pipeline or {}).get("max_returns") or 0
     prepare_clone()
 
     item = take_ticket()
     if item is None:
         log("Nothing to do. Exiting." if TICKET else "To Do is empty. Exiting.")
         return
+    # The steps for this ticket: its project may have a pipeline of its own.
+    status, pipeline = api("GET", "/pipeline?project=" + urllib.parse.quote(item.get("project") or "", safe=""))
+    steps = (pipeline or {}).get("steps") or []
+    if status != 200 or not steps:
+        raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
+    max_returns = (pipeline or {}).get("max_returns") or 0
     index = item.get("pipeline_step") or 0
     if index < len(steps):
         outcome = run_step(item, steps, index, max_returns)

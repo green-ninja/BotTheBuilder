@@ -144,7 +144,12 @@ repositories in your projects folder.
 - The harness works through the To Do tickets of **all** projects, most urgent
   first, and does each ticket in that ticket's own folder. Which project the
   board happens to show makes no difference to it.
-- The harness settings (model, keys, pipeline) are shared by all projects.
+- The harness settings (model, keys, time limit) are shared by all projects.
+  A project can have its own **base branch**, **read-only context files**,
+  **extra Aider arguments** and its own **pipeline**: open Settings (section
+  "Only for the project ...") or the Pipeline editor ("These steps are for")
+  while that project is on screen. What a project does not set, it takes from
+  the shared settings.
 
 ### Using a local model
 

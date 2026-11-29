@@ -205,7 +205,9 @@ address and that the server is running. If the server has several models, the
 The model is checked again before every ticket, so you do not need to come
 back here when you load a different one.
 
-These settings are shared by all your projects.
+These settings are shared by all your projects. What one project needs
+differently goes into the section "Only for the project ..." further down in
+the same dialog; see "Settings of one project" below.
 
 The other fields are optional:
 
@@ -216,6 +218,21 @@ The other fields are optional:
 | Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
 | Extra Aider arguments | Pass further options to Aider, for example to run your tests after each change. |
 | When I move a ticket to Done, merge its branch... | Ticked (the default): approving a ticket puts its files into your project folder. Unticked: tickets stay on their branches and you merge them yourself. |
+
+**Settings of one project.** Projects differ: one is on the branch `develop`,
+another has its own conventions file or test command. While a project is on
+screen, the Settings dialog has a section **Only for the project "name"**
+with three fields: **Base branch**, **Read-only context files** and **Extra
+Aider arguments**.
+
+- An empty field means "as above": the project uses the shared setting, which
+  the greyed-out text in the field shows.
+- Fill a field in and press **Save project settings**, and tickets of this
+  project use that value. Other projects are not affected.
+- To go back to the shared setting, empty the field and save.
+- A project can also have its own pipeline; see "The pipeline" below.
+- Model, API keys, the time limit and "merge on Done" are always the same for
+  all projects.
 
 Things to know about the settings:
 
@@ -285,6 +302,21 @@ the ticket's branch.
 - Write the instructions as you would brief a colleague for that one job. The
   harness adds the ticket, its comments and, for Report steps, the changes
   made so far; you do not need to repeat those.
+
+**A pipeline for one project.** At the top of the editor, **These steps are
+for** says whose pipeline you are looking at: **All projects** (the shared
+one) or **Only the project "name"** (the project on screen).
+
+- A project without its own pipeline uses the shared one. Choose "Only the
+  project ..." and you see the shared steps as a starting point; change them
+  and press **Save pipeline**, and this project has its own. A typical reason:
+  a Test step whose command only makes sense for this project.
+- From then on the editor opens on the project's own pipeline while that
+  project is on screen, and changes to the shared pipeline no longer reach
+  it.
+- **Use the shared pipeline for this project again** removes the project's own
+  pipeline.
+- The step badge on the cards counts in the steps of the project on screen.
 
 Things to know:
 

@@ -659,6 +659,9 @@ async function harnessAction(path, body) {
 const pipelineDialog = $('#pipeline-dialog');
 let pipelineDraft = []; // the steps as currently shown in the editor
 let pipelineMaxReturns = 0; // and the send-back limit shown there
+// Whose pipeline the editor shows: the one shared by all projects, or the current project's own.
+let pipelineScope = 'shared';
+let pipelineProject = ''; // the project the editor was opened for
 
 function pipelineError(message) {
   const box = $('#pipeline-error');
@@ -732,26 +735,65 @@ function renderPipelineDraft() {
   $('#pipeline-form').elements.max_returns.value = pipelineMaxReturns;
 }
 
+const projectSettingsPath = (name) => `/api/projects/${encodeURIComponent(name)}/settings`;
+
+/**
+ * Fills the editor with the shared pipeline or with the one of the project it
+ * was opened for. A project without a pipeline of its own shows the shared
+ * steps as a starting point; saving then gives it its own copy.
+ */
+async function loadPipelineEditor(scope) {
+  let pipeline;
+  let own = false;
+  if (scope === 'project') {
+    const settings = await api('GET', projectSettingsPath(pipelineProject));
+    own = settings.pipeline !== null;
+    pipeline = settings.pipeline ?? settings.shared.pipeline;
+  } else {
+    pipeline = await api('GET', '/api/harness/pipeline');
+  }
+  pipelineScope = scope;
+  pipelineDraft = pipeline.steps;
+  pipelineMaxReturns = pipeline.max_returns;
+  renderPipelineDraft();
+  const form = $('#pipeline-form');
+  form.elements.scope.value = scope;
+  form.elements.scope.options[1].textContent = `Only the project "${pipelineProject}"`;
+  $('#pipeline-scope-field').hidden = pipelineProject === '';
+  $('#pipeline-reset').hidden = scope === 'project';
+  $('#pipeline-unset').hidden = !own;
+  $('#pipeline-scope-hint').hidden = pipelineProject === '';
+  $('#pipeline-scope-hint').textContent =
+    scope === 'shared'
+      ? 'These steps apply to every project that has no pipeline of its own.'
+      : own
+        ? `The project "${pipelineProject}" has its own pipeline. Other projects are not affected by changes here.`
+        : `The project "${pipelineProject}" uses the shared pipeline, shown here. Change it and press Save pipeline to give this project its own.`;
+}
+
 async function openPipeline() {
   pipelineError(null);
   try {
-    const pipeline = await api('GET', '/api/harness/pipeline');
-    pipelineDraft = pipeline.steps;
-    pipelineMaxReturns = pipeline.max_returns;
-    renderPipelineDraft();
+    pipelineProject = projects.current;
+    // Open on the project's own pipeline if it has one, else on the shared one.
+    const own = pipelineProject !== '' && (await api('GET', projectSettingsPath(pipelineProject))).pipeline !== null;
+    await loadPipelineEditor(own ? 'project' : 'shared');
     pipelineDialog.showModal();
   } catch (err) {
     toast(err.message, 'error');
   }
 }
 
+/** Saves the steps (null: back to the default, or for a project back to the shared pipeline) in the scope the editor shows. */
 async function savePipeline(steps) {
   pipelineError(null);
   try {
-    const pipeline = await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns });
-    pipelineDraft = pipeline.steps;
-    pipelineMaxReturns = pipeline.max_returns;
-    renderPipelineDraft();
+    if (pipelineScope === 'project') {
+      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns } });
+    } else {
+      await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns });
+    }
+    await loadPipelineEditor(pipelineScope);
     refreshHarness();
     return true;
   } catch (err) {
@@ -818,11 +860,25 @@ function renderSettings(config, { full }) {
   $('#settings-env-hint').textContent = config.env_names.length ? `Also provided by the .env file on this machine: ${config.env_names.join(', ')}. Values stored here take precedence.` : '';
 }
 
+/** Shows what the current project sets differently from the shared settings. An empty field means "as above". */
+function renderProjectSettings(settings) {
+  $('#project-settings-heading').textContent = `Only for the project "${settings.project}"`;
+  const form = $('#project-settings-form');
+  for (const name of ['base_branch', 'read_files', 'aider_args']) {
+    form.elements[name].value = settings[name] ?? '';
+    form.elements[name].placeholder = settings.shared[name] ? `as above: ${settings.shared[name]}` : 'as above';
+  }
+}
+
 async function openSettings() {
   settingsError(null);
   variableForm.reset();
   try {
     renderSettings(await api('GET', '/api/harness/config'), { full: true });
+    const section = $('#project-settings');
+    section.hidden = projects.current === '';
+    $('#project-settings-error').hidden = true;
+    if (projects.current !== '') renderProjectSettings(await api('GET', projectSettingsPath(projects.current)));
     settingsDialog.showModal();
   } catch (err) {
     toast(err.message, 'error');
@@ -1018,6 +1074,35 @@ $('#pipeline-add').addEventListener('click', () => {
 });
 $('#pipeline-reset').addEventListener('click', async () => {
   if (confirm('Replace your steps with the default six-step pipeline?') && (await savePipeline(null))) toast('Pipeline reset to the default steps.');
+});
+$('#pipeline-form').elements.scope.addEventListener('change', async (event) => {
+  pipelineError(null);
+  try {
+    await loadPipelineEditor(event.target.value);
+  } catch (err) {
+    event.target.value = pipelineScope;
+    pipelineError(err.message);
+  }
+});
+$('#pipeline-unset').addEventListener('click', async () => {
+  if (confirm(`Remove the pipeline of the project "${pipelineProject}"? Its tickets then go through the shared pipeline.`) && (await savePipeline(null))) {
+    toast(`The project "${pipelineProject}" uses the shared pipeline again.`);
+  }
+});
+$('#project-settings-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const error = $('#project-settings-error');
+  error.hidden = true;
+  // An empty field means "as for all projects".
+  const value = (name) => form.elements[name].value.trim() || null;
+  try {
+    renderProjectSettings(await api('PATCH', projectSettingsPath(projects.current), { base_branch: value('base_branch'), read_files: value('read_files'), aider_args: value('aider_args') }));
+    toast(`Settings of the project "${projects.current}" saved. They apply from the next step that starts.`);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
 });
 $('#pipeline-form').addEventListener('submit', async (event) => {
   event.preventDefault();

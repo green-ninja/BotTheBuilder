@@ -3,6 +3,36 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Settings and pipeline per project
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Third of ten.
+
+What changed:
+
+- A project can have its own base branch, read-only context files, extra
+  Aider arguments and pipeline. New endpoints `GET` and
+  `PATCH /api/projects/{name}/settings`; stored under the setting
+  `project_config`. What a project does not set comes from the shared
+  settings.
+- The harness is started with the settings of the ticket's project; the step
+  route, the diff and the merge use that project's pipeline and base branch.
+- `GET /api/agent/pipeline` takes `?project=`; `harness.py` asks for the
+  pipeline of the ticket it has taken.
+- `GET /api/harness` now lists the steps of the current project.
+- UI: a section "Only for the project ..." in the Settings dialog, and a
+  switch "These steps are for" in the Pipeline editor.
+- API version is now 1.13.0.
+
+Files touched:
+
+- `server.js` (`loadProjectSettings`, `saveProjectSettings`, `loadPipeline`,
+  `configFor`, the two routes), `harness.py` (`main`)
+- `public/index.html`, `public/app.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Pipeline steps can run a command (kind "test")
 
 Requested directly by the human ("implement all of the suggestions"), so there

@@ -216,6 +216,29 @@
       </div>
     </form>
 
+    <section id="project-settings" class="settings-section" hidden>
+      <h3 id="project-settings-heading">This project</h3>
+      <p class="hint">What this project needs differently from the settings above. Leave a field empty to use the
+        setting above. Its own pipeline, if it needs one, is set in the Pipeline dialog.</p>
+      <p id="project-settings-error" class="form-error" role="alert" hidden></p>
+      <form id="project-settings-form">
+        <div class="row">
+          <label>Base branch
+            <input name="base_branch" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Read-only context files
+            <input name="read_files" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <label>Extra Aider arguments
+          <input name="aider_args" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="actions">
+          <button type="submit">Save project settings</button>
+        </div>
+      </form>
+    </section>
+
     <section class="settings-section">
       <h3>API keys and provider settings</h3>
       <p class="hint">Keys are stored by this tool and passed to Aider. A stored key is never shown again; you can only replace or remove it.</p>
@@ -269,6 +292,13 @@
         knows. A <strong>report</strong> step reads and writes an answer; a <strong>code</strong> step changes the code;
         a <strong>test</strong> step runs a command (your test suite, say) without the model, and sends the ticket
         back to the last code step if the command fails.</p>
+      <label id="pipeline-scope-field">These steps are for
+        <select name="scope">
+          <option value="shared">All projects</option>
+          <option value="project">Only this project</option>
+        </select>
+      </label>
+      <p id="pipeline-scope-hint" class="hint"></p>
       <p id="pipeline-error" class="form-error" role="alert" hidden></p>
       <ol id="pipeline-steps" class="pipeline-steps"></ol>
       <label>How often a ticket may be sent back a step
@@ -280,6 +310,7 @@
       <div class="actions spread">
         <button type="button" id="pipeline-add">Add step</button>
         <button type="button" id="pipeline-reset">Reset to the default steps</button>
+        <button type="button" id="pipeline-unset" hidden>Use the shared pipeline for this project again</button>
       </div>
       <div class="actions">
         <button type="button" id="pipeline-close">Close</button>

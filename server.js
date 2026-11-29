@@ -406,8 +406,61 @@ export function validatePipeline(steps) {
   return checked;
 }
 
-/** The pipeline in force: the one the human saved, else the default. */
-export function loadPipeline(db) {
+// What a project may set differently from the shared harness settings.
+const PROJECT_FIELDS = ['base_branch', 'read_files', 'aider_args'];
+
+/**
+ * What one project sets differently from the shared settings: its own base
+ * branch, context files, Aider arguments and pipeline. null means "as
+ * shared". Stored together for all projects as JSON under `project_config`.
+ */
+export function loadProjectSettings(db, project) {
+  let own = {};
+  try {
+    const all = JSON.parse(db.getSetting('project_config') || '{}');
+    if (all && typeof all === 'object' && Object.hasOwn(all, project) && all[project] && typeof all[project] === 'object') own = all[project];
+  } catch {
+    // Unreadable setting: the project has nothing of its own.
+  }
+  const settings = Object.fromEntries(PROJECT_FIELDS.map((name) => [name, typeof own[name] === 'string' ? own[name] : null]));
+  const steps = own.pipeline?.steps;
+  settings.pipeline = Array.isArray(steps) && steps.length > 0 ? { steps, max_returns: own.pipeline.max_returns ?? DEFAULT_MAX_RETURNS } : null;
+  return settings;
+}
+
+/** Applies a PATCH body to a project's own settings (null = as shared) and stores the result. */
+function saveProjectSettings(db, project, body) {
+  const next = loadProjectSettings(db, project);
+  const limits = { base_branch: [200, /^[\w./-]*$/], read_files: [1000], aider_args: [2000] };
+  for (const name of PROJECT_FIELDS) {
+    if (body[name] === undefined) continue;
+    next[name] = body[name] === null ? null : singleLine(body[name], name, ...limits[name]);
+  }
+  if (body.pipeline !== undefined) {
+    const pipeline = body.pipeline;
+    if (pipeline !== null && (typeof pipeline !== 'object' || Array.isArray(pipeline))) throw new HttpError(422, 'pipeline must be an object with steps and max_returns, or null to use the shared pipeline');
+    next.pipeline = pipeline === null ? null : { steps: validatePipeline(pipeline.steps), max_returns: validateMaxReturns(pipeline.max_returns) };
+  }
+  let all = {};
+  try {
+    all = JSON.parse(db.getSetting('project_config') || '{}') ?? {};
+  } catch {
+    // Start again from nothing.
+  }
+  const kept = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== null));
+  if (Object.keys(kept).length > 0) all[project] = kept;
+  else delete all[project];
+  db.setSetting('project_config', JSON.stringify(all));
+  return loadProjectSettings(db, project);
+}
+
+/**
+ * The pipeline in force for the tickets of `project`: the project's own if
+ * it has one, else the shared one the human saved, else the default.
+ */
+export function loadPipeline(db, project = '') {
+  const own = project ? loadProjectSettings(db, project).pipeline : null;
+  if (own) return { ...own, is_default: false };
   try {
     const stored = JSON.parse(db.getSetting('harness_pipeline') || 'null');
     // Version 1.6 stored just the list of steps.
@@ -649,6 +702,19 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
+  /** The settings that apply to tickets of `project`: the shared ones, with what the project sets differently on top. */
+  function configFor(project) {
+    const config = loadConfig();
+    const own = loadProjectSettings(db, project);
+    for (const name of PROJECT_FIELDS) if (own[name] !== null) config[name] = own[name];
+    return config;
+  }
+  /** The shared values of the settings a project can override, for the settings dialog. */
+  function sharedProjectSettings() {
+    const config = loadConfig();
+    return Object.fromEntries(PROJECT_FIELDS.map((name) => [name, config[name]]));
+  }
+
   /**
    * Detects the local LLM server from the settings: is it up, what kind is it,
    * which model will be used. The result is reused for a few seconds unless
@@ -690,11 +756,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   function workingView() {
     const current = working();
     if (!current) return null;
-    const { steps } = loadPipeline(db);
+    const { steps } = loadPipeline(db, current.project);
     const step = current.pipeline_step ?? 0;
     return { id: current.id, title: current.title, project: current.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: current.pipeline_returns };
   }
-  const pipelineView = () => loadPipeline(db).steps.map((step) => ({ name: step.name, kind: step.kind }));
+  // The steps of the project the board shows, which is whose cards carry the step badge.
+  const pipelineView = () => loadPipeline(db, currentProject()).steps.map((step) => ({ name: step.name, kind: step.kind }));
   // The local LLM as the outside world may see it.
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, error: llm.problem } : null);
 
@@ -729,7 +796,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   /** Starts a harness container for one ticket, in that ticket's project folder. */
   async function launch(item) {
-    const config = loadConfig();
+    const config = configFor(item.project);
     lastAutoStart = now();
     try {
       const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), HARNESS_TICKET: String(item.id) };
@@ -917,7 +984,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
    */
   async function deliver(item) {
     assertConfigured();
-    const config = loadConfig();
+    const config = configFor(item.project);
     const repo = item.project; // a ticket's branch is in its own project's repository
     try {
       const result = await launcher.mergeTicket({ repo: repo || undefined, ticket: item.id, base: config.base_branch });
@@ -937,7 +1004,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     assertConfigured();
     const repo = item.project;
     try {
-      const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: loadConfig().base_branch });
+      const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: configFor(repo).base_branch });
       return { ...result, repo: repo || last.default_repo || '' };
     } catch (err) {
       if (err.refused) throw new HttpError(409, `The changes of ticket #${item.id} could not be read: ${err.message}`);
@@ -945,7 +1012,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, mergesOnDone, deliver, changes };
+  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,6 +1071,24 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.get('/api/projects', async (req, res) => {
     res.json(await harness.projects());
+  });
+
+  /** The project a /api/projects/:name/... request is about; 404 unless it exists. */
+  async function existingProject(req) {
+    const name = req.params.name;
+    if (!(await harness.projects()).projects.some((project) => project.name === name && name !== '')) throw new HttpError(404, `"${name.slice(0, 100)}" is not a project`);
+    return name;
+  }
+  const projectSettingsView = (name, own) => ({ project: name, ...own, shared: { ...harness.sharedProjectSettings(), pipeline: loadPipeline(db) } });
+
+  app.get('/api/projects/:name/settings', async (req, res) => {
+    const name = await existingProject(req);
+    res.json(projectSettingsView(name, loadProjectSettings(db, name)));
+  });
+
+  app.patch('/api/projects/:name/settings', async (req, res) => {
+    const name = await existingProject(req);
+    res.json(projectSettingsView(name, saveProjectSettings(db, name, bodyOf(req))));
   });
 
   app.get('/api/items', (req, res) => {
@@ -1203,7 +1288,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   });
 
   app.get('/api/agent/pipeline', (req, res) => {
-    const { steps, max_returns } = loadPipeline(db);
+    // ?project= gives the pipeline for tickets of that project, which may have its own.
+    const { steps, max_returns } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
     res.json({ steps, max_returns });
   });
 
@@ -1219,7 +1305,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (item.status !== 'In Progress') {
       throw new HttpError(409, `Item #${item.id} is in "${item.status}". Pipeline steps can only be reported while it is "In Progress".`);
     }
-    const { steps, max_returns } = loadPipeline(db);
+    const { steps, max_returns } = loadPipeline(db, item.project);
     const current = item.pipeline_step ?? 0;
     const step = body.step;
     if (step !== current || step >= steps.length) {

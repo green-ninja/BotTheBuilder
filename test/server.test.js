@@ -2002,6 +2002,99 @@ test('tickets belong to a project: the board shows one project, the harness work
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'never-existed' })).status, 422);
 });
 
+test('a project can have its own base branch, context files, Aider arguments and pipeline', async (t) => {
+  const launcher = fakeLauncher();
+  launcher.defaultRepo = null;
+  let clock = 0;
+  const { human, agent, harness } = await start(t, { launcher, now: () => clock });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint' });
+  const sharedSteps = [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Build', kind: 'code', prompt: 'Build it.' }];
+  await human('PUT', '/api/harness/pipeline', { steps: sharedSteps, max_returns: 2 });
+  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, is_default: false } };
+
+  // Nothing of its own yet: everything is as shared.
+  const initial = await human('GET', '/api/projects/alpha/settings');
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.data, { project: 'alpha', base_branch: null, read_files: null, aider_args: null, pipeline: null, shared });
+  for (const name of ['nope', '..', 'a%2Fb']) assert.equal((await human('GET', `/api/projects/${name}/settings`)).status, 404, name);
+  assert.equal((await human('PATCH', '/api/projects/nope/settings', { base_branch: 'x' })).status, 404);
+  assert.equal((await agent('GET', '/projects/alpha/settings')).status, 404, 'the agent API has no such route');
+
+  const ownSteps = [{ name: 'Just do it', kind: 'code', prompt: 'Implement the ticket.' }, { name: 'Unit tests', kind: 'test', command: 'python3 -m unittest' }];
+  for (const [body, message] of [
+    [{ base_branch: 'a b' }, /base_branch contains characters/],
+    [{ base_branch: 5 }, /base_branch must be a single line/],
+    [{ read_files: 'a\nb' }, /read_files must be a single line/],
+    [{ aider_args: 'x'.repeat(2001) }, /aider_args must be a single line/],
+    [{ pipeline: 'own' }, /pipeline must be an object/],
+    [{ pipeline: { steps: [] } }, /list of 1 to 12 steps/],
+    [{ pipeline: { steps: ownSteps, max_returns: 99 } }, /max_returns/],
+    [{ base_branch: 'main', pipeline: { steps: [{ name: 'x', kind: 'nope', prompt: 'p' }] } }, /step 1: kind must be/],
+  ]) {
+    const res = await human('PATCH', '/api/projects/alpha/settings', body);
+    assert.equal(res.status, 422, JSON.stringify(body).slice(0, 60));
+    assert.match(res.data.error, message);
+  }
+  assert.deepEqual((await human('GET', '/api/projects/alpha/settings')).data.base_branch, null, 'a rejected change stores nothing, not even its valid part');
+
+  const saved = await human('PATCH', '/api/projects/alpha/settings', { base_branch: 'main', aider_args: ' --test-cmd "make test" ', pipeline: { steps: ownSteps } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3 }, shared });
+  assert.deepEqual((await human('GET', '/api/projects/beta/settings')).data.pipeline, null, 'another project is not affected');
+  assert.deepEqual((await human('GET', '/api/harness/pipeline')).data.steps, sharedSteps, 'nor is the shared pipeline');
+
+  // Each ticket goes through the pipeline of its own project.
+  const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
+  const b = (await human('POST', '/api/items', { title: 'In beta', project: 'beta', priority: 9 })).data.id;
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3 });
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2 });
+  assert.deepEqual((await agent('GET', '/pipeline')).data.steps, sharedSteps);
+  assert.deepEqual((await agent('GET', '/pipeline?project=never-heard-of')).data.steps, sharedSteps);
+  assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Just do it', 'Unit tests'], 'the board shows the steps of the project on screen');
+  await human('PATCH', '/api/harness/config', { repo: 'beta' });
+  assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Plan', 'Build']);
+
+  // The harness is started with the settings of the ticket's project...
+  await human('POST', `/api/items/${a}/move`, { status: 'To Do' });
+  await human('POST', `/api/items/${b}/move`, { status: 'To Do' });
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual([launcher.starts[0].repo, launcher.starts[0].env.HARNESS_TICKET], ['alpha', String(a)]);
+  assert.deepEqual(
+    [launcher.starts[0].env.HARNESS_BASE_BRANCH, launcher.starts[0].env.HARNESS_READ, launcher.starts[0].env.HARNESS_AIDER_ARGS],
+    ['main', 'docs/CONVENTIONS.md', '--test-cmd "make test"'],
+    'own base branch and arguments, shared context files',
+  );
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  let view = await harness.tick();
+  assert.deepEqual([view.working.steps, view.working.step_name], [2, 'Just do it'], 'and its progress is counted in its own steps');
+  const first = await agent('POST', `/items/${a}/step`, { step: 0, output: 'done' });
+  assert.equal(first.data.comments.at(-1).body, '**Step 1/2 · Just do it**\n\ndone');
+  const second = await agent('POST', `/items/${a}/step`, { step: 1, output: 'passed' });
+  assert.equal(second.data.pipeline_done, true);
+  await agent('POST', `/items/${a}/review`, GOOD_REVIEW);
+  // ...and a ticket of a project without its own settings with the shared ones.
+  launcher.state = { state: 'exited', exit_code: 0 };
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual([launcher.starts[1].repo, launcher.starts[1].env.HARNESS_BASE_BRANCH, launcher.starts[1].env.HARNESS_AIDER_ARGS], ['beta', 'develop', '--auto-lint']);
+
+  // Delivery and the diff use the project's base branch too.
+  await human('POST', `/api/items/${a}/move`, { status: 'Done' });
+  assert.deepEqual(launcher.merges.at(-1), { repo: 'alpha', ticket: a, base: 'main' });
+  await human('GET', `/api/items/${b}/changes`);
+  assert.deepEqual(launcher.diffs.at(-1), { repo: 'beta', ticket: b, base: 'develop' });
+
+  // null gives a setting back to the shared value; with nothing left, nothing is stored for the project.
+  const reset = await human('PATCH', '/api/projects/alpha/settings', { base_branch: null, aider_args: null, pipeline: null });
+  assert.deepEqual([reset.data.base_branch, reset.data.aider_args, reset.data.pipeline], [null, null, null]);
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data.steps, sharedSteps);
+  // An empty string is a value of its own: "the branch that is checked out", whatever the shared setting says.
+  assert.equal((await human('PATCH', '/api/projects/alpha/settings', { base_branch: '' })).data.base_branch, '');
+  await human('POST', `/api/items/${a}/merge`);
+  assert.equal(launcher.merges.at(-1).base, '');
+});
+
 // --- Pipeline --------------------------------------------------------------------
 
 test('the pipeline is the default six steps until the human defines their own', async (t) => {
@@ -2835,7 +2928,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
 });
 
 test('harness.py sends a ticket back a step when a step is not satisfied, within the limit', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
-  const { human, base, itemIn } = await start(t);
+  const { human, base, itemIn } = await start(t, { launcher: fakeLauncher() });
   const steps = [
     { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.' },
     { name: 'Build', kind: 'code', prompt: 'Follow the plan.' },
@@ -2990,6 +3083,16 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.deepEqual(await where(broken), ['In Progress', 1, 0], 'it stays on the test step');
   assert.match((await item(broken)).comments.at(-1).body, /could not be run \(exit code 127\)\. It runs inside the harness container, so the program it calls has to be installed in the harness image/);
   await human('POST', `/api/items/${broken}/move`, { status: 'Done' });
+
+  // A ticket of a project with its own pipeline goes through that one: here a single step, so one run hands it over.
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
+  await human('PATCH', '/api/projects/alpha/settings', { pipeline: { steps: [{ name: 'Only step', kind: 'code', prompt: 'Do it.' }], max_returns: 0 } });
+  const own = await itemIn('To Do', { title: 'Own pipeline', project: 'alpha' });
+  await ok();
+  ticket = await item(own);
+  assert.equal(ticket.status, 'Review');
+  assert.match(ticket.comments.at(-2).body, /^\*\*Step 1\/1 · Only step\*\*/);
+  assert.match(stubCalls().at(-1).prompt, /This is step 1 of 1 of the work on this ticket: "Only step"\./);
 
   // With sending back switched off, the verdict is neither asked for nor acted on.
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0 });

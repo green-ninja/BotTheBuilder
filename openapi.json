@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.12.0",
+    "version": "1.13.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.12.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.13.0" }, "paths": {} } } }
           }
         }
       }
@@ -69,6 +69,51 @@
                 "example": { "current": "my-project", "projects_dir": "/Users/me/code", "projects": [{ "name": "my-project", "exists": true, "tickets": 12, "open": 4 }, { "name": "other-project", "exists": true, "tickets": 0, "open": 0 }] }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/projects/{name}/settings": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "What a project sets differently",
+        "description": "The settings one project has of its own: base branch, read-only context files, extra Aider arguments and a pipeline. Each is null while the project uses the shared value (harness settings and shared pipeline), which is given under `shared` for comparison. Everything else (model, keys, time limit, merge on Done) is always shared.",
+        "parameters": [{ "$ref": "#/components/parameters/ProjectName" }],
+        "responses": {
+          "200": {
+            "description": "The project's own settings and the shared values",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettings" }, "examples": { "settings": { "$ref": "#/components/examples/ProjectSettings" } } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "patch": {
+        "tags": ["Items (human)"],
+        "summary": "Change what a project sets differently",
+        "description": "Sets any of `base_branch`, `read_files`, `aider_args` and `pipeline` for one project; fields left out stay as they are, and null gives a field back to the shared value. An empty string is a value of its own (for `base_branch`: the branch checked out in the repository, whatever the shared setting says).\n\nThe harness is started for a ticket with the settings of that ticket's project, the ticket goes through that project's pipeline, and its branch is compared with and merged into that project's base branch. A change applies from the next step that starts.",
+        "parameters": [{ "$ref": "#/components/parameters/ProjectName" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectSettingsUpdate" },
+              "examples": {
+                "values": { "summary": "Own base branch and test command", "value": { "base_branch": "develop", "aider_args": "--test-cmd \"make test\" --auto-test" } },
+                "pipeline": { "summary": "An own two-step pipeline", "value": { "pipeline": { "steps": [{ "name": "Write the code", "kind": "code", "prompt": "Implement the ticket." }, { "name": "Run the tests", "kind": "test", "command": "python3 -m unittest" }], "max_returns": 3 } } },
+                "reset": { "summary": "Use the shared pipeline again", "value": { "pipeline": null } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The project's settings after the change",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettings" }, "examples": { "settings": { "$ref": "#/components/examples/ProjectSettings" } } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": {
+            "description": "A value is invalid. Nothing was changed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "base_branch contains characters that are not allowed" } } }
           }
         }
       }
@@ -901,7 +946,8 @@
       "get": {
         "tags": ["Agent"],
         "summary": "The pipeline steps",
-        "description": "The steps a ticket goes through, as defined by the human. The built-in harness runs the step at index `pipeline_step` of the ticket it holds, reports its outcome (done, or send back) with POST /api/agent/items/{id}/step, and submits the ticket for review once it is past the last step. An agent that does its work in one go can ignore the pipeline.",
+        "description": "The steps a ticket goes through, as defined by the human. The built-in harness runs the step at index `pipeline_step` of the ticket it holds, reports its outcome (done, or send back) with POST /api/agent/items/{id}/step, and submits the ticket for review once it is past the last step. An agent that does its work in one go can ignore the pipeline.\n\nA project can have a pipeline of its own: pass the item's `project` as `?project=` to get the steps that apply to that item. Without it, or for a project without its own pipeline, the shared pipeline is returned.",
+        "parameters": [{ "name": "project", "in": "query", "required": false, "description": "The `project` of the item being worked on.", "schema": { "type": "string" }, "example": "my-project" }],
         "security": [{ "agentToken": [] }],
         "responses": {
           "200": {
@@ -1050,6 +1096,14 @@
         "schema": { "type": "integer", "minimum": 1 },
         "example": 7
       },
+      "ProjectName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "Name of a project, as listed by GET /api/projects.",
+        "schema": { "type": "string" },
+        "example": "my-project"
+      },
       "ProjectFilter": {
         "name": "project",
         "in": "query",
@@ -1192,7 +1246,7 @@
           "repo": { "type": ["string", "null"], "description": "Path on the host that is mounted in the current or last harness container" },
           "llm": { "oneOf": [{ "$ref": "#/components/schemas/HarnessLlm" }, { "type": "null" }], "description": "The local LLM server as last detected (refreshed at least every 15 seconds while one is configured); null if none is configured" },
           "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name and returns (how often it was sent back a step); null if none", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" } } },
-          "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps, in order" },
+          "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps that apply to the current project (its own pipeline if it has one, else the shared one), in order" },
           "project": { "type": "string", "description": "Name of the current project (what the board shows); empty if none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env (HARNESS_REPO), if any" },
           "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names (never values) of the harness settings the host's .env provides" },
@@ -1260,6 +1314,29 @@
           "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null if the launcher has none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env, used while repo is empty" },
           "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names of harness settings the host's .env provides as defaults. Stored settings take precedence" }
+        }
+      },
+      "ProjectSettings": {
+        "type": "object",
+        "description": "What one project sets differently from the shared settings. null = uses the shared value.",
+        "required": ["project", "base_branch", "read_files", "aider_args", "pipeline", "shared"],
+        "properties": {
+          "project": { "type": "string" },
+          "base_branch": { "type": ["string", "null"], "description": "Own base branch; an empty string means the branch checked out in the repository" },
+          "read_files": { "type": ["string", "null"], "description": "Own comma-separated read-only context files" },
+          "aider_args": { "type": ["string", "null"], "description": "Own extra Aider arguments" },
+          "pipeline": { "type": ["object", "null"], "description": "Own pipeline", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer" } } },
+          "shared": { "type": "object", "description": "The shared values these fall back to", "properties": { "base_branch": { "type": "string" }, "read_files": { "type": "string" }, "aider_args": { "type": "string" }, "pipeline": { "$ref": "#/components/schemas/Pipeline" } } }
+        }
+      },
+      "ProjectSettingsUpdate": {
+        "type": "object",
+        "description": "Any of these; null gives the field back to the shared value.",
+        "properties": {
+          "base_branch": { "type": ["string", "null"], "maxLength": 200 },
+          "read_files": { "type": ["string", "null"], "maxLength": 1000 },
+          "aider_args": { "type": ["string", "null"], "maxLength": 2000 },
+          "pipeline": { "type": ["object", "null"], "description": "`{steps, max_returns}` as for PUT /api/harness/pipeline, or null", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "minimum": 0, "maximum": 20 } } }
         }
       },
       "Changes": {
@@ -1490,6 +1567,10 @@
       }
     },
     "examples": {
+      "ProjectSettings": {
+        "summary": "A project with its own base branch",
+        "value": { "project": "my-project", "base_branch": "develop", "read_files": null, "aider_args": null, "pipeline": null, "shared": { "base_branch": "", "read_files": "docs/CONVENTIONS.md", "aider_args": "", "pipeline": { "steps": [{ "name": "Write the code", "kind": "code", "prompt": "Implement the ticket." }], "max_returns": 3, "is_default": false } } }
+      },
       "ItemBacklog": {
         "summary": "A new item in Backlog",
         "value": {
