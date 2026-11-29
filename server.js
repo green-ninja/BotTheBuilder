@@ -855,7 +855,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   }
 
   function assertConfigured() {
-    if (!launcher) throw new HttpError(409, 'The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start PM Tool with docker compose to use it.');
+    if (!launcher) throw new HttpError(409, 'The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start BotTheBuilder with docker compose to use it.');
   }
 
   async function refresh() {
@@ -1173,7 +1173,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     }
     if (result.merged) {
       const where = result.repo ? ` in the repository "${result.repo}"` : '';
-      db.markMerged(item.id, 'pm-tool', `Merged the branch \`${result.branch}\` into \`${result.base}\`${where}. The work is now on \`${result.base}\`.`);
+      db.markMerged(item.id, 'BotTheBuilder', `Merged the branch \`${result.branch}\` into \`${result.base}\`${where}. The work is now on \`${result.base}\`.`);
     }
     return result;
   }
@@ -1643,7 +1643,7 @@ if (import.meta.main) {
 
   const server = createApp({ db, token, harness }).listen(port, host, (err) => {
     if (err) throw err;
-    console.log(`pm-tool listening on http://${host}:${port} (database: ${dbPath})`);
+    console.log(`BotTheBuilder listening on http://${host}:${port} (database: ${dbPath})`);
     if (source === 'env') console.log('Agent token: using AGENT_TOKEN from the environment');
     else console.log(`Agent token (${source === 'generated' ? 'newly generated and ' : ''}stored in the database): ${token}`);
     console.log(launcherUrl ? `Harness launcher: ${launcherUrl}` : 'Harness launcher: not configured (LAUNCHER_URL is not set)');

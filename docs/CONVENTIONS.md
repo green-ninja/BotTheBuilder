@@ -143,13 +143,13 @@ With Docker:
 docker compose up -d --build  # build and start; UI on http://127.0.0.1:8000
                               # (--build matters: without it code changes are not picked up)
 docker compose ps             # shows "healthy" once /healthz answers
-docker compose logs pm-tool   # startup log, including a generated agent token
-docker compose restart        # restart; data in the pm-data volume is kept
+docker compose logs botthebuilder   # startup log, including a generated agent token
+docker compose restart        # restart; data in the botthebuilder-data volume is kept
 docker compose down           # stop and remove the containers and networks; the volume is kept
-docker rm -f pm-harness       # the Aider harness container is created by the launcher, not by compose
+docker rm -f botthebuilder-harness       # the Aider harness container is created by the launcher, not by compose
 ```
 
-`docker compose up` starts two services: `pm-tool` and `harness-launcher`.
+`docker compose up` starts two services: `botthebuilder` and `harness-launcher`.
 `npm test` runs `harness.py` against a stand-in for Aider when `python3` and
 `git` are installed, and skips those tests otherwise. Without Node.js on the
 machine, the suite can be run in the official image, which has all three:
@@ -158,7 +158,7 @@ machine, the suite can be run in the official image, which has all three:
 docker run --rm -v "$PWD":/work -w /work node:26.13.1 node --test
 ```
 
-The agent reaches the API at `http://pm-tool:8000` on the Docker network
+The agent reaches the API at `http://botthebuilder:8000` on the Docker network
 `agent-net`.
 
 ## Before submitting a change

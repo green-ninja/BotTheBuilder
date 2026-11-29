@@ -301,7 +301,7 @@ and its output with it. The supervisor therefore keeps a record.
   `GET /api/items/:id/runs/:run/log` returns the output as plain text. The
   agent API exposes neither.
 - The open row is found in the database, not kept in memory, so a restart of
-  pm-tool while a container runs loses nothing.
+  botthebuilder while a container runs loses nothing.
 
 ### Questions to the human
 
@@ -438,16 +438,16 @@ the agent is unaffected.
 
 ## Aider harness
 
-PM Tool can run the agent itself with Aider: one container at a time, and a
+BotTheBuilder can run the agent itself with Aider: one container at a time, and a
 new container for every ticket. Three parts cooperate.
 
 ```text
-  pm-tool (server.js)                harness-launcher (launcher.js)        pm-harness (harness.py + aider)
+  botthebuilder (server.js)                harness-launcher (launcher.js)        botthebuilder-harness (harness.py + aider)
   supervisor: every 3 s      HTTP    holds /var/run/docker.sock    Docker  image HARNESS_IMAGE
   "To Do has tickets and   -------->  start / stop / status / logs ------> /repo = HARNESS_REPO
    no harness is running?"  control-  of exactly one container     API     network agent-net
            ^                  net                                                  |
-           +-------------------- agent API, bearer token, http://pm-tool:8000 -----+
+           +-------------------- agent API, bearer token, http://botthebuilder:8000 -----+
 ```
 
 ### Supervisor (in `server.js`)
@@ -522,7 +522,7 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 /status`, `GET /repos`, `POST /repos`, `POST /merge`, `POST /start`, `POST
 /stop`, `GET /logs`, `GET /healthz`.
 
-- One container: it only ever addresses the container named `pm-harness`.
+- One container: it only ever addresses the container named `botthebuilder-harness`.
   Docker's unique names make "at most one" a guarantee, and `start` is a no-op
   while that container is running or being started.
 - Fixed shape: `harnessSpec` builds the container from the launcher's own
@@ -550,18 +550,18 @@ the unix socket with `node:http` and offers eight internal routes: `GET
     match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` and must not exist in the
     projects folder in any form. The launcher's own mount of that folder is
     read-only, and the new files should belong to the user the harness runs
-    as, so the work is done by a one-off container, `pm-repo-init`
+    as, so the work is done by a one-off container, `botthebuilder-repo-init`
     (`repoInitSpec`): the launcher's own image (which contains git), the
     projects folder as its only mount, no network, read-only root filesystem,
     no capabilities, `HARNESS_USER` if set. It runs the fixed
     `CREATE_REPO_SCRIPT`: `mkdir` (which fails if the name exists, so nothing
     existing can be touched), `git init` on branch `main`, a `README.md` and
-    one commit by "PM Tool". The name reaches the script as an environment
+    one commit by "BotTheBuilder". The name reaches the script as an environment
     variable, never as script text. The launcher waits for the container,
     passes on its output if it failed, and removes it. One creation at a time.
   - A request that breaks these rules is refused with HTTP 400 before Docker
     is contacted.
-- Start sequence: remove the previous `pm-harness` (kept until then for its
+- Start sequence: remove the previous `botthebuilder-harness` (kept until then for its
   exit code and log), create, copy `harness.py` into it as a tar archive,
   start. If the image is missing it is pulled first. The start runs in the
   background; meanwhile the state is `starting`. Since every start removes
@@ -570,9 +570,9 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 - Environment handed to the harness: `AIDER_*`, `HARNESS_*`, `*_API_KEY`,
   `*_API_BASE`, `*_API_VERSION` and names listed in `HARNESS_FORWARD_ENV`
   from the launcher's environment (which Compose fills from `.env`), overlaid
-  with the caller's settings, plus `PM_URL`, `AGENT_NAME` and `AGENT_TOKEN`.
+  with the caller's settings, plus `BOTTHEBUILDER_URL`, `AGENT_NAME` and `AGENT_TOKEN`.
 - Because the script is copied in at start, the harness always matches the
-  running PM Tool version; there is no separate harness image to rebuild.
+  running BotTheBuilder version; there is no separate harness image to rebuild.
 
 ### Changes of a ticket
 
@@ -582,7 +582,7 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 - The supervisor's `changes` asks the launcher's `diffTicket` with the item's
   project as the repository, the item's id and `base_branch` from the
   settings, exactly as a merge is asked for.
-- The launcher runs the one-off container `pm-repo-diff` (`diffSpec`: like
+- The launcher runs the one-off container `botthebuilder-repo-diff` (`diffSpec`: like
   the merge container, but the repository is mounted read-only) with the
   fixed `DIFF_SCRIPT`. The branch is found by ticket number, as in a merge.
   The script prints `git diff --numstat` and the patch of
@@ -596,7 +596,7 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 
 ### Delivery
 
-The harness leaves a ticket's work on the branch `pm/<id>-<title>`. Approving
+The harness leaves a ticket's work on the branch `botthebuilder/<id>-<title>`. Approving
 the ticket delivers it.
 
 - `POST /api/agent/items/:id/review` notes the item's project on the item as
@@ -610,10 +610,10 @@ the ticket delivers it.
   off). The repository is always that of the item's project.
 - The launcher's `mergeTicket` takes a repository name (resolved like a
   start), a ticket number and an optional base branch. It runs the one-off
-  container `pm-repo-merge` (`mergeSpec`: the launcher's own image, that one
+  container `botthebuilder-repo-merge` (`mergeSpec`: the launcher's own image, that one
   repository as the only mount, no network, read-only root, no capabilities)
   with the fixed `MERGE_SCRIPT`:
-  - The branch is found by ticket number (`pm/<id>` or `pm/<id>-*`), so no
+  - The branch is found by ticket number (`botthebuilder/<id>` or `botthebuilder/<id>-*`), so no
     branch name comes from the caller, and nothing but a ticket branch can be
     merged. No such branch means there is nothing to deliver.
   - The base branch is the one given (`base_branch` from the settings), else
@@ -634,7 +634,7 @@ the ticket delivers it.
     first code step). Every other refusal stays a plain message.
   - After a merge the ticket's branch is deleted (it is fully contained in the
     base branch); if it is the branch checked out, it stays.
-- On success `merged_at` is set and a comment by `pm-tool` records what was
+- On success `merged_at` is set and a comment by `BotTheBuilder` records what was
   merged where.
 
 ### Pipeline
@@ -701,7 +701,7 @@ image has; Node.js is only in the image this project builds) that follows
 
 1. Read the pipeline, clone `/repo` into a private working copy. The mounted
    repository's working tree and current branch are never touched.
-2. Take one ticket. Started by PM Tool, it is told which (`HARNESS_TICKET`):
+2. Take one ticket. Started by BotTheBuilder, it is told which (`HARNESS_TICKET`):
    it continues that ticket if it holds it, claims it if it is in To Do, and
    otherwise does nothing. Run without that variable, it takes an In Progress
    ticket claimed by its own agent name if there is one, otherwise `GET
@@ -721,7 +721,7 @@ comments.
 
 Per step:
 
-- Branch `pm/<id>-<slug of the title>`. If that branch already exists in the
+- Branch `botthebuilder/<id>-<slug of the title>`. If that branch already exists in the
   repository (an earlier step or an earlier, rejected round) it is continued;
   otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
   branch checked out in the repository at harness start).
@@ -813,7 +813,7 @@ Per step:
 - `HARNESS_TIMEOUT_MINUTES` applies to each step.
 
 Exit codes: 0 the step was completed or there was nothing to do, 1 the step
-failed, 2 configuration problem (no token, PM Tool unreachable, no pipeline,
+failed, 2 configuration problem (no token, BotTheBuilder unreachable, no pipeline,
 `/repo` not a git repository, no base branch).
 
 ## Workflow state machine
@@ -907,20 +907,20 @@ Aider harness:
 
 - **Docker socket.** Access to the Docker socket is equivalent to root on the
   host. Only `harness-launcher` has it. That container publishes no port, sits
-  on an internal network (`control-net`) shared only with `pm-tool`, runs with
+  on an internal network (`control-net`) shared only with `botthebuilder`, runs with
   a read-only filesystem and no capabilities, and exposes eight fixed routes.
   Containers on `agent-net`, including the harness itself, cannot reach the
   launcher.
 - **What the board can decide.** The harness settings are changed through
-  PM Tool's unauthenticated API, which agent containers can reach too. So
+  BotTheBuilder's unauthenticated API, which agent containers can reach too. So
   the rule is: whatever the board may set, a misbehaving agent may set. The
   launcher therefore limits callers to (a) a repository chosen by name among
   the git repositories directly inside the projects folder, (b) environment
   variables with allowed names, (c) creating a new, empty repository under a
-  new name inside the projects folder and (d) merging the `pm/` branch of a
+  new name inside the projects folder and (d) merging the `botthebuilder/` branch of a
   given ticket number into the base branch of such a repository. The image, the command, the
   user, the network and the mount root are host-side configuration. The
-  worst a fully compromised `pm-tool` can do is start, stop and read the log
+  worst a fully compromised `botthebuilder` can do is start, stop and read the log
   of the harness, point it at another repository inside the projects folder,
   add new empty repositories there (never altering an existing folder), and
   change Aider's options and credentials. It cannot mount an arbitrary
@@ -938,7 +938,7 @@ Aider harness:
   inside it can be given to the harness read-write. Keep it to the folder
   that holds the projects you want Aider to work on; do not point it at your
   home directory.
-- **Probing the LLM address.** PM Tool itself sends requests to the
+- **Probing the LLM address.** BotTheBuilder itself sends requests to the
   configured `llm_url`, and that address can be set through the
   unauthenticated API. The probe is limited to two fixed `GET` paths
   (`/api/tags`, `/v1/models`), a 4-second timeout, and returns only model
@@ -948,15 +948,15 @@ Aider harness:
   where Aider sends ticket text and code, which matters no more than their
   ability to change the provider settings already does.
 - **Stored credentials.** API keys entered in the board are stored
-  unencrypted in the SQLite database in the `pm-data` volume. The API lets
+  unencrypted in the SQLite database in the `botthebuilder-data` volume. The API lets
   anyone who can reach it replace or remove them, but never returns them.
   They are handed to the harness container as environment variables, where
   code running in that container can read them.
-- **What the harness can reach.** The `pm-harness` container has no Docker
+- **What the harness can reach.** The `botthebuilder-harness` container has no Docker
   socket, no capabilities and no published ports. It has read-write access to
   the selected repository (it must push branches into it), the model
   credentials, the agent token, and outbound network access to call the model
-  provider. It can also reach PM Tool's unauthenticated human API, like any
+  provider. It can also reach BotTheBuilder's unauthenticated human API, like any
   container on `agent-net`.
 - **What leaves the machine.** Ticket text and repository content are sent to
   the model provider configured for Aider.
@@ -983,18 +983,18 @@ Known limits, accepted for a local tool:
 ## Deployment and network model
 
 `docker compose up -d` builds one image and runs two services from it:
-`pm-tool` (described first) and `harness-launcher`.
+`botthebuilder` (described first) and `harness-launcher`.
 
 - Image: `node:26.13.1-slim`. `npm ci --omit=dev` runs before the source is
   copied, so the dependency layer is cached. `NODE_ENV=production`,
   `HOST=0.0.0.0`, `PORT=8000`, `DB_PATH=/data/data.db`. Runs as user `node`.
 - Data: `/data` is a volume owned by `node`; Compose mounts the named volume
-  `pm-data` there. The database (and its WAL files) is the only thing written
+  `botthebuilder-data` there. The database (and its WAL files) is the only thing written
   to disk. The root filesystem is read-only, with a tmpfs at `/tmp`.
 - Health: the image's HEALTHCHECK calls `GET /healthz` with `node` itself.
 - Host access: `127.0.0.1:8000:8000`, loopback only.
 - Agent access: the service joins the user-defined network `agent-net` (fixed
-  name, no project prefix). Containers on it reach `http://pm-tool:8000`
+  name, no project prefix). Containers on it reach `http://botthebuilder:8000`
   through Docker's DNS. Other compose projects attach with `external: true`.
 - Token: `AGENT_TOKEN` is read from `.env` by Compose. Empty means the app
   generates and stores one in the volume.
@@ -1003,12 +1003,12 @@ Known limits, accepted for a local tool:
 
 The `harness-launcher` service runs `node launcher.js` from the same image:
 
-- Networks: `pm-tool` is on `agent-net` and `control-net`; the launcher only
+- Networks: `botthebuilder` is on `agent-net` and `control-net`; the launcher only
   on `control-net`, which is `internal` (no route outside) and has no fixed
-  name. `pm-tool` reaches it as `http://harness-launcher:8001`
+  name. `botthebuilder` reaches it as `http://harness-launcher:8001`
   (`LAUNCHER_URL`).
 - The image contains `git` (installed in the Dockerfile), which only the
-  one-off `pm-repo-init` container uses.
+  one-off `botthebuilder-repo-init` container uses.
 - It mounts the projects folder read-only at `/projects`
   (`${HARNESS_PROJECTS_DIR:-..}`, by default the folder that contains the
   compose file's folder).
@@ -1017,7 +1017,7 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   lets it open the root-owned socket on both Docker Desktop and Linux without
   knowing the host's docker group id.
 - The harness image: the compose service `harness-image` exists only to
-  build `pm-harness:local` from `Dockerfile.harness`; its container runs
+  build `botthebuilder-harness:local` from `Dockerfile.harness`; its container runs
   `true` and exits (no network, read-only, no capabilities). The Dockerfile
   takes the Aider image (`HARNESS_BASE_IMAGE`, default
   `paulgauthier/aider-full:latest`) and copies the `node` binary and npm from
@@ -1026,20 +1026,20 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   environment Aider and `python3` use. At that version pytest adds three
   packages and changes none of Aider's; the build ends with `aider --version`
   so that it fails if Aider no longer starts. pytest is the one thing the
-  build downloads (from PyPI). The launcher is given `HARNESS_IMAGE=pm-harness:local`
+  build downloads (from PyPI). The launcher is given `HARNESS_IMAGE=botthebuilder-harness:local`
   unless `.env` names another image. If that local image is missing, the
   launcher does not try to pull it (it exists on no registry): the start fails
   with a message that says to build it.
 - Its environment is `.env` (optional) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
-  `HARNESS_NETWORK`, `PM_URL`, `AGENT_NAME` and `PORT=8001`. The image's
+  `HARNESS_NETWORK`, `BOTTHEBUILDER_URL`, `AGENT_NAME` and `PORT=8001`. The image's
   healthcheck works for it unchanged, because it calls `/healthz` on `PORT`.
-- The `pm-harness` container is created through the Docker API, not by
-  Compose. It joins `agent-net` and reaches PM Tool at `http://pm-tool:8000`.
+- The `botthebuilder-harness` container is created through the Docker API, not by
+  Compose. It joins `agent-net` and reaches BotTheBuilder at `http://botthebuilder:8000`.
   It is given the host name `host.docker.internal` for the Docker host, as is
-  `pm-tool`, so that both can reach an LLM server running on the host.
+  `botthebuilder`, so that both can reach an LLM server running on the host.
   `docker compose down` does not remove it; a running harness keeps
   `agent-net` in use until it is stopped or removed (`docker rm -f
-  pm-harness`).
+  botthebuilder-harness`).
 - The projects folder and `HARNESS_REPO` are paths on the Docker host. With
   Docker Desktop they must be inside a shared directory.
 
@@ -1059,7 +1059,7 @@ README.
 | Stored token printed on every start | Otherwise it would be unrecoverable once the first-run log is gone. |
 | CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. A JSON body also keeps the cross-site protection described above. |
 | CSV import is all or nothing | A partial import would leave the human guessing which rows to paste again; fixing the reported lines and re-importing can never create duplicates. |
-| A launcher sidecar holds the Docker socket, not PM Tool | Starting containers needs the socket, and the socket is root on the host. PM Tool has an unauthenticated API that agent containers can reach, so it must not hold it. The launcher offers only start, stop, status and log of one fixed container. |
+| A launcher sidecar holds the Docker socket, not BotTheBuilder | Starting containers needs the socket, and the socket is root on the host. BotTheBuilder has an unauthenticated API that agent containers can reach, so it must not hold it. The launcher offers only start, stop, status and log of one fixed container. |
 | The repository is chosen by name from one projects folder | The board has no login and agents can reach it, so a free path field would let an agent have any host directory mounted read-write. A name checked against a directory listing inside the launcher cannot express a path, and skipping symbolic links closes the indirect route. |
 | Image, command, user and mount root stay in `.env` | They define what the container is and reaches. Keeping them on the host preserves the reason the launcher exists. Model, keys and Aider options only matter inside the sandbox, so the board may set them. |
 | API keys can be written but not read through the API | The human needs to enter them without editing files; nobody needs to read them back. Not returning them keeps a second copy out of browsers, logs and anything else that can call the API. |
@@ -1067,7 +1067,7 @@ README.
 | A model that repeats itself is stopped by the harness | No sampling setting rules out loops, and waiting for the time limit wastes up to an hour of compute per occurrence. Low diversity among recent output lines is a cheap, model-independent signal. |
 | The local model is detected, not typed | The server knows what it is serving; asking it removes the two things people get wrong (the model id and the API dialect) and follows a model change without a settings change. |
 | An unreachable local LLM makes tickets wait instead of fail | Starting a container that can only fail would put the ticket In Progress, hold the harness and require a manual Start. A model server that is simply off is the normal state on a personal machine. |
-| PM Tool probes the LLM, not the launcher or the harness | The launcher has no route to anything but Docker and pm-tool, and the harness exists only while a ticket runs. The probe is confined to fixed paths and returns names only. |
+| BotTheBuilder probes the LLM, not the launcher or the harness | The launcher has no route to anything but Docker and botthebuilder, and the harness exists only while a ticket runs. The probe is confined to fixed paths and returns names only. |
 | Done merges the ticket's branch | A ticket that is "done" while its files exist only on a branch nobody is looking at is not done from the human's point of view. Approval is the human's decision, so that is the moment the work may enter the base branch. |
 | A failed merge blocks the move to Done | Done has to mean delivered. Refusing the move, with the reason, is clearer than a Done column that contains undelivered work. |
 | The merge finds the branch by ticket number | The caller then supplies only a number; no branch name from outside reaches git, and nothing but a ticket branch can be merged. It also survives a ticket being renamed. |

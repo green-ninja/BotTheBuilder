@@ -3,6 +3,55 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The product is called BotTheBuilder
+
+Requested directly by the human, so there is no ticket id: "the project
+solution we're making here is called BotTheBuilder. Make sure that name is
+reflected everywhere, including in the product UI itself".
+
+What changed:
+
+- The name shown in the board (page title and heading), in the API reference,
+  in every document and in all messages is BotTheBuilder. The product was
+  called "PM Tool" until now.
+- The technical names follow:
+
+  | What | Before | Now |
+  | --- | --- | --- |
+  | Compose service and host name on `agent-net` | `pm-tool` | `botthebuilder` |
+  | Agent base URL | `http://pm-tool:8000` | `http://botthebuilder:8000` |
+  | Images | `pm-tool:local`, `pm-harness:local` | `botthebuilder:local`, `botthebuilder-harness:local` |
+  | Harness container | `pm-harness` | `botthebuilder-harness` |
+  | Helper containers | `pm-repo-init`, `-merge`, `-diff` | `botthebuilder-repo-init`, `-merge`, `-diff` |
+  | Data volume (compose key) | `pm-data` | `botthebuilder-data` |
+  | Ticket branches | `pm/<id>-<title>` | `botthebuilder/<id>-<title>` |
+  | Harness setting for the board's address | `PM_URL` | `BOTTHEBUILDER_URL` |
+  | Author of the comment written on a merge | `pm-tool` | `BotTheBuilder` |
+  | Package name | `pm-tool` | `botthebuilder` |
+
+- Upgrading an existing installation:
+  - Comments written under the old name are renamed in the database on
+    startup (`migrate` in `db.js`).
+  - The data volume has a new name, so Docker creates an empty one. Copy the
+    old volume's contents into it once, before the first start (the old volume
+    is not touched and can be removed afterwards).
+  - A ticket branch created under the old prefix is not found by the new
+    version. Finish and merge tickets that are in progress before upgrading.
+  - An agent of your own that talks to `http://pm-tool:8000` must use the new
+    address.
+- Earlier entries of this changelog have been rewritten to use the new names.
+- API version is now 1.21.0. No route or field changed.
+
+Files touched:
+
+- Every tracked file that mentioned the name: `server.js`, `db.js`
+  (`migrate`), `launcher.js`, `harness.py`, `public/index.html`,
+  `public/docs.html`, `docker-compose.yml`, `Dockerfile.harness`,
+  `.env.example`, `openapi.json`, `package.json`, `package-lock.json`,
+  `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The harness image comes with pytest
 
 Requested directly by the human, so there is no ticket id: "There is still no
@@ -32,12 +81,12 @@ What changed:
 
 - New `Dockerfile.harness`: the Aider image with the Node.js 26.13.1 binary
   and npm copied in from `node:26.13.1-slim`. `docker compose up -d --build`
-  builds it as `pm-harness:local` (new build-only service `harness-image`).
-- `pm-harness:local` is now the default harness image, so test steps can run
+  builds it as `botthebuilder-harness:local` (new build-only service `harness-image`).
+- `botthebuilder-harness:local` is now the default harness image, so test steps can run
   `npm test` or `node --test` as well as `python3 -m unittest`. `HARNESS_IMAGE`
   in `.env` still overrides it; `HARNESS_BASE_IMAGE` chooses the Aider image
   it is built on.
-- The launcher does not try to pull `pm-harness:local` if it is missing; the
+- The launcher does not try to pull `botthebuilder-harness:local` if it is missing; the
   start fails with a message that says to build it.
 - No change to the API.
 
@@ -338,7 +387,7 @@ What changed:
 - The ticket panel has a "Changes" section with the file list and a "View the
   diff" dialog. It is loaded automatically for a ticket in Review.
 - The launcher has a new operation, `POST /diff`, which runs the one-off
-  container `pm-repo-diff` with the repository mounted read-only.
+  container `botthebuilder-repo-diff` with the repository mounted read-only.
 - API version is now 1.11.0.
 
 Files touched:
@@ -404,10 +453,10 @@ only the README, because the work was on the ticket's branch.
 
 What changed:
 
-- Moving a ticket to Done now merges its branch (`pm/<id>-...`) into the base
+- Moving a ticket to Done now merges its branch (`botthebuilder/<id>-...`) into the base
   branch of the repository it was worked on in. With the base branch checked
   out, the files appear in the project folder. The ticket gets `merged_at`, a
-  green "merged" badge and a comment by `pm-tool`; the branch is removed.
+  green "merged" badge and a comment by `BotTheBuilder`; the branch is removed.
 - If the merge is refused (it would overwrite uncommitted changes, or it
   conflicts), nothing is changed and the ticket is not moved to Done (409
   with the reason).
@@ -415,7 +464,7 @@ What changed:
   now" button for tickets in Review or Done. New harness setting
   `merge_on_done` (default on).
 - New item fields `work_repo` (noted at review submission) and `merged_at`.
-- The launcher gained `POST /merge`: a one-off container `pm-repo-merge`
+- The launcher gained `POST /merge`: a one-off container `botthebuilder-repo-merge`
   (no network, read-only root, only that repository mounted) running a fixed
   script that finds the branch by ticket number. If the base branch is not
   checked out, only the branch reference is moved, without a checkout.
@@ -491,13 +540,13 @@ id.
 What changed:
 
 - A new repository can be created in the harness settings: type a name and
-  press Create. PM Tool makes a new folder in the projects folder, a git
+  press Create. BotTheBuilder makes a new folder in the projects folder, a git
   repository with a README and a first commit on `main`, lists it and picks
   it in the dropdown (it is used once the settings are saved).
 - New endpoint `POST /api/harness/repos {name}`. Names: 1 to 64 letters,
   digits, dots, hyphens or underscores. A name that already exists in the
   projects folder is refused; nothing existing is ever changed.
-- The launcher does this with a one-off container `pm-repo-init` (its own
+- The launcher does this with a one-off container `botthebuilder-repo-init` (its own
   image, no network, read-only root, no capabilities, the projects folder as
   the only mount) running a fixed script. The launcher's own mount of the
   projects folder stays read-only.
@@ -620,7 +669,7 @@ id.
 What changed:
 
 - New harness setting **Local LLM server** (`llm_url`): the address of an LLM
-  server on the human's machine or network. PM Tool detects the kind of
+  server on the human's machine or network. BotTheBuilder detects the kind of
   server (Ollama, or OpenAI-compatible such as llama.cpp's `llama-server` or
   LM Studio) and its models, and tells Aider to use it. No model name or API
   key has to be entered. Optional `llm_model` picks one of several models;
@@ -633,7 +682,7 @@ What changed:
   because the model was off.
 - `localhost` in the address means the human's computer: it is rewritten to
   `host.docker.internal` for the containers (`LOCALHOST_ALIAS`), and both
-  `pm-tool` and the harness container get that host name.
+  `botthebuilder` and the harness container get that host name.
 - `LLM_URL` in `.env` sets a default address.
 - API version is now 1.5.0.
 
@@ -663,7 +712,7 @@ What changed:
   the database (`harness_config`) and sent to the launcher at every start, so
   they apply from the next ticket.
 - The repository is chosen by name from a projects folder
-  (`HARNESS_PROJECTS_DIR`, default: the folder containing the PM tool folder),
+  (`HARNESS_PROJECTS_DIR`, default: the folder containing the BotTheBuilder folder),
   which is mounted read-only into the launcher. The launcher lists the git
   repositories directly inside it and refuses to mount anything else: no
   paths, nested directories or symbolic links. `HARNESS_REPO` in `.env` still
@@ -748,17 +797,17 @@ id.
 
 What changed:
 
-- PM Tool can run one Aider harness container (`pm-harness`). A supervisor in
+- BotTheBuilder can run one Aider harness container (`botthebuilder-harness`). A supervisor in
   the server starts it automatically when To Do has tickets; it works them one
   at a time, most urgent first, and exits when To Do is empty. There is never
   more than one harness container.
 - New sidecar service `harness-launcher` (`launcher.js`). It alone holds the
   Docker socket and can only start, stop and inspect that one container, on a
-  private network shared with `pm-tool`. `pm-tool` itself still has no Docker
+  private network shared with `botthebuilder`. `botthebuilder` itself still has no Docker
   access.
 - New `harness.py`, copied into the Aider container at start: clones the
   repository from `HARNESS_REPO`, runs Aider per ticket on a branch
-  `pm/<id>-<title>`, pushes the branch into the repository and submits the
+  `botthebuilder/<id>-<title>`, pushes the branch into the repository and submits the
   ticket for review with a summary and a docs checklist derived from the
   diff. The human's checkout is never touched.
 - Failure policy: if Aider fails, times out, makes no commit or the branch
@@ -770,7 +819,7 @@ What changed:
 - UI: harness box in the top bar (status, Auto-start, Start, Stop, Log) and a
   log dialog.
 - Configuration through `.env`: `HARNESS_REPO` (required to enable it),
-  `AIDER_*`, provider keys, and optional `HARNESS_*` settings. `pm-tool` gets
+  `AIDER_*`, provider keys, and optional `HARNESS_*` settings. `botthebuilder` gets
   `LAUNCHER_URL`.
 - Fix: error responses with a 5xx status that the server raises on purpose
   (launcher unreachable) now carry their message instead of "Internal server
@@ -917,7 +966,7 @@ What changed:
 - `npm run codemap` generates the file tree and symbol table in
   `docs/CODEMAP.md`.
 - Docker image and Compose setup: non-root, read-only filesystem, loopback-only
-  port, named volume `pm-data`, network `agent-net`, healthcheck on `/healthz`.
+  port, named volume `botthebuilder-data`, network `agent-net`, healthcheck on `/healthz`.
 - Tests with `node:test` for transitions per actor, concurrent claims, the
   rejection comment, next-item order, token enforcement and review payload
   validation.

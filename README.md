@@ -1,4 +1,4 @@
-# PM Tool
+# BotTheBuilder
 
 A small, local-only Kanban board that sits between a human programmer and an
 AI coding agent. The human writes and grooms tickets and reviews the results in
@@ -12,7 +12,7 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - The human may make any move. Rejecting (Review -> To Do) requires a comment.
 - The agent may only claim (To Do -> In Progress) and submit (In Progress ->
   Review), and must report which docs it updated when it submits.
-- PM Tool can run the agent for you: an Aider container that is started
+- BotTheBuilder can run the agent for you: an Aider container that is started
   automatically while To Do has tickets. Each ticket goes through a pipeline
   of steps that you define (by default: plan, check the plan, write the code,
   review, fix, quality assurance), and every step runs in its own brand-new
@@ -44,10 +44,10 @@ cp .env.example .env        # optional: set AGENT_TOKEN, or leave it empty
 docker compose up -d
 ```
 
-Open <http://127.0.0.1:8000>. Data is kept in the named volume `pm-data`.
+Open <http://127.0.0.1:8000>. Data is kept in the named volume `botthebuilder-data`.
 
 ```sh
-docker compose logs pm-tool   # startup log, including a generated agent token
+docker compose logs botthebuilder   # startup log, including a generated agent token
 docker compose down           # stop (the volume and its data are kept)
 ```
 
@@ -78,7 +78,7 @@ All configuration is through environment variables.
 | `PORT` | `8000` | `8000` | Port the server listens on |
 | `DB_PATH` | `./data.db` | `/data/data.db` | SQLite database file |
 | `AGENT_TOKEN` | not set | from `.env` | Bearer token for `/api/agent/*` |
-| `LAUNCHER_URL` | not set | `http://harness-launcher:8001` | Where PM Tool asks for the Aider harness to be started. Unset means no harness control. |
+| `LAUNCHER_URL` | not set | `http://harness-launcher:8001` | Where BotTheBuilder asks for the Aider harness to be started. Unset means no harness control. |
 
 The Aider harness is set up in the board itself; its settings, and the few
 that live in `.env`, are listed under [The Aider harness](#the-aider-harness).
@@ -98,7 +98,7 @@ The agent endpoints need `Authorization: Bearer <token>`.
   Agent token (stored in the database): 3f1c...
   ```
 
-  Find it with `docker compose logs pm-tool` (Docker) or in the terminal where
+  Find it with `docker compose logs botthebuilder` (Docker) or in the terminal where
   `npm start` runs.
 
 Setting `AGENT_TOKEN` later overrides the stored token. Check that a token
@@ -110,7 +110,7 @@ curl -i -H "Authorization: Bearer $AGENT_TOKEN" http://127.0.0.1:8000/api/agent/
 
 ## The Aider harness
 
-PM Tool can start an [Aider](https://aider.chat) container itself, so tickets
+BotTheBuilder can start an [Aider](https://aider.chat) container itself, so tickets
 you move to To Do get worked on without you starting anything. This needs the
 Docker Compose setup.
 
@@ -120,14 +120,14 @@ Everything is done in the board; no file needs editing.
 
 1. Open the board and choose your **project** at the left of the top bar. The
    list shows the git repositories that sit directly inside your projects
-   folder, which by default is the folder that contains the PM tool folder.
-   For a new project press **New project** and type a name: PM Tool makes the
+   folder, which by default is the folder that contains the BotTheBuilder folder.
+   For a new project press **New project** and type a name: BotTheBuilder makes the
    folder there, with a README and a first commit on `main`, and switches to
    it.
 2. In the **Harness** box, press **Settings** and say which model to use,
    one of:
    - **A model on your own computer:** enter the address of your LLM server
-     under **Local LLM server**, for example `http://localhost:8080`. PM Tool
+     under **Local LLM server**, for example `http://localhost:8080`. BotTheBuilder
      detects the server and its model by itself; no model name or key is
      needed. See [Using a local model](#using-a-local-model).
    - **A hosted model:** enter the **model** (for example `sonnet`) and, under
@@ -167,7 +167,7 @@ Enter the server's address under **Local LLM server** in the settings, exactly
 as you would open it on this computer (`http://localhost:<port>`), and press
 **Save settings**.
 
-- PM Tool asks the server which models it has and shows what it found:
+- BotTheBuilder asks the server which models it has and shows what it found:
   "Detected an OpenAI-compatible server ... Aider will use: <model>". It
   recognises Ollama and anything with an OpenAI-compatible API (llama.cpp's
   `llama-server`, LM Studio, vLLM and others).
@@ -187,7 +187,7 @@ as you would open it on this computer (`http://localhost:<port>`), and press
 - Local models can be slow and may think at length: a single pipeline step
   can take several minutes. The **Log** shows the model writing as it goes.
 
-`localhost` in the address means your computer; PM Tool translates it for the
+`localhost` in the address means your computer; BotTheBuilder translates it for the
 containers. On Docker Desktop (macOS, Windows) this works with a server that
 listens on `127.0.0.1`. On Linux the server must also listen on the Docker
 bridge address (for example start it with `--host 0.0.0.0`), because
@@ -266,7 +266,7 @@ A test step's command runs inside the harness container, in a fresh clone of
 the project on the ticket's branch.
 
 The harness image is built on your machine by `docker compose up -d --build`,
-as `pm-harness:local` (see `Dockerfile.harness`). It is the Aider image
+as `botthebuilder-harness:local` (see `Dockerfile.harness`). It is the Aider image
 (`paulgauthier/aider-full`: Python 3, git, make, Aider) with **Node.js 26.13.1,
 npm and pytest** added. So `npm test`, `node --test`, `pytest`,
 `python3 -m unittest` and `make test` all work as commands of a test step.
@@ -279,7 +279,7 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   installs them each time, which needs network access and time; a project
   without dependencies needs neither.
 - If your command needs something else, write a Dockerfile that starts
-  `FROM pm-harness:local` and adds it, build it, and set `HARNESS_IMAGE` in
+  `FROM botthebuilder-harness:local` and adds it, build it, and set `HARNESS_IMAGE` in
   `.env` to its name.
 - To build on another Aider image, set `HARNESS_BASE_IMAGE` in `.env`. To use
   the plain Aider image without Node.js, set
@@ -297,10 +297,10 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
 ### What it does
 
 - **One container at a time, one step per container.** The harness container
-  is called `pm-harness`, and there is never a second one. A container is
+  is called `botthebuilder-harness`, and there is never a second one. A container is
   started for one ticket: the most urgent To Do ticket of any project, or the
   ticket already under way. It mounts that ticket's project folder, runs the
-  ticket's next pipeline step and exits. PM Tool then starts a new container
+  ticket's next pipeline step and exits. BotTheBuilder then starts a new container
   for the next step. Only when a ticket has been handed over for review does
   the next ticket begin.
 - **Every step starts 100% fresh.** Nothing is shared between steps or
@@ -312,7 +312,7 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   each one by hand.
 - **Work in progress never touches your files.** Aider works in a private
   copy of the repository. While a ticket is being worked on and reviewed, its
-  changes live on a branch named `pm/<ticket id>-<title>` in that repository,
+  changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository,
   based on the branch you had checked out when the harness started (or the
   base branch from the settings).
 - **Done means delivered.** When you move a ticket to Done, its branch is
@@ -366,10 +366,10 @@ is and what it can reach, so they cannot be changed from the board. Run
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HARNESS_PROJECTS_DIR` | the folder containing the PM tool folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
+| `HARNESS_PROJECTS_DIR` | the folder containing the BotTheBuilder folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
 | `HARNESS_REPO` | not set | Pins one repository by absolute path (it may lie outside the projects folder). Used while no repository is chosen in the board |
-| `HARNESS_IMAGE` | `pm-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
-| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `pm-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
+| `HARNESS_IMAGE` | `botthebuilder-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
+| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `botthebuilder-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
@@ -387,34 +387,34 @@ is saved in the board takes precedence. In `.env`, put values that contain a
 
 `docker compose up` now starts two services, and builds a third image:
 
-- `harness-image` is not a running service. It only builds `pm-harness:local`,
+- `harness-image` is not a running service. It only builds `botthebuilder-harness:local`,
   the image the harness container is created from; its own container exits at
   once.
-- `pm-tool`, the board. Unchanged: no Docker socket, read-only, no privileges.
+- `botthebuilder`, the board. Unchanged: no Docker socket, read-only, no privileges.
 - `harness-launcher`, a small sidecar that holds the Docker socket. It accepts
-  requests only from `pm-tool` over a private network and can only start, stop
-  and inspect the one `pm-harness` container, plus run a short-lived helper
+  requests only from `botthebuilder` over a private network and can only start, stop
+  and inspect the one `botthebuilder-harness` container, plus run a short-lived helper
   container without network that creates a new repository
-  (`pm-repo-init`), merges an approved ticket's branch (`pm-repo-merge`) or
-  reads what a ticket's branch changes (`pm-repo-diff`, repository mounted
+  (`botthebuilder-repo-init`), merges an approved ticket's branch (`botthebuilder-repo-merge`) or
+  reads what a ticket's branch changes (`botthebuilder-repo-diff`, repository mounted
   read-only).
   A new repository is always a new folder inside the projects folder, and a
-  merge only ever takes a ticket's own `pm/` branch into the base branch of
+  merge only ever takes a ticket's own `botthebuilder/` branch into the base branch of
   its repository. The board can tell it which
   repository to use, but only by name and only among the git repositories
   directly inside the projects folder; it refuses any other path. Image, user,
   command and network come from its own configuration. It publishes no port.
 
-The `pm-harness` container is created by the launcher, not by Compose, so
+The `botthebuilder-harness` container is created by the launcher, not by Compose, so
 `docker compose down` does not remove it. Press **Stop** first, or remove it
-with `docker rm -f pm-harness`.
+with `docker rm -f botthebuilder-harness`.
 
 The harness container gets read-write access to the chosen repository (to
 deliver branches) and your model credentials, and the ticket text and
 repository content are sent to the model provider you configured (with a
 local LLM server, they stay on your machine). API keys
 entered in the board are stored unencrypted in the tool's database (the
-`pm-data` volume). See the security model
+`botthebuilder-data` volume). See the security model
 in [docs/TECHNICAL.md](docs/TECHNICAL.md#security-model).
 
 ## Connecting your own agent container
@@ -423,14 +423,14 @@ Instead of the built-in harness, or next to it, any agent that follows
 [AGENT_API.md](AGENT_API.md) can work the board.
 
 `docker compose up` creates a Docker network named `agent-net`. A container on
-that network reaches the API at `http://pm-tool:8000`; nothing is published to
+that network reaches the API at `http://botthebuilder:8000`; nothing is published to
 the LAN for it.
 
 With `docker run`:
 
 ```sh
 docker run --rm -it --network agent-net \
-  -e AGENT_TOKEN=<token> -e PM_URL=http://pm-tool:8000 \
+  -e AGENT_TOKEN=<token> -e BOTTHEBUILDER_URL=http://botthebuilder:8000 \
   your-agent-image
 ```
 
@@ -450,13 +450,13 @@ networks:
     external: true
 ```
 
-The network exists while PM Tool is up, so start PM Tool first.
+The network exists while BotTheBuilder is up, so start BotTheBuilder first.
 
 Give the agent its instructions, [AGENT_API.md](AGENT_API.md), for example by
 loading them at the start of each run:
 
 ```sh
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://pm-tool:8000/api/agent/instructions
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://botthebuilder:8000/api/agent/instructions
 ```
 
 Note: only the `/api/agent` endpoints require the token. The human endpoints

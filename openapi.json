@@ -1,18 +1,18 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "PM Tool API",
-    "version": "1.20.0",
-    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
+    "title": "BotTheBuilder API",
+    "version": "1.21.0",
+    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
     { "url": "http://127.0.0.1:8000", "description": "From the host (the UI and API are published on loopback only)" },
-    { "url": "http://pm-tool:8000", "description": "From a container attached to the agent-net Docker network" }
+    { "url": "http://botthebuilder:8000", "description": "From a container attached to the agent-net Docker network" }
   ],
   "tags": [
     { "name": "System", "description": "Health check and API documentation. No auth." },
     { "name": "Items (human)", "description": "Used by the board UI. No auth. The human is the admin of the board." },
-    { "name": "Harness", "description": "Used by the board UI to watch and control the single Aider harness container. No auth. PM Tool does not touch Docker itself: it asks the launcher sidecar. Available when PM Tool runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
+    { "name": "Harness", "description": "Used by the board UI to watch and control the single Aider harness container. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
     { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
   ],
   "paths": {
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.20.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.21.0" }, "paths": {} } } }
           }
         }
       }
@@ -277,7 +277,7 @@
       "post": {
         "tags": ["Items (human)"],
         "summary": "Move an item to a column",
-        "description": "Moves the item to `status`, at `position` in that column (bottom if omitted). The human may make any move. Rejecting (Review -> To Do) requires a non-empty `comment`, otherwise the answer is 409. A comment given with any move is stored as a comment by \"human\". Moving an item out of In Progress clears claimed_by. If `status` is the item's current column this only reorders. Archived items cannot be moved (409); unarchive them first.\n\nMoving to Done delivers the work: if an agent submitted the item, its branch has not been merged yet, a harness launcher is available and `merge_on_done` is on in the harness settings, the item's branch (pm/<id>-...) is first merged into the base branch of its project's repository, so the files appear there. If that merge fails (a conflict, or uncommitted changes that would be overwritten) the answer is 409, nothing is changed and the item stays where it is.",
+        "description": "Moves the item to `status`, at `position` in that column (bottom if omitted). The human may make any move. Rejecting (Review -> To Do) requires a non-empty `comment`, otherwise the answer is 409. A comment given with any move is stored as a comment by \"human\". Moving an item out of In Progress clears claimed_by. If `status` is the item's current column this only reorders. Archived items cannot be moved (409); unarchive them first.\n\nMoving to Done delivers the work: if an agent submitted the item, its branch has not been merged yet, a harness launcher is available and `merge_on_done` is on in the harness settings, the item's branch (botthebuilder/<id>-...) is first merged into the base branch of its project's repository, so the files appear there. If that merge fails (a conflict, or uncommitted changes that would be overwritten) the answer is 409, nothing is changed and the item stays where it is.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "requestBody": {
           "required": true,
@@ -321,11 +321,11 @@
       "post": {
         "tags": ["Items (human)"],
         "summary": "Merge the item's branch now",
-        "description": "Merges the branch the harness made for this item (pm/<id>-...) into the base branch of its repository, without moving the item. This is what moving to Done does by itself; use it for an item that is already in Done, or when `merge_on_done` is switched off. Only for items in Review or Done. No request body.\n\nThe repository is the item's project. The base branch is the one from the harness settings, or the branch checked out in the repository. If the base branch is checked out, the merge happens in the working folder, so the files appear there; git refuses if that would overwrite uncommitted changes. Afterwards the item's branch is removed and `merged_at` is set.",
+        "description": "Merges the branch the harness made for this item (botthebuilder/<id>-...) into the base branch of its repository, without moving the item. This is what moving to Done does by itself; use it for an item that is already in Done, or when `merge_on_done` is switched off. Only for items in Review or Done. No request body.\n\nThe repository is the item's project. The base branch is the one from the harness settings, or the branch checked out in the repository. If the base branch is checked out, the merge happens in the working folder, so the files appear there; git refuses if that would overwrite uncommitted changes. Afterwards the item's branch is removed and `merged_at` is set.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "responses": {
           "200": {
-            "description": "Merged. The item with comments and activity; the last comment, by pm-tool, says what was merged where",
+            "description": "Merged. The item with comments and activity; the last comment, by BotTheBuilder, says what was merged where",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ItemDetail" },
@@ -341,8 +341,8 @@
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
                 "examples": {
-                  "conflicting": { "summary": "The branch conflicts with the base branch", "value": { "error": "The branch of ticket #7 could not be merged: The branch pm/7-add-export conflicts with main in: game.js. Nothing was changed. (nothing was changed).", "conflict": true } },
-                  "conflict": { "summary": "The merge was refused for another reason", "value": { "error": "The branch of ticket #7 could not be merged: error: Your local changes to the following files would be overwritten by merge: game.js\nThe branch pm/7-add-export could not be merged into main (see above). Nothing was changed. (nothing was changed)." } },
+                  "conflicting": { "summary": "The branch conflicts with the base branch", "value": { "error": "The branch of ticket #7 could not be merged: The branch botthebuilder/7-add-export conflicts with main in: game.js. Nothing was changed. (nothing was changed).", "conflict": true } },
+                  "conflict": { "summary": "The merge was refused for another reason", "value": { "error": "The branch of ticket #7 could not be merged: error: Your local changes to the following files would be overwritten by merge: game.js\nThe branch botthebuilder/7-add-export could not be merged into main (see above). Nothing was changed. (nothing was changed)." } },
                   "nothing": { "summary": "Nothing to merge", "value": { "error": "No branch of ticket #7 was found in the repository \"my-project\". There is nothing to merge." } }
                 }
               }
@@ -356,7 +356,7 @@
       "get": {
         "tags": ["Items (human)"],
         "summary": "What the item's branch changes",
-        "description": "The diff of the branch the harness made for this item (pm/<id>-...) against the base branch of its project's repository: what the branch added since it left the base branch, as a list of files and a patch. Work done on the base branch meanwhile is not part of it. Nothing is changed by asking; the launcher reads the repository through a short-lived container that mounts it read-only.\n\nThe board shows this in the item's panel under \"Changes\", so that a ticket in Review can be reviewed without leaving the board. `found` is false if the item has no branch: nothing was changed for it yet, or the branch was merged and removed.",
+        "description": "The diff of the branch the harness made for this item (botthebuilder/<id>-...) against the base branch of its project's repository: what the branch added since it left the base branch, as a list of files and a patch. Work done on the base branch meanwhile is not part of it. Nothing is changed by asking; the launcher reads the repository through a short-lived container that mounts it read-only.\n\nThe board shows this in the item's panel under \"Changes\", so that a ticket in Review can be reviewed without leaving the board. `found` is false if the item has no branch: nothing was changed for it yet, or the branch was merged and removed.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "responses": {
           "200": {
@@ -364,7 +364,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Changes" },
-                "example": { "found": true, "branch": "pm/7-add-csv-export", "base": "main", "files": [{ "path": "reports.js", "added": 24, "removed": 2 }, { "path": "docs/CHANGELOG.md", "added": 6, "removed": 0 }], "patch": "diff --git a/reports.js b/reports.js\n--- a/reports.js\n+++ b/reports.js\n@@ -10,2 +10,3 @@\n context\n+added line\n", "truncated": false, "repo": "my-project" }
+                "example": { "found": true, "branch": "botthebuilder/7-add-csv-export", "base": "main", "files": [{ "path": "reports.js", "added": 24, "removed": 2 }, { "path": "docs/CHANGELOG.md", "added": 6, "removed": 0 }], "patch": "diff --git a/reports.js b/reports.js\n--- a/reports.js\n+++ b/reports.js\n@@ -10,2 +10,3 @@\n context\n+added line\n", "truncated": false, "repo": "my-project" }
               }
             }
           },
@@ -390,7 +390,7 @@
         "description": "The stored output of one earlier run of the harness for this item, as plain text: the harness's own lines and everything Aider or a test command printed, up to the last 5000 lines or 200,000 characters. The runs of an item are listed under `runs` in GET /api/items/{id}; this route works for those with `has_log: true`.\n\nA harness container exists for one pipeline step and is removed when the next one starts. Its output is copied here when it ends, so the log of every step stays readable. Output is kept for the newest 300 runs over all items; older runs keep their times and outcome.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }, { "name": "run", "in": "path", "required": true, "description": "Id of the run, from `runs` of the item.", "schema": { "type": "integer", "minimum": 1 }, "example": 12 }],
         "responses": {
-          "200": { "description": "The output", "content": { "text/plain": { "schema": { "type": "string" }, "example": "[harness] ticket #7: Add CSV export, step 3/6 \"Write the code\" (branch pm/7-add-csv-export)\n..." } } },
+          "200": { "description": "The output", "content": { "text/plain": { "schema": { "type": "string" }, "example": "[harness] ticket #7: Add CSV export, step 3/6 \"Write the code\" (branch botthebuilder/7-add-csv-export)\n..." } } },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" }
         }
@@ -657,7 +657,7 @@
       "patch": {
         "tags": ["Harness"],
         "summary": "Change harness settings",
-        "description": "Changes any of the settings; fields that are left out stay as they are. The settings are stored in the database and apply from the next harness start (the next ticket).\n\n`repo` is the current project: the one the board shows and new items go into. It must be the name of a project from GET /api/projects (or empty for none). Changing it only changes what the board shows; it does not move any item, and it does not change where items are worked on, since every item is worked on in its own project's folder. A project that does not exist yet is created with POST /api/harness/repos.\n\n`llm_url` points Aider at an LLM server on your own computer or network. PM Tool detects what kind of server it is and which models it has, and tells Aider; no model name or key needs to be entered. The answer's `llm` field shows what was detected.\n\n`variables` adds, replaces or (with null) removes environment variables for Aider. Allowed names: AIDER_... (any Aider option) and names ending in _API_KEY, _API_BASE or _API_VERSION. Keys can be written but not read back.\n\nNot changeable here, by design: the projects folder, the image, the user and the command of the harness container. Those are set in the .env file on the host.",
+        "description": "Changes any of the settings; fields that are left out stay as they are. The settings are stored in the database and apply from the next harness start (the next ticket).\n\n`repo` is the current project: the one the board shows and new items go into. It must be the name of a project from GET /api/projects (or empty for none). Changing it only changes what the board shows; it does not move any item, and it does not change where items are worked on, since every item is worked on in its own project's folder. A project that does not exist yet is created with POST /api/harness/repos.\n\n`llm_url` points Aider at an LLM server on your own computer or network. BotTheBuilder detects what kind of server it is and which models it has, and tells Aider; no model name or key needs to be entered. The answer's `llm` field shows what was detected.\n\n`variables` adds, replaces or (with null) removes environment variables for Aider. Allowed names: AIDER_... (any Aider option) and names ending in _API_KEY, _API_BASE or _API_VERSION. Keys can be written but not read back.\n\nNot changeable here, by design: the projects folder, the image, the user and the command of the harness container. Those are set in the .env file on the host.",
         "requestBody": {
           "required": true,
           "content": {
@@ -837,7 +837,7 @@
         "responses": {
           "200": {
             "description": "Log text",
-            "content": { "text/plain": { "example": "[harness] working copy ready, base branch: main\n[harness] ticket #7: Add CSV export (branch pm/7-add-csv-export)\n...\n[harness] ticket #7 submitted for review\n[harness] Done with ticket #7. Exiting so that the next ticket gets a fresh container.\n" } }
+            "content": { "text/plain": { "example": "[harness] working copy ready, base branch: main\n[harness] ticket #7: Add CSV export (branch botthebuilder/7-add-csv-export)\n...\n[harness] ticket #7 submitted for review\n[harness] Done with ticket #7. Exiting so that the next ticket gets a fresh container.\n" } }
           },
           "409": { "$ref": "#/components/responses/HarnessUnavailable" },
           "422": { "$ref": "#/components/responses/Invalid" },
@@ -1546,7 +1546,7 @@
         "required": ["found", "branch", "base", "files", "patch", "truncated", "repo"],
         "properties": {
           "found": { "type": "boolean", "description": "Whether the item has a branch. If false, the other fields are empty" },
-          "branch": { "type": ["string", "null"], "description": "The item's branch, pm/<id>-<title>" },
+          "branch": { "type": ["string", "null"], "description": "The item's branch, botthebuilder/<id>-<title>" },
           "base": { "type": ["string", "null"], "description": "The branch it is compared with: `base_branch` from the harness settings, else the branch checked out in the repository" },
           "files": { "type": "array", "description": "The files the branch changes", "items": { "type": "object", "required": ["path", "added", "removed"], "properties": { "path": { "type": "string" }, "added": { "type": ["integer", "null"], "description": "Lines added; null for a binary file" }, "removed": { "type": ["integer", "null"], "description": "Lines removed; null for a binary file" } } } },
           "patch": { "type": "string", "description": "The diff in git's unified format. Text written by an agent: display it as text only" },
@@ -1566,7 +1566,7 @@
       },
       "HarnessLlm": {
         "type": "object",
-        "description": "The local LLM server as last detected. PM Tool asks the server for its model list (GET /api/tags for Ollama, else GET /v1/models).",
+        "description": "The local LLM server as last detected. BotTheBuilder asks the server for its model list (GET /api/tags for Ollama, else GET /v1/models).",
         "required": ["url", "ok", "kind", "model", "models", "error"],
         "properties": {
           "url": { "type": "string", "description": "The configured address" },
@@ -1592,7 +1592,7 @@
         "description": "Body of PATCH /api/harness/config. Every field is optional.",
         "properties": {
           "repo": { "type": "string", "description": "The project to make current: a name from GET /api/projects, or empty" },
-          "llm_url": { "type": "string", "maxLength": 500, "description": "http or https address of a local LLM server, without user name or password; empty to stop using one. \"localhost\" means the computer PM Tool runs on" },
+          "llm_url": { "type": "string", "maxLength": 500, "description": "http or https address of a local LLM server, without user name or password; empty to stop using one. \"localhost\" means the computer BotTheBuilder runs on" },
           "llm_model": { "type": "string", "maxLength": 300, "description": "A model id the server reports, or empty for automatic" },
           "model": { "type": "string", "maxLength": 200, "description": "Model name, no spaces" },
           "base_branch": { "type": "string", "maxLength": 200, "description": "Branch name, or empty" },
@@ -1738,7 +1738,7 @@
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/Error" },
-            "example": { "error": "The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start PM Tool with docker compose to use it." }
+            "example": { "error": "The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start BotTheBuilder with docker compose to use it." }
           }
         }
       },

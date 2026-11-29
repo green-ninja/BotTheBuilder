@@ -154,6 +154,11 @@ function migrate(db) {
     db.exec('ALTER TABLE items ADD COLUMN resume_step INTEGER');
   }
 
+  // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
+  // comments it wrote itself (on a merge) carried its old name as author.
+  db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = 'pm-tool'").run();
+  db.prepare("UPDATE activity SET actor = 'BotTheBuilder' WHERE actor = 'pm-tool'").run();
+
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
   // change a CHECK constraint in place, so the table is rebuilt with its rows.
   const activity = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'activity'").get();

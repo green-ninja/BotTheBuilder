@@ -1,7 +1,7 @@
 // End-to-end tests: a real server on a random port with an in-memory database.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -970,7 +970,7 @@ test('archived items are out of reach for the agent', async (t) => {
 });
 
 test('a database from before archiving is upgraded in place and keeps its data', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pm-tool-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'botthebuilder-test-'));
   const file = join(dir, 'old.db');
   try {
     // The 1.1 schema, as an existing installation has it on disk.
@@ -1039,6 +1039,48 @@ test('a database from before archiving is upgraded in place and keeps its data',
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('comments the product wrote under its former name are shown under the new one after an upgrade', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-rename-'));
+  const file = join(dir, 'data.db');
+  try {
+    let db = openDb(file);
+    const id = db.createItem({ title: 'Merged long ago' }).id;
+    db.addComment(id, 'human', 'A comment by the human.');
+    db.close();
+    // What a database written before the rename contains.
+    const old = new DatabaseSync(file);
+    old.prepare("INSERT INTO comments (item_id, author, body, created_at) VALUES (?, 'pm-tool', 'Merged the branch.', '2026-11-29T10:00:00.000Z')").run(id);
+    old.prepare("INSERT INTO activity (item_id, actor, action, detail, created_at) VALUES (?, 'pm-tool', 'comment', 'Merged the branch.', '2026-11-29T10:00:00.000Z')").run(id);
+    old.close();
+
+    db = openDb(file);
+    const detail = db.getItemDetail(id, { activity: true });
+    assert.deepEqual(detail.comments.map((comment) => comment.author), ['human', 'BotTheBuilder']);
+    assert.deepEqual(detail.activity.map((entry) => entry.actor), ['human', 'human', 'BotTheBuilder']);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the product is called BotTheBuilder everywhere: in the board, the API reference, the files and the names', () => {
+  const read = (path) => readFileSync(join(ROOT, path), 'utf8');
+  assert.match(read('public/index.html'), /<title>BotTheBuilder<\/title>[\s\S]*<h1>BotTheBuilder<\/h1>/);
+  assert.match(read('public/docs.html'), /<title>BotTheBuilder API<\/title>/);
+  assert.equal(JSON.parse(read('openapi.json')).info.title, 'BotTheBuilder API');
+  assert.equal(JSON.parse(read('package.json')).name, 'botthebuilder');
+  assert.match(read('README.md'), /^# BotTheBuilder\n/);
+  assert.match(read('AGENT_API.md'), /http:\/\/botthebuilder:8000/);
+
+  // The former name ("PM Tool") and the identifiers derived from it are gone. They may still be named where an
+  // upgrade has to recognise them (db.js), where the rename is recorded (the changelog), and in the tests of both.
+  const former = /PM [Tt]ool|(?<![A-Za-z0-9])pm-(tool|harness|repo|data)|PM_URL|(?<![A-Za-z0-9])pm\/\d/;
+  const files = ['.env.example', '.dockerignore', 'AGENT_API.md', 'Dockerfile', 'Dockerfile.harness', 'README.md', 'db.js', 'docker-compose.yml', 'harness.py', 'launcher.js', 'openapi.json', 'package.json', 'server.js'];
+  for (const folder of ['docs', 'public', 'scripts', 'test']) files.push(...readdirSync(join(ROOT, folder)).map((name) => `${folder}/${name}`));
+  const mentioning = files.filter((path) => former.test(read(path)));
+  assert.deepEqual(mentioning, ['db.js', 'docs/CHANGELOG.md', 'test/server.test.js']);
 });
 
 test('board filters: dates, text, priority and archived state', () => {
@@ -1122,7 +1164,7 @@ test('the filter form in index.html has exactly the fields the filter logic expe
   assert.equal(options[0], DEFAULT_FILTERS.archived, 'archived tickets are hidden by default');
 });
 
-// --- Harness: supervision in pm-tool -------------------------------------------
+// --- Harness: supervision in botthebuilder -------------------------------------------
 
 /** Stands in for the launcher sidecar and records what it was asked to do. */
 function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
@@ -1151,7 +1193,7 @@ function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
       if (fake.fail) throw new Error('connect ECONNREFUSED');
       fake.merges.push(payload);
       if (fake.mergeRefuse) throw Object.assign(new Error(fake.mergeRefuse), { refused: true, conflict: fake.mergeConflict });
-      return fake.mergeFinds ? { merged: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main' } : { merged: false, branch: null, base: null };
+      return fake.mergeFinds ? { merged: true, branch: `botthebuilder/${payload.ticket}-some-title`, base: payload.base || 'main' } : { merged: false, branch: null, base: null };
     },
     diffs: [], // every request for a ticket's changes
     diffRefuse: null,
@@ -1161,7 +1203,7 @@ function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
       fake.diffs.push(payload);
       if (fake.diffRefuse) throw Object.assign(new Error(fake.diffRefuse), { refused: true });
       if (!fake.diffFinds) return { found: false, branch: null, base: payload.base || null, files: [], patch: '', truncated: false };
-      return { found: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main', files: [{ path: 'app.js', added: 2, removed: 1 }], patch: 'diff --git a/app.js b/app.js\n+new line\n', truncated: false };
+      return { found: true, branch: `botthebuilder/${payload.ticket}-some-title`, base: payload.base || 'main', files: [{ path: 'app.js', added: 2, removed: 1 }], patch: 'diff --git a/app.js b/app.js\n+new line\n', truncated: false };
     },
     async createRepo(name) {
       if (fake.fail) throw new Error('connect ECONNREFUSED');
@@ -1324,7 +1366,7 @@ test('without a launcher the harness is reported as not configured', async (t) =
 
 /** A stand-in Docker daemon on a unix socket that implements what the launcher uses. */
 async function fakeDocker(t, { imagePresent = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'pmd-'));
+  const dir = mkdtempSync(join(tmpdir(), 'btbd-'));
   const socketPath = join(dir, 'docker.sock');
   const daemon = { socketPath, requests: [], container: null, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
   const server = http.createServer(async (req, res) => {
@@ -1335,13 +1377,13 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
     const route = `${req.method} ${url.pathname}`;
     daemon.requests.push(`${req.method} ${req.url}`);
     const send = (status, payload) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload));
-    const missing = () => send(404, { message: 'No such container: pm-harness' });
+    const missing = () => send(404, { message: 'No such container: botthebuilder-harness' });
 
     // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
-    const helperName = ['pm-repo-init', 'pm-repo-merge', 'pm-repo-diff'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    const helperName = ['botthebuilder-repo-init', 'botthebuilder-repo-merge', 'botthebuilder-repo-diff'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
     if (route === 'POST /containers/create' && helperName) {
       daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
-      ({ 'pm-repo-init': daemon.helpers, 'pm-repo-merge': daemon.merges, 'pm-repo-diff': daemon.diffs })[helperName].push(daemon.helper.spec);
+      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs })[helperName].push(daemon.helper.spec);
       return send(201, { Id: 'helper1' });
     }
     if (helperName && req.method === 'DELETE') {
@@ -1349,7 +1391,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return send(204);
     }
     if (helperName && route.endsWith('/start')) {
-      Object.assign(daemon.helper, ({ 'pm-repo-init': daemon.repoInit, 'pm-repo-merge': daemon.repoMerge, 'pm-repo-diff': daemon.repoDiff })[helperName](daemon.helper.spec));
+      Object.assign(daemon.helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff })[helperName](daemon.helper.spec));
       return send(204);
     }
     if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
@@ -1361,9 +1403,9 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return res.writeHead(200).end(Buffer.concat([header, text]));
     }
     if (route === 'POST /containers/create') {
-      if (url.searchParams.get('name') !== 'pm-harness') return send(400, { message: 'unexpected container name' });
+      if (url.searchParams.get('name') !== 'botthebuilder-harness') return send(400, { message: 'unexpected container name' });
       if (!daemon.imagePresent) return send(404, { message: 'No such image: test/aider:1' });
-      if (daemon.container) return send(409, { message: 'Conflict. The container name "/pm-harness" is already in use' });
+      if (daemon.container) return send(409, { message: 'Conflict. The container name "/botthebuilder-harness" is already in use' });
       daemon.created.push(JSON.parse(body.toString()));
       daemon.container = { Running: false, Status: 'created', ExitCode: 0, StartedAt: '', FinishedAt: '', Error: '' };
       return send(201, { Id: 'abc123' });
@@ -1374,27 +1416,27 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return res.writeHead(200).end('{"status":"Pulling"}\n{"status":"Done"}\n');
     }
     if (route === 'GET /containers/launcher-self/json') return send(200, daemon.self ?? {});
-    if (!route.includes('/containers/pm-harness')) return send(404, { message: `unexpected request ${route}` });
+    if (!route.includes('/containers/botthebuilder-harness')) return send(404, { message: `unexpected request ${route}` });
     if (!daemon.container) return missing();
-    if (route === 'GET /containers/pm-harness/json') return send(200, { State: daemon.container, HostConfig: daemon.created.at(-1).HostConfig });
-    if (route === 'DELETE /containers/pm-harness') {
+    if (route === 'GET /containers/botthebuilder-harness/json') return send(200, { State: daemon.container, HostConfig: daemon.created.at(-1).HostConfig });
+    if (route === 'DELETE /containers/botthebuilder-harness') {
       daemon.container = null;
       return send(204);
     }
-    if (route === 'PUT /containers/pm-harness/archive') {
+    if (route === 'PUT /containers/botthebuilder-harness/archive') {
       daemon.archives.push({ path: url.searchParams.get('path'), type: req.headers['content-type'], body });
       return send(200);
     }
-    if (route === 'POST /containers/pm-harness/start') {
+    if (route === 'POST /containers/botthebuilder-harness/start') {
       Object.assign(daemon.container, { Running: true, Status: 'running', StartedAt: '2026-11-29T12:00:00Z' });
       return send(204);
     }
-    if (route === 'POST /containers/pm-harness/stop') {
+    if (route === 'POST /containers/botthebuilder-harness/stop') {
       if (!daemon.container.Running) return send(304);
       Object.assign(daemon.container, { Running: false, Status: 'exited', ExitCode: 143, FinishedAt: '2026-11-29T12:05:00Z' });
       return send(204);
     }
-    if (route === 'GET /containers/pm-harness/logs') {
+    if (route === 'GET /containers/botthebuilder-harness/logs') {
       const frame = (stream, text) => {
         const header = Buffer.alloc(8);
         header[0] = stream;
@@ -1472,7 +1514,7 @@ test('launcher creates exactly one fixed, locked-down harness container', async 
     'HARNESS_BASE_BRANCH=main',
     'MY_PROXY=http://proxy:3128',
     'OPENAI_API_BASE=http://llm.local/v1',
-    'PM_URL=http://pm-tool:8000',
+    'BOTTHEBUILDER_URL=http://botthebuilder:8000',
     'AGENT_NAME=aider',
     'AGENT_TOKEN=tok-123',
   ]);
@@ -1485,7 +1527,7 @@ test('launcher creates exactly one fixed, locked-down harness container', async 
   const extracted = spawnSync('tar', ['-xOf', '-', 'harness/harness.py'], { input: daemon.archives[0].body, encoding: 'utf8' });
   assert.equal(extracted.stdout, 'print("harness")\n');
   const order = daemon.requests.filter((request) => !request.startsWith('GET'));
-  assert.deepEqual(order, ['DELETE /containers/pm-harness?force=true', 'POST /containers/create?name=pm-harness', 'PUT /containers/pm-harness/archive?path=/', 'POST /containers/pm-harness/start']);
+  assert.deepEqual(order, ['DELETE /containers/botthebuilder-harness?force=true', 'POST /containers/create?name=botthebuilder-harness', 'PUT /containers/botthebuilder-harness/archive?path=/', 'POST /containers/botthebuilder-harness/start']);
 
   assert.equal(await launcher.logs(), '[harness] ticket #7\nwarning: ünïcode\n');
 
@@ -1541,21 +1583,21 @@ test('the harness image is built locally with Node.js added, and a missing local
   // The compose file builds the image and hands its name to the launcher; .env can still name another.
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /harness-image:\n\s+build:\n\s+context: \.\n\s+dockerfile: Dockerfile\.harness/);
-  assert.match(compose, /image: pm-harness:local\n\s+entrypoint: \["true"\]/, 'the build-only service runs nothing');
-  assert.match(compose, /HARNESS_IMAGE: \$\{HARNESS_IMAGE:-pm-harness:local\}/);
+  assert.match(compose, /image: botthebuilder-harness:local\n\s+entrypoint: \["true"\]/, 'the build-only service runs nothing');
+  assert.match(compose, /HARNESS_IMAGE: \$\{HARNESS_IMAGE:-botthebuilder-harness:local\}/);
   const dockerfile = readFileSync(join(ROOT, 'Dockerfile.harness'), 'utf8');
-  assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version PM Tool runs on');
+  assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version BotTheBuilder runs on');
   assert.match(dockerfile, /^FROM \$\{AIDER_IMAGE\}$/m);
   assert.match(dockerfile, /COPY --from=node \/usr\/local\/bin\/node /);
   assert.match(dockerfile, /\nUSER appuser\n[\s\S]*pip install [^\n]*pytest==\d+\.\d+\.\d+[\s\S]*aider --version\n$/, 'pytest is added as the unprivileged user, at a fixed version, and Aider must still start');
   assert.doesNotMatch(dockerfile.split('USER appuser')[1], /^USER /m, 'and the image stays on that user');
 
   const daemon = await fakeDocker(t, { imagePresent: false });
-  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_REPO: '/repo/on/host', HARNESS_IMAGE: 'pm-harness:local' }), script: () => '' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_REPO: '/repo/on/host', HARNESS_IMAGE: 'botthebuilder-harness:local' }), script: () => '' });
   await launcher.start({ agentToken: 'tok' });
   const status = await settled(launcher);
   assert.equal(status.state, 'idle');
-  assert.match(status.detail, /The harness image pm-harness:local has not been built yet\. Run "docker compose up -d --build"/);
+  assert.match(status.detail, /The harness image botthebuilder-harness:local has not been built yet\. Run "docker compose up -d --build"/);
   assert.deepEqual(daemon.pulls, [], 'nothing was looked for on a registry');
 });
 
@@ -1570,7 +1612,7 @@ test('launcher helpers: forwarded environment, tar header and log frames', () =>
     { PATH: '/evil' },
     { LD_PRELOAD: '/evil.so' },
     { AGENT_TOKEN: 'x' },
-    { PM_URL: 'http://evil' },
+    { BOTTHEBUILDER_URL: 'http://evil' },
     { HARNESS_AIDER_CMD: 'sh -c evil' },
     { HARNESS_IMAGE: 'evil/image' },
     { HARNESS_USER: '0:0' },
@@ -1599,7 +1641,7 @@ test('launcher helpers: forwarded environment, tar header and log frames', () =>
 
 test('launcher only mounts git repositories that sit directly inside the projects folder', async (t) => {
   const daemon = await fakeDocker(t);
-  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  const projects = mkdtempSync(join(tmpdir(), 'btb-projects-'));
   t.after(() => rmSync(projects, { recursive: true, force: true }));
   for (const repo of ['alpha', 'beta', '.hidden', 'we:ird']) mkdirSync(join(projects, repo, '.git'), { recursive: true });
   mkdirSync(join(projects, 'alpha', 'nested', '.git'), { recursive: true });
@@ -1635,7 +1677,7 @@ test('launcher only mounts git repositories that sit directly inside the project
     'ANTHROPIC_API_KEY=board-key',
     'HARNESS_TIMEOUT_MINUTES=30',
     'OPENAI_API_KEY=env-key', // .env values the board did not override remain
-    'PM_URL=http://pm-tool:8000',
+    'BOTTHEBUILDER_URL=http://botthebuilder:8000',
     'AGENT_NAME=aider',
     'AGENT_TOKEN=tok',
   ]);
@@ -1666,12 +1708,12 @@ test('launcher only mounts git repositories that sit directly inside the project
 
 test('launcher creates a new repository through a locked-down one-off container, never over an existing folder', async (t) => {
   const daemon = await fakeDocker(t);
-  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  const projects = mkdtempSync(join(tmpdir(), 'btb-projects-'));
   t.after(() => rmSync(projects, { recursive: true, force: true }));
   mkdirSync(join(projects, 'existing', '.git'), { recursive: true });
   mkdirSync(join(projects, 'plain-folder'));
   writeFileSync(join(projects, 'a-file'), 'x');
-  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  daemon.self = { Config: { Image: 'botthebuilder:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
   // Stands in for the container: does what the script would do in the projects folder.
   daemon.repoInit = (spec) => {
     const name = spec.Env.find((entry) => entry.startsWith('REPO_NAME=')).slice('REPO_NAME='.length);
@@ -1690,8 +1732,8 @@ test('launcher creates a new repository through a locked-down one-off container,
   const result = await launcher.createRepo('my-new.project_2');
   assert.deepEqual(result, { projects_dir: '/Users/me/code', repos: ['existing', 'my-new.project_2'], default_repo: null });
   const spec = daemon.helpers[0];
-  assert.deepEqual(spec, repoInitSpec(config, { image: 'pm-tool:local', hostDir: '/Users/me/code', name: 'my-new.project_2' }));
-  assert.equal(spec.Image, 'pm-tool:local', 'the launcher\'s own image');
+  assert.deepEqual(spec, repoInitSpec(config, { image: 'botthebuilder:local', hostDir: '/Users/me/code', name: 'my-new.project_2' }));
+  assert.equal(spec.Image, 'botthebuilder:local', 'the launcher\'s own image');
   assert.deepEqual(spec.Entrypoint, ['sh', '-euc', CREATE_REPO_SCRIPT], 'a fixed script');
   assert.ok(!CREATE_REPO_SCRIPT.includes('my-new'), 'the name is not part of the script text');
   assert.deepEqual(spec.Env, ['REPO_NAME=my-new.project_2', 'HOME=/tmp']);
@@ -1733,7 +1775,7 @@ test('launcher creates a new repository through a locked-down one-off container,
 });
 
 test('the script that creates a repository makes a clean one with a first commit, and refuses an existing name', { skip: !hasGit ? 'needs git' : false }, (t) => {
-  const projects = mkdtempSync(join(tmpdir(), 'pm-newrepo-'));
+  const projects = mkdtempSync(join(tmpdir(), 'btb-newrepo-'));
   t.after(() => rmSync(projects, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: projects, GIT_CONFIG_GLOBAL: join(projects, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PROJECTS_DIR: projects };
   const run = (name) => spawnSync('sh', ['-euc', CREATE_REPO_SCRIPT], { env: { ...env, REPO_NAME: name }, encoding: 'utf8' });
@@ -1743,7 +1785,7 @@ test('the script that creates a repository makes a clean one with a first commit
   assert.equal(first.status, 0, first.stderr);
   assert.equal(readFileSync(join(projects, 'my-new-project', 'README.md'), 'utf8'), '# my-new-project\n');
   assert.equal(git('my-new-project', 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
-  assert.equal(git('my-new-project', 'log', '--format=%an <%ae>: %s'), 'PM Tool <pm-tool@localhost>: Initial commit');
+  assert.equal(git('my-new-project', 'log', '--format=%an <%ae>: %s'), 'BotTheBuilder <botthebuilder@localhost>: Initial commit');
   assert.equal(git('my-new-project', 'status', '--porcelain'), '', 'a clean working tree');
   assert.equal(git('my-new-project', 'ls-files'), 'README.md');
 
@@ -1786,7 +1828,7 @@ test('moving a ticket to Done merges its branch, and the ticket stays put if tha
   assert.equal(done.data.status, 'Done');
   assert.ok(!Number.isNaN(Date.parse(done.data.merged_at)));
   const detail = (await human('GET', `/api/items/${first}`)).data;
-  assert.deepEqual([detail.comments.at(-1).author, detail.comments.at(-1).body], ['pm-tool', `Merged the branch \`pm/${first}-some-title\` into \`develop\` in the repository "alpha". The work is now on \`develop\`.`]);
+  assert.deepEqual([detail.comments.at(-1).author, detail.comments.at(-1).body], ['BotTheBuilder', `Merged the branch \`botthebuilder/${first}-some-title\` into \`develop\` in the repository "alpha". The work is now on \`develop\`.`]);
   await human('PATCH', '/api/harness/config', { repo: 'alpha' });
 
   // Moving it around afterwards does not merge again.
@@ -1796,10 +1838,10 @@ test('moving a ticket to Done merges its branch, and the ticket stays put if tha
 
   // If the merge is refused (a conflict, say), the ticket is not done.
   const second = await reviewed();
-  launcher.mergeRefuse = 'The branch pm/2-x conflicts with develop and could not be merged. Nothing was changed.';
+  launcher.mergeRefuse = 'The branch botthebuilder/2-x conflicts with develop and could not be merged. Nothing was changed.';
   const refused = await human('POST', `/api/items/${second}/move`, { status: 'Done' });
   assert.equal(refused.status, 409);
-  assert.equal(refused.data.error, `The branch of ticket #${second} could not be merged: The branch pm/2-x conflicts with develop and could not be merged. Nothing was changed. (so the ticket was not moved to Done).`);
+  assert.equal(refused.data.error, `The branch of ticket #${second} could not be merged: The branch botthebuilder/2-x conflicts with develop and could not be merged. Nothing was changed. (so the ticket was not moved to Done).`);
   assert.equal(refused.data.conflict, undefined, 'an ordinary refusal');
   // A refusal because of a conflict says so, on both routes, so that the board can offer to send the ticket back to the agent.
   launcher.mergeConflict = true;
@@ -1842,7 +1884,7 @@ test('moving a ticket to Done merges its branch, and the ticket stays put if tha
   const manual = await human('POST', `/api/items/${fourth}/merge`);
   assert.equal(manual.status, 200);
   assert.ok(manual.data.merged_at);
-  assert.equal(manual.data.comments.at(-1).author, 'pm-tool');
+  assert.equal(manual.data.comments.at(-1).author, 'BotTheBuilder');
   launcher.mergeFinds = false;
   const nothing = await human('POST', `/api/items/${fourth}/merge`);
   assert.equal(nothing.status, 409);
@@ -1865,10 +1907,10 @@ test('without a launcher, tickets move to Done as before', async (t) => {
 
 test('launcher merges only a ticket\'s own branch, through a locked-down one-off container', async (t) => {
   const daemon = await fakeDocker(t);
-  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  const projects = mkdtempSync(join(tmpdir(), 'btb-projects-'));
   t.after(() => rmSync(projects, { recursive: true, force: true }));
   mkdirSync(join(projects, 'alpha', '.git'), { recursive: true });
-  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  daemon.self = { Config: { Image: 'botthebuilder:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
   const config = readConfig({ HARNESS_PROJECTS_MOUNT: projects });
   const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '', selfId: 'launcher-self' });
 
@@ -1890,10 +1932,10 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
   for (const request of refused) await assert.rejects(() => launcher.mergeTicket(request), Refused, JSON.stringify(request));
   assert.deepEqual(daemon.merges, [], 'nothing was started for any of those');
 
-  daemon.repoMerge = () => ({ exit: 0, output: 'Updating 1a2b..3c4d\nRESULT: merged pm/7-add-export into main\n' });
-  assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 7 }), { merged: true, branch: 'pm/7-add-export', base: 'main' });
+  daemon.repoMerge = () => ({ exit: 0, output: 'Updating 1a2b..3c4d\nRESULT: merged botthebuilder/7-add-export into main\n' });
+  assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 7 }), { merged: true, branch: 'botthebuilder/7-add-export', base: 'main' });
   const spec = daemon.merges[0];
-  assert.deepEqual(spec, mergeSpec(config, { image: 'pm-tool:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
+  assert.deepEqual(spec, mergeSpec(config, { image: 'botthebuilder:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
   assert.deepEqual(spec.Entrypoint, ['sh', '-euc', MERGE_SCRIPT]);
   assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp'], 'the caller contributes a number and a branch name, nothing else');
   assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/alpha:/repo'], 'only the one repository is mounted');
@@ -1904,10 +1946,10 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
   assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { merged: false, branch: null, base: 'develop' });
   assert.equal(daemon.merges[1].Env[1], 'WORK_BASE=develop');
 
-  daemon.repoMerge = () => ({ exit: 5, output: 'error: Your local changes to the following files would be overwritten by merge: app.js\nThe branch pm/9-x could not be merged into main (see above). Nothing was changed.\n' });
+  daemon.repoMerge = () => ({ exit: 5, output: 'error: Your local changes to the following files would be overwritten by merge: app.js\nThe branch botthebuilder/9-x could not be merged into main (see above). Nothing was changed.\n' });
   await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && !err.conflict && /would be overwritten[\s\S]*Nothing was changed\./.test(err.message));
   // A conflict is reported as one, to callers of the function and of the HTTP interface alike.
-  daemon.repoMerge = () => ({ exit: 6, output: 'CONFLICT (content): Merge conflict in app.js\nThe branch pm/9-x conflicts with main in: app.js. Nothing was changed.\n' });
+  daemon.repoMerge = () => ({ exit: 6, output: 'CONFLICT (content): Merge conflict in app.js\nThe branch botthebuilder/9-x conflicts with main in: app.js. Nothing was changed.\n' });
   await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && err.conflict === true && /conflicts with main in: app\.js/.test(err.message));
   const server = http.createServer(launcher.handle);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -1918,11 +1960,11 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
 });
 
 test('the merge script delivers a ticket branch safely in every situation', { skip: !hasGit ? 'needs git' : false }, (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pm-merge-'));
+  const root = mkdtempSync(join(tmpdir(), 'btb-merge-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   let count = 0;
-  /** A repository with `main` (one commit) and a ticket branch pm/7-feature that adds feature.txt. */
+  /** A repository with `main` (one commit) and a ticket branch botthebuilder/7-feature that adds feature.txt. */
   const makeRepo = () => {
     const repo = join(root, `repo-${++count}`);
     mkdirSync(repo);
@@ -1933,7 +1975,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
     git('config', 'user.email', 'human@example.test');
     git('add', '-A');
     git('commit', '--quiet', '-m', 'initial');
-    git('checkout', '--quiet', '-b', 'pm/7-feature');
+    git('checkout', '--quiet', '-b', 'botthebuilder/7-feature');
     writeFileSync(join(repo, 'feature.txt'), 'the feature\n');
     git('add', '-A');
     git('commit', '--quiet', '-m', 'feat: the feature');
@@ -1948,7 +1990,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   assert.equal(r.has('feature.txt'), false);
   let run = merge(r.repo);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(lastLine(run), 'RESULT: merged pm/7-feature into main');
+  assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main');
   assert.equal(r.has('feature.txt'), true, 'the file is in the working folder now');
   assert.deepEqual([r.git('status', '--porcelain'), r.git('branch', '--format=%(refname:short)'), r.git('log', '--format=%s', '-1')], ['', 'main', 'feat: the feature']);
   assert.equal(lastLine(merge(r.repo)), 'RESULT: nothing', 'a second time there is nothing left to merge');
@@ -1960,7 +2002,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r.git('commit', '--quiet', '-m', 'human: other work');
   run = merge(r.repo);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.deepEqual([r.has('feature.txt'), r.has('other.txt'), r.git('log', '--format=%an: %s', '-1')], [true, true, "Test Human: Merge branch 'pm/7-feature'"]);
+  assert.deepEqual([r.has('feature.txt'), r.has('other.txt'), r.git('log', '--format=%an: %s', '-1')], [true, true, "Test Human: Merge branch 'botthebuilder/7-feature'"]);
 
   // 3. The human has uncommitted work that the merge would overwrite: refused, and nothing is touched.
   r = makeRepo();
@@ -1969,7 +2011,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   run = merge(r.repo);
   assert.equal(run.status, 5);
   assert.match(run.stdout, /could not be merged into main \(see above\)\. Nothing was changed\./);
-  assert.deepEqual([readFileSync(join(r.repo, 'feature.txt'), 'utf8'), r.git('rev-parse', 'main'), r.git('branch', '--list', 'pm/7-feature').trim()], ['my own unsaved notes\n', mainBefore, 'pm/7-feature']);
+  assert.deepEqual([readFileSync(join(r.repo, 'feature.txt'), 'utf8'), r.git('rev-parse', 'main'), r.git('branch', '--list', 'botthebuilder/7-feature').trim()], ['my own unsaved notes\n', mainBefore, 'botthebuilder/7-feature']);
 
   // 4. A conflict with committed work on main: refused, the merge is rolled back.
   r = makeRepo();
@@ -1979,7 +2021,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   const conflictMain = r.git('rev-parse', 'main');
   run = merge(r.repo);
   assert.equal(run.status, 6, 'a conflict has its own exit code: it is the one failure an agent can put right');
-  assert.equal(lastLine(run), 'The branch pm/7-feature conflicts with main in: feature.txt. Nothing was changed.');
+  assert.equal(lastLine(run), 'The branch botthebuilder/7-feature conflicts with main in: feature.txt. Nothing was changed.');
   assert.deepEqual([r.git('rev-parse', 'main'), r.git('status', '--porcelain'), readFileSync(join(r.repo, 'feature.txt'), 'utf8')], [conflictMain, '', 'a different feature\n']);
 
   // 5. The human is on another branch: main is updated behind the scenes, their folder is left alone.
@@ -1987,7 +2029,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r.git('checkout', '--quiet', '-b', 'wip');
   run = merge(r.repo, 7, 'main');
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(lastLine(run), 'RESULT: merged pm/7-feature into main');
+  assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main');
   assert.deepEqual([r.has('feature.txt'), r.git('rev-parse', '--abbrev-ref', 'HEAD'), r.git('ls-tree', '-r', '--name-only', 'main')], [false, 'wip', 'README.md\nfeature.txt']);
 
   // 6. Same, but main has diverged: a merge commit is made without any checkout.
@@ -1998,7 +2040,7 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r.git('checkout', '--quiet', '-b', 'wip');
   run = merge(r.repo, 7, 'main');
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.deepEqual([r.git('ls-tree', '-r', '--name-only', 'main'), r.git('log', '--format=%an: %s (%p)', '-1', 'main').replace(/\(.*\)/, (p) => `(${p.split(' ').length} parents)`)], ['README.md\nfeature.txt\nother.txt', "Test Human: Merge branch 'pm/7-feature' into main (2 parents)"]);
+  assert.deepEqual([r.git('ls-tree', '-r', '--name-only', 'main'), r.git('log', '--format=%an: %s (%p)', '-1', 'main').replace(/\(.*\)/, (p) => `(${p.split(' ').length} parents)`)], ['README.md\nfeature.txt\nother.txt', "Test Human: Merge branch 'botthebuilder/7-feature' into main (2 parents)"]);
   assert.equal(r.git('status', '--porcelain'), '');
 
   // 7. Same, with a conflict: refused, main unchanged.
@@ -2010,26 +2052,26 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   const untouched = r.git('rev-parse', 'main');
   run = merge(r.repo, 7, 'main');
   assert.equal(run.status, 6);
-  assert.equal(lastLine(run), 'The branch pm/7-feature conflicts with main in: feature.txt. Nothing was changed.');
+  assert.equal(lastLine(run), 'The branch botthebuilder/7-feature conflicts with main in: feature.txt. Nothing was changed.');
   assert.equal(r.git('rev-parse', 'main'), untouched);
 
   // 8. The human is looking at the ticket's branch itself: main gets the work, the branch stays for them.
   r = makeRepo();
-  r.git('checkout', '--quiet', 'pm/7-feature');
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
   run = merge(r.repo, 7, 'main');
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.deepEqual([r.git('rev-parse', 'main') === r.git('rev-parse', 'pm/7-feature'), r.git('rev-parse', '--abbrev-ref', 'HEAD')], [true, 'pm/7-feature']);
+  assert.deepEqual([r.git('rev-parse', 'main') === r.git('rev-parse', 'botthebuilder/7-feature'), r.git('rev-parse', '--abbrev-ref', 'HEAD')], [true, 'botthebuilder/7-feature']);
 
   // 9. Only this ticket's branch is ever merged, whatever else exists.
   r = makeRepo();
-  r.git('branch', 'pm/70-other-ticket');
-  r.git('branch', 'pm/17-another');
+  r.git('branch', 'botthebuilder/70-other-ticket');
+  r.git('branch', 'botthebuilder/17-another');
   r.git('branch', 'feature/7-not-a-ticket-branch');
-  assert.equal(lastLine(merge(r.repo, 1)), 'RESULT: nothing', 'ticket 1 has no branch; pm/17-... is not it');
-  assert.equal(lastLine(merge(r.repo, 700)), 'RESULT: nothing', 'nor is pm/70-... the branch of ticket 700');
+  assert.equal(lastLine(merge(r.repo, 1)), 'RESULT: nothing', 'ticket 1 has no branch; botthebuilder/17-... is not it');
+  assert.equal(lastLine(merge(r.repo, 700)), 'RESULT: nothing', 'nor is botthebuilder/70-... the branch of ticket 700');
   assert.equal(r.has('feature.txt'), false);
-  assert.equal(lastLine(merge(r.repo, 7)), 'RESULT: merged pm/7-feature into main');
-  assert.deepEqual(r.git('branch', '--format=%(refname:short)').split('\n').sort(), ['feature/7-not-a-ticket-branch', 'main', 'pm/17-another', 'pm/70-other-ticket'], 'the other branches are left alone');
+  assert.equal(lastLine(merge(r.repo, 7)), 'RESULT: merged botthebuilder/7-feature into main');
+  assert.deepEqual(r.git('branch', '--format=%(refname:short)').split('\n').sort(), ['botthebuilder/17-another', 'botthebuilder/70-other-ticket', 'feature/7-not-a-ticket-branch', 'main'], 'the other branches are left alone');
 
   // 10. A base branch that does not exist, and a repository that is on no branch.
   r = makeRepo();
@@ -2056,7 +2098,7 @@ test('the changes of a ticket can be read: the diff of its branch in its own pro
   assert.deepEqual(launcher.diffs, [{ repo: 'alpha', ticket: id, base: 'develop' }], 'asked for this ticket, in its project, against the configured base');
   assert.deepEqual(changes.data, {
     found: true,
-    branch: `pm/${id}-some-title`,
+    branch: `botthebuilder/${id}-some-title`,
     base: 'develop',
     files: [{ path: 'app.js', added: 2, removed: 1 }],
     patch: 'diff --git a/app.js b/app.js\n+new line\n',
@@ -2085,10 +2127,10 @@ test('the changes of a ticket can be read: the diff of its branch in its own pro
 
 test('launcher reads a ticket\'s diff through a one-off container that cannot change the repository', async (t) => {
   const daemon = await fakeDocker(t);
-  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  const projects = mkdtempSync(join(tmpdir(), 'btb-projects-'));
   t.after(() => rmSync(projects, { recursive: true, force: true }));
   mkdirSync(join(projects, 'alpha', '.git'), { recursive: true });
-  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  daemon.self = { Config: { Image: 'botthebuilder:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
   const config = readConfig({ HARNESS_PROJECTS_MOUNT: projects });
   const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '', selfId: 'launcher-self' });
 
@@ -2098,10 +2140,10 @@ test('launcher reads a ticket\'s diff through a one-off container that cannot ch
   assert.deepEqual(daemon.diffs, [], 'nothing was started for any of those');
 
   const patch = 'diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1,2 @@\n one\n+two\n';
-  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff pm/7-add-export against main\n1\t0\tapp.js\n-\t-\tlogo.png\n3\t2\tdocs/a\tb.md\nPATCH:\n${patch}` });
+  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff botthebuilder/7-add-export against main\n1\t0\tapp.js\n-\t-\tlogo.png\n3\t2\tdocs/a\tb.md\nPATCH:\n${patch}` });
   assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 7 }), {
     found: true,
-    branch: 'pm/7-add-export',
+    branch: 'botthebuilder/7-add-export',
     base: 'main',
     files: [
       { path: 'app.js', added: 1, removed: 0 },
@@ -2112,24 +2154,24 @@ test('launcher reads a ticket\'s diff through a one-off container that cannot ch
     truncated: false,
   });
   const spec = daemon.diffs[0];
-  assert.deepEqual(spec, diffSpec(config, { image: 'pm-tool:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
+  assert.deepEqual(spec, diffSpec(config, { image: 'botthebuilder:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
   assert.deepEqual(spec.Entrypoint, ['sh', '-euc', DIFF_SCRIPT]);
   assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp']);
   assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/alpha:/repo:ro'], 'the repository is mounted read-only');
   assert.deepEqual([spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.Privileged, spec.HostConfig.CapDrop], ['none', true, false, ['ALL']]);
-  assert.ok(daemon.requests.some((request) => request.includes('/containers/pm-repo-diff/logs') && request.includes('tail=all')), 'the whole output is read, not just its end');
+  assert.ok(daemon.requests.some((request) => request.includes('/containers/botthebuilder-repo-diff/logs') && request.includes('tail=all')), 'the whole output is read, not just its end');
   assert.equal(daemon.helper, null, 'the helper container is removed afterwards');
 
   daemon.repoDiff = () => ({ exit: 0, output: 'RESULT: nothing\n' });
   assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { found: false, branch: null, base: 'develop', files: [], patch: '', truncated: false });
-  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff pm/9-x against main\n400000\t0\tbig.txt\nPATCH:\n${'+x\n'.repeat(140_000)}` });
+  daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff botthebuilder/9-x against main\n400000\t0\tbig.txt\nPATCH:\n${'+x\n'.repeat(140_000)}` });
   assert.equal((await launcher.diffTicket({ repo: 'alpha', ticket: 9 })).truncated, true, 'a diff as long as the limit was cut off');
   daemon.repoDiff = () => ({ exit: 3, output: "The base branch 'develop' does not exist in the repository.\n" });
   await assert.rejects(() => launcher.diffTicket({ repo: 'alpha', ticket: 9, base: 'develop' }), (err) => err instanceof Refused && /does not exist/.test(err.message));
 });
 
 test('the diff script shows what a ticket branch changed, and nothing else', { skip: !hasGit ? 'needs git' : false }, (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pm-diff-'));
+  const root = mkdtempSync(join(tmpdir(), 'btb-diff-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   const repo = join(root, 'repo');
@@ -2141,7 +2183,7 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   git('config', 'user.email', 'human@example.test');
   git('add', '-A');
   git('commit', '--quiet', '-m', 'initial');
-  git('checkout', '--quiet', '-b', 'pm/7-feature');
+  git('checkout', '--quiet', '-b', 'botthebuilder/7-feature');
   writeFileSync(join(repo, 'feature.txt'), 'the feature\nsecond line\n');
   writeFileSync(join(repo, 'README.md'), '# Project\n\nNow with a feature.\n');
   writeFileSync(join(repo, 'logo.bin'), Buffer.from([0, 1, 2, 0, 255, 254]));
@@ -2152,18 +2194,18 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   writeFileSync(join(repo, 'other.txt'), 'human work\n');
   git('add', '-A');
   git('commit', '--quiet', '-m', 'human: other work');
-  const before = git('rev-parse', 'main', 'pm/7-feature') + git('status', '--porcelain');
+  const before = git('rev-parse', 'main', 'botthebuilder/7-feature') + git('status', '--porcelain');
   const diff = (ticket = 7, base = '') => spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { ...env, REPO_DIR: repo, TICKET_ID: String(ticket), WORK_BASE: base }, encoding: 'utf8' });
 
   const run = diff();
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const [head, patch] = run.stdout.split('\nPATCH:\n');
-  assert.deepEqual(head.split('\n'), ['RESULT: diff pm/7-feature against main', '2\t0\tREADME.md', '2\t0\tfeature.txt', '-\t-\tlogo.bin']);
+  assert.deepEqual(head.split('\n'), ['RESULT: diff botthebuilder/7-feature against main', '2\t0\tREADME.md', '2\t0\tfeature.txt', '-\t-\tlogo.bin']);
   assert.match(patch, /^diff --git a\/README\.md b\/README\.md/);
   assert.match(patch, /\n\+Now with a feature\.\n/);
   assert.match(patch, /\n\+the feature\n\+second line\n/);
   assert.ok(!patch.includes('other.txt') && !patch.includes('human work'), 'what happened on main since is not shown');
-  assert.equal(git('rev-parse', 'main', 'pm/7-feature') + git('status', '--porcelain'), before, 'reading the diff changed nothing');
+  assert.equal(git('rev-parse', 'main', 'botthebuilder/7-feature') + git('status', '--porcelain'), before, 'reading the diff changed nothing');
 
   assert.equal(diff(8).stdout.trim(), 'RESULT: nothing', 'a ticket without a branch');
   assert.equal(diff(70).stdout.trim(), 'RESULT: nothing', 'ticket 70 does not get the branch of ticket 7');
@@ -3037,7 +3079,7 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   const { human, base, itemIn } = await start(t);
   // This test is about one harness run per ticket; the multi-step pipeline has its own test below.
   await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement the ticket.' }] });
-  const dir = mkdtempSync(join(tmpdir(), 'pm-harness-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'botthebuilder-harness-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, 'repo');
   // Keep every git call, including the harness's own, away from the real user configuration.
@@ -3081,7 +3123,7 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   const runHarness = async (mode, extraEnv = {}) => {
     const env = {
       ...gitEnv,
-      PM_URL: base,
+      BOTTHEBUILDER_URL: base,
       AGENT_TOKEN: TOKEN,
       AGENT_NAME: 'aider',
       HARNESS_REPO_DIR: repo,
@@ -3123,10 +3165,10 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   assert.match(b.docs_skipped_reason, /No documentation file was changed/);
   const summary = a.comments.at(-1);
   assert.equal(summary.author, 'aider');
-  assert.match(summary.body, new RegExp(`Branch: \`pm/${first}-add-export-with-docs\``));
+  assert.match(summary.body, new RegExp(`Branch: \`botthebuilder/${first}-add-export-with-docs\``));
   assert.match(summary.body, /- stub: work on ticket/);
   assert.match(summary.body, /- docs\/NOTES\.md\n- feature-\d+\.txt/);
-  assert.match(a.comments[0].body, /^\*\*Step 1\/1 · Write the code\*\*\n\nCommitted to `pm\/\d+-add-export-with-docs`:\n- stub: work on ticket/);
+  assert.match(a.comments[0].body, /^\*\*Step 1\/1 · Write the code\*\*\n\nCommitted to `botthebuilder\/\d+-add-export-with-docs`:\n- stub: work on ticket/);
 
   // Sequential, most urgent first: the first ticket is in Review before the second is claimed.
   const order = stubCalls().map((call) => Number(call.id));
@@ -3136,11 +3178,11 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   assert.ok(reviewedFirst <= claimedSecond, 'no overlap between tickets');
 
   // The work arrives as branches; the human's checkout is untouched.
-  assert.deepEqual(git('branch', '--format=%(refname:short)').split('\n').sort(), ['main', `pm/${first}-add-export-with-docs`, `pm/${second}-second-thing`].sort());
+  assert.deepEqual(git('branch', '--format=%(refname:short)').split('\n').sort(), ['main', `botthebuilder/${first}-add-export-with-docs`, `botthebuilder/${second}-second-thing`].sort());
   assert.deepEqual([git('rev-parse', '--abbrev-ref', 'HEAD'), git('rev-parse', 'HEAD'), git('status', '--porcelain')], ['main', mainHead, '']);
-  assert.equal(git('log', '--format=%an|%s', `main..pm/${first}-add-export-with-docs`), 'Test Human|stub: work on ticket ' + first);
-  assert.equal(git('show', `pm/${second}-second-thing:feature-${second}.txt`), 'one round of work');
-  assert.equal(git('rev-list', '--count', `main..pm/${second}-second-thing`), '1', 'each ticket starts from the base branch, not from the previous ticket');
+  assert.equal(git('log', '--format=%an|%s', `main..botthebuilder/${first}-add-export-with-docs`), 'Test Human|stub: work on ticket ' + first);
+  assert.equal(git('show', `botthebuilder/${second}-second-thing:feature-${second}.txt`), 'one round of work');
+  assert.equal(git('rev-list', '--count', `main..botthebuilder/${second}-second-thing`), '1', 'each ticket starts from the base branch, not from the previous ticket');
 
   // How Aider is invoked: unattended, no shell commands, conventions read-only, never inside the mounted repository.
   const call = stubCalls()[0];
@@ -3156,13 +3198,13 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   const again = await runHarness('ok', { HARNESS_AIDER_ARGS: '--model test-model' });
   assert.equal(again.code, 0, again.stdout);
   assert.equal((await item(first)).status, 'Review');
-  assert.equal(git('rev-list', '--count', `main..pm/${first}-add-export-with-docs`), '2', 'second commit on top of the first');
+  assert.equal(git('rev-list', '--count', `main..botthebuilder/${first}-add-export-with-docs`), '2', 'second commit on top of the first');
   const round2 = stubCalls().at(-1);
   assert.match(round2.prompt, /human wrote:\nPlease also handle the empty case\./);
   assert.deepEqual(round2.args.slice(-2), ['--model', 'test-model'], 'extra Aider arguments are appended');
 
   // The human has the ticket's branch checked out: git refuses the delivery and the harness says so.
-  git('checkout', '--quiet', `pm/${first}-add-export-with-docs`);
+  git('checkout', '--quiet', `botthebuilder/${first}-add-export-with-docs`);
   await human('POST', `/api/items/${first}/move`, { status: 'To Do', comment: 'One more thing.' });
   const blocked = await runHarness('ok');
   assert.equal(blocked.code, 1, blocked.stdout);
@@ -3171,7 +3213,7 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
   git('checkout', '--quiet', 'main');
   assert.equal((await runHarness('ok')).code, 0, 'after switching away, Start delivers it');
   assert.equal((await item(first)).status, 'Review');
-  assert.equal(git('rev-list', '--count', `main..pm/${first}-add-export-with-docs`), '3');
+  assert.equal(git('rev-list', '--count', `main..botthebuilder/${first}-add-export-with-docs`), '3');
 
   // Aider fails: the ticket stays In Progress with an explanation, and the harness exits with an error.
   const third = await itemIn('To Do', { title: 'Third' });
@@ -3208,7 +3250,7 @@ test('harness.py does one ticket per run, starts each from scratch, and hands ba
     assert.doesNotMatch(git('ls-tree', '-r', '--name-only', branch), /leftover-|\.aider/, `${branch} carries no junk`);
   }
 
-  // Started for one particular ticket (as PM Tool does), it takes that one, not the most urgent.
+  // Started for one particular ticket (as BotTheBuilder does), it takes that one, not the most urgent.
   const urgent = await itemIn('To Do', { title: 'Urgent', priority: 0 });
   const chosen = await itemIn('To Do', { title: 'Chosen', priority: 9 });
   const forOne = await runHarness('ok', { HARNESS_TICKET: String(chosen) });
@@ -3241,7 +3283,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
       { name: 'Fix findings', kind: 'code', prompt: 'Fix what the review found. FIX-INSTRUCTIONS' },
     ],
   });
-  const dir = mkdtempSync(join(tmpdir(), 'pm-pipeline-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'btb-pipeline-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, 'repo');
   const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
@@ -3293,7 +3335,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
     }
   `);
   const runHarness = async (extraEnv = {}) => {
-    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -3305,7 +3347,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
   const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
 
   const id = await itemIn('To Do', { title: 'Add export', acceptance_criteria: '- it exports' });
-  const branch = `pm/${id}-add-export`;
+  const branch = `botthebuilder/${id}-add-export`;
 
   // Run 1: the plan. A written answer, no code, and the ticket stays with the harness.
   let run = await runHarness();
@@ -3325,7 +3367,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
   ticket = await item(id);
   assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
   assert.match(ticket.comments.at(-1).body, new RegExp(`^\\*\\*Step 2/4 · Write the code\\*\\*\\n\\nCommitted to \`${branch}\`:\\n- stub: step 2 of ticket ${id}\\n\\nFiles changed in this step:\\n- feature-${id}\\.txt$`));
-  assert.deepEqual(branches(), ['main', branch]);
+  assert.deepEqual(branches(), [branch, 'main']);
   let call = stubCalls().at(-1);
   assert.deepEqual([call.step, call.ask], [2, false]);
   assert.match(call.prompt, /Follow the plan\. CODE-INSTRUCTIONS/);
@@ -3421,7 +3463,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
     { name: 'QA', kind: 'analyse', prompt: 'Check the acceptance criteria.' },
   ];
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
-  const dir = mkdtempSync(join(tmpdir(), 'pm-loop-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'btb-loop-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, 'repo');
   const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
@@ -3468,7 +3510,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   `);
   let stubEnv = {}; // further settings for the stand-in, for the next runs
   const runHarness = async (sendBack = '', question = '', resolve = '') => {
-    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question, STUB_RESOLVE: resolve, ...stubEnv };
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question, STUB_RESOLVE: resolve, ...stubEnv };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -3509,7 +3551,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.deepEqual([rebuild.step, rebuild.ask], [2, false]);
   assert.match(rebuild.prompt, /sent back to step 2 \(Build\), send-back 1 of 2\*\*\n\nRequirement not met in step 3: REASON-3\./);
   assert.match(rebuild.prompt, /If the latest of them says the ticket was "sent back to step 2", you are repeating this step/);
-  assert.equal(git('rev-list', '--count', `main..pm/${id}-looping-ticket`), '2', 'the repeated step adds to the same branch');
+  assert.equal(git('rev-list', '--count', `main..botthebuilder/${id}-looping-ticket`), '2', 'the repeated step adds to the same branch');
 
   // A code step can send back too: it changes nothing and says what the plan lacks. That is not a failure.
   await ok('3'); // QA sends back again (2 of 2)
@@ -3547,7 +3589,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   const resumed = stubCalls().at(-1);
   assert.deepEqual([resumed.step, resumed.ask], [2, false]);
   assert.match(resumed.prompt, /\] human wrote:\nHandle the empty case\./);
-  assert.equal(git('rev-list', '--count', `main..pm/${second}-second`), '3', 'it continued the branch it had');
+  assert.equal(git('rev-list', '--count', `main..botthebuilder/${second}-second`), '3', 'it continued the branch it had');
   await human('POST', `/api/items/${second}/move`, { status: 'Backlog' });
 
   // Sending back from the first code step when it is allowed: back to Plan, nothing committed, no failure.
@@ -3555,7 +3597,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   await ok();
   await ok('2');
   assert.deepEqual(await where(third), ['In Progress', 0, 1]);
-  assert.deepEqual(git('branch', '--list', `pm/${third}-*`), '', 'no branch yet');
+  assert.deepEqual(git('branch', '--list', `botthebuilder/${third}-*`), '', 'no branch yet');
   await human('POST', `/api/items/${third}/move`, { status: 'Done' });
 
   // A test step runs a command instead of the model. While the command fails, the ticket returns to the code step.
@@ -3610,7 +3652,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   ticket = await item(asking);
   assert.deepEqual([ticket.status, ticket.pipeline_step, ticket.claimed_by, typeof ticket.question_at], ['In Progress', 1, 'aider', 'string']);
   assert.equal(ticket.comments.at(-1).body, '**Step 2/3 · Build · QUESTION for the human**\n\nShould the export be CSV or JSON? The ticket does not say.\n\nSTEP RESULT: QUESTION');
-  assert.deepEqual(git('branch', '--list', `pm/${asking}-*`), '', 'a step that asks pushes nothing');
+  assert.deepEqual(git('branch', '--list', `botthebuilder/${asking}-*`), '', 'a step that asks pushes nothing');
   // While it waits, a run finds nothing to do: the waiting ticket is not taken up again.
   const waitingRuns = stubCalls().length;
   const idle = await runHarness();
@@ -3647,7 +3689,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   await ok();
   await ok();
   assert.equal((await item(clash)).status, 'Review');
-  const clashBranch = `pm/${clash}-clash`;
+  const clashBranch = `botthebuilder/${clash}-clash`;
   const contains = (branch, commit) => spawnSync('git', ['merge-base', '--is-ancestor', commit, branch], { cwd: repo, env: gitEnv }).status === 0;
   writeFileSync(join(repo, 'elsewhere.txt'), 'unrelated work by the human\n');
   git('add', '-A');
@@ -3657,7 +3699,7 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.equal(contains(clashBranch, 'main'), true, 'the branch now contains what happened on main');
   assert.deepEqual(stubCalls().at(-1).conflictFiles, []);
   assert.doesNotMatch(stubCalls().at(-1).prompt, /Merge conflicts to resolve/);
-  assert.match((await item(clash)).comments.at(-1).body, /^\*\*Step 2\/3 · Build\*\*\n\nThe base branch `main` had moved on by 1 commit\(s\) and was merged into `pm\/\d+-clash` first\.\n\nCommitted to/);
+  assert.match((await item(clash)).comments.at(-1).body, /^\*\*Step 2\/3 · Build\*\*\n\nThe base branch `main` had moved on by 1 commit\(s\) and was merged into `botthebuilder\/\d+-clash` first\.\n\nCommitted to/);
   await ok(); // QA
   // Now the human changes the very file the ticket changed: a conflict. The board sends the ticket back to the code step.
   writeFileSync(join(repo, `feature-${clash}.txt`), 'the human wrote this meanwhile\n');

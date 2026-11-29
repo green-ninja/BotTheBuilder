@@ -206,7 +206,7 @@ dependency and it keeps the order for you.
 
 ## Letting Aider do the work
 
-PM Tool can run the agent for you: an Aider "harness" that picks up To Do
+BotTheBuilder can run the agent for you: an Aider "harness" that picks up To Do
 tickets by itself. If the top bar shows a **Harness** box, it is available.
 
 ### Setting it up
@@ -397,7 +397,7 @@ Things to know:
 
 While Aider works on a ticket, and while the ticket waits for you in Review,
 your project folder does not change. The work is kept on a git branch in your
-repository, named after the ticket, for example `pm/7-add-csv-export`. The
+repository, named after the ticket, for example `botthebuilder/7-add-csv-export`. The
 summary on the card names it.
 
 **When you approve the ticket (move it to Done), the work is delivered:** the
@@ -410,7 +410,7 @@ To look at the work before you approve, check the branch out in your project
 folder:
 
 ```sh
-git checkout pm/7-add-csv-export
+git checkout botthebuilder/7-add-csv-export
 ```
 
 Switch back to your main branch (`git checkout main`) before approving, so
@@ -759,7 +759,7 @@ Add a comment that explains why.
 
 | Problem | What to do |
 | --- | --- |
-| The page does not load | Check that the tool is running. With Docker: `docker compose ps` should show `pm-tool` as healthy. Use `http://127.0.0.1:8000`; the board is only reachable from this computer. |
+| The page does not load | Check that the tool is running. With Docker: `docker compose ps` should show `botthebuilder` as healthy. Use `http://127.0.0.1:8000`; the board is only reachable from this computer. |
 | "Server unreachable, retrying…" in the top bar | The tool stopped or is restarting. The board reconnects by itself when it is back. |
 | A red message says a rejection requires a comment | You moved a card from Review to To Do without text. Do it again and fill in the comment. |
 | The agent never picks up a card | Is the card in To Do (not Backlog)? Is the agent running, and does it have the right token and address? Is another card ahead of it (look for the `next` badge)? |

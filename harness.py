@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Aider harness for PM Tool.
+"""Aider harness for BotTheBuilder.
 
 Runs inside the Aider container that the launcher starts. It does exactly ONE
 pipeline step of ONE ticket and then exits, so that every step gets a
 brand-new container: a new filesystem, a new clone of the repository and a new
-Aider process with no memory of earlier steps or tickets. PM Tool starts the
+Aider process with no memory of earlier steps or tickets. BotTheBuilder starts the
 next container for the next step.
 
     my In Progress ticket (if any), else next -> claim
@@ -21,7 +21,7 @@ comments and the ticket's branch.
 
 A step that finds its requirements unmet can send the ticket back to an
 earlier step: a model step by ending its answer with "STEP RESULT: SEND BACK",
-a test step by its command failing. PM Tool decides whether that is still
+a test step by its command failing. BotTheBuilder decides whether that is still
 allowed (there is a limit per ticket) and which step runs next; this script
 only reports what the step concluded.
 
@@ -31,7 +31,7 @@ question is posted on the ticket, the ticket waits, and the same step runs
 again, in a new container, once the human has answered.
 
 It never touches the working tree of the mounted repository. It works in its
-own clone and hands the ticket back as a branch `pm/<id>-<title>` pushed into
+own clone and hands the ticket back as a branch `botthebuilder/<id>-<title>` pushed into
 the mounted repository.
 
 Exit codes: 0 = the step was completed (or there was nothing to do), 1 = the
@@ -56,11 +56,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PM_URL = os.environ.get("PM_URL", "http://pm-tool:8000").rstrip("/")
+BOTTHEBUILDER_URL = os.environ.get("BOTTHEBUILDER_URL", "http://botthebuilder:8000").rstrip("/")
 AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "")
 AGENT_NAME = os.environ.get("AGENT_NAME", "aider")
 REPO_DIR = os.environ.get("HARNESS_REPO_DIR", "/repo")
-WORK_DIR = os.environ.get("HARNESS_WORK_DIR", "/tmp/pm-harness")
+WORK_DIR = os.environ.get("HARNESS_WORK_DIR", "/tmp/botthebuilder-harness")
 BASE_BRANCH = os.environ.get("HARNESS_BASE_BRANCH", "")
 AIDER_CMD = shlex.split(os.environ.get("HARNESS_AIDER_CMD", "aider"))
 AIDER_ARGS = shlex.split(os.environ.get("HARNESS_AIDER_ARGS", ""))
@@ -103,13 +103,13 @@ def log(message):
     print("[harness] " + message, flush=True)
 
 
-# --- PM Tool API -------------------------------------------------------------
+# --- BotTheBuilder API -------------------------------------------------------------
 
 
 def api(method, path, body=None):
     """Calls the agent API. Returns (status, parsed JSON or None)."""
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(PM_URL + "/api/agent" + path, data=data, method=method)
+    request = urllib.request.Request(BOTTHEBUILDER_URL + "/api/agent" + path, data=data, method=method)
     request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
     if data is not None:
         request.add_header("Content-Type", "application/json")
@@ -123,7 +123,7 @@ def api(method, path, body=None):
         except (urllib.error.URLError, OSError) as error:
             last_error = error
             time.sleep(2 * (attempt + 1))
-    raise ConfigError("Cannot reach PM Tool at %s: %s" % (PM_URL, last_error))
+    raise ConfigError("Cannot reach BotTheBuilder at %s: %s" % (BOTTHEBUILDER_URL, last_error))
 
 
 def parse_json(raw):
@@ -170,8 +170,8 @@ def prepare_clone():
     if git("rev-parse", "--verify", "--quiet", "origin/" + BASE_BRANCH, check=False) == "":
         raise ConfigError('Base branch "%s" does not exist in the repository.' % BASE_BRANCH)
 
-    name = git("config", "user.name", cwd=REPO_DIR, check=False) or "aider (pm-tool)"
-    email = git("config", "user.email", cwd=REPO_DIR, check=False) or "aider@pm-tool.invalid"
+    name = git("config", "user.name", cwd=REPO_DIR, check=False) or "aider (BotTheBuilder)"
+    email = git("config", "user.email", cwd=REPO_DIR, check=False) or "aider@botthebuilder.invalid"
     git("config", "user.name", name)
     git("config", "user.email", email)
     log("working copy ready, base branch: " + BASE_BRANCH)
@@ -179,7 +179,7 @@ def prepare_clone():
 
 def branch_name(item):
     slug = re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")[:40].strip("-")
-    return "pm/%d-%s" % (item["id"], slug) if slug else "pm/%d" % item["id"]
+    return "botthebuilder/%d-%s" % (item["id"], slug) if slug else "botthebuilder/%d" % item["id"]
 
 
 def checkout_ticket_branch(branch):
@@ -693,7 +693,7 @@ def submit_for_review(item, steps):
         ]
     else:
         delivered = ["No code was changed for this ticket, so there is no branch to check out."]
-    # How the pipeline went for this ticket, as PM Tool recorded it.
+    # How the pipeline went for this ticket, as BotTheBuilder recorded it.
     _, current = api("GET", "/items/%d" % item_id)
     current = current or {}
     notes = []
@@ -726,7 +726,7 @@ def submit_for_review(item, steps):
 def take_ticket():
     """Returns the one ticket this container will work on, or None if there is nothing to do."""
     if TICKET:
-        # PM Tool started this container for one particular ticket, in that ticket's repository.
+        # BotTheBuilder started this container for one particular ticket, in that ticket's repository.
         status, item = api("GET", "/items/%s" % TICKET)
         if status != 200:
             raise ConfigError("Ticket #%s cannot be read (HTTP %s)." % (TICKET, status))
@@ -766,9 +766,9 @@ def main():
         raise ConfigError("AGENT_TOKEN is not set.")
     status, _ = api("GET", "/pipeline")
     if status == 401:
-        raise ConfigError("PM Tool rejected the agent token.")
+        raise ConfigError("BotTheBuilder rejected the agent token.")
     if status != 200:
-        raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
+        raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
     prepare_clone()
 
     item = take_ticket()
@@ -779,7 +779,7 @@ def main():
     status, pipeline = api("GET", "/pipeline?project=" + urllib.parse.quote(item.get("project") or "", safe=""))
     steps = (pipeline or {}).get("steps") or []
     if status != 200 or not steps:
-        raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
+        raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
     max_returns = (pipeline or {}).get("max_returns") or 0
     questions = bool((pipeline or {}).get("questions"))
     index = item.get("pipeline_step") or 0

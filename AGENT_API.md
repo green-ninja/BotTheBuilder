@@ -4,7 +4,7 @@ You are a coding agent. This board is how you receive work from the human
 programmer and hand it back. The human decides what gets done and whether it
 is done; you pick up tickets, do them, and submit them for review.
 
-- Base URL (on the Docker network `agent-net`): `http://pm-tool:8000`
+- Base URL (on the Docker network `agent-net`): `http://botthebuilder:8000`
 - Every request needs the header `Authorization: Bearer $AGENT_TOKEN`.
 - Request and response bodies are JSON. Errors look like `{"error": "..."}`;
   read the message, it says what was wrong.
@@ -14,7 +14,7 @@ is done; you pick up tickets, do them, and submit them for review.
 The examples below assume:
 
 ```sh
-export PM=http://pm-tool:8000
+export BOARD=http://botthebuilder:8000
 export AGENT_TOKEN=...        # given to you by the human
 export AGENT_NAME=claude-1
 ```
@@ -48,13 +48,13 @@ before taking a new one, and continue it from step 3 if `claimed_by` is your
 name:
 
 ```sh
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items?status=In%20Progress"
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$BOARD/api/agent/items?status=In%20Progress"
 ```
 
 ### 1. Poll for the next item
 
 ```sh
-curl -s -i -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/next"
+curl -s -i -H "Authorization: Bearer $AGENT_TOKEN" "$BOARD/api/agent/next"
 ```
 
 - `204 No Content`: nothing to do. Wait (30 to 60 seconds) and poll again.
@@ -70,7 +70,7 @@ Always work on the item `next` returns. Do not pick a different one.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
-  -d "{\"agent\": \"$AGENT_NAME\"}" "$PM/api/agent/items/7/claim"
+  -d "{\"agent\": \"$AGENT_NAME\"}" "$BOARD/api/agent/items/7/claim"
 ```
 
 - `200`: the item is yours and now `In Progress`.
@@ -94,7 +94,7 @@ question and keep the item; the human will answer in a comment. Fetch the
 item again to see new comments:
 
 ```sh
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items/7"
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$BOARD/api/agent/items/7"
 ```
 
 Do the work on a branch. Run the project's tests.
@@ -114,7 +114,7 @@ blocked, so the human can follow along:
 ```sh
 curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
   -d '{"body": "Export endpoint works. Now adding the button and tests."}' \
-  "$PM/api/agent/items/7/comment"
+  "$BOARD/api/agent/items/7/comment"
 ```
 
 ### 6. Submit for review
@@ -127,7 +127,7 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
     "summary": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
     "docs_updated": true,
     "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"]
-  }' "$PM/api/agent/items/7/review"
+  }' "$BOARD/api/agent/items/7/review"
 ```
 
 The body must contain:
@@ -147,7 +147,7 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
     "summary": "Fixed a typo in a log message.\nBranch: fix/typo.\nHow to test: npm test.",
     "docs_updated": false,
     "docs_skipped_reason": "Log text only; no documented behaviour changed."
-  }' "$PM/api/agent/items/7/review"
+  }' "$BOARD/api/agent/items/7/review"
 ```
 
 - `200`: the item is in `Review` and no longer yours. Go back to step 1.
@@ -198,7 +198,7 @@ instead of guessing:
 ```sh
 curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
   -d '{"question": "Should the export be CSV or JSON? The ticket does not say."}' \
-  "$PM/api/agent/items/7/question"
+  "$BOARD/api/agent/items/7/question"
 ```
 
 - `200`: the question is on the ticket as your comment, and the item's
@@ -224,7 +224,7 @@ a ticket for the rest:
 ```sh
 curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
   -d '{"title": "The export has no tests", "description": "reports.js is not covered by any test."}' \
-  "$PM/api/agent/items/7/suggestions"
+  "$BOARD/api/agent/items/7/suggestions"
 ```
 
 - `201`: stored. The human will see it and add it to the Backlog or discard
@@ -255,7 +255,7 @@ The human may unarchive the item later. It then reappears as it was (still
 
 The human can define a pipeline: a list of steps a ticket should go through,
 for example plan, write the code, review, fix, quality assurance. The harness
-built into PM Tool runs these steps one at a time, each in a fresh process.
+built into BotTheBuilder runs these steps one at a time, each in a fresh process.
 
 If you do your work in one go, you can ignore this section: claim, work,
 submit for review, as described above.
@@ -288,7 +288,7 @@ If you want to work step by step, the item tells you where it stands:
   ```sh
   curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
     -d '{"step": 0, "output": "1. Add subtract(a, b) to calc.py.\n2. Add a test."}' \
-    "$PM/api/agent/items/7/step"
+    "$BOARD/api/agent/items/7/step"
   ```
 
   - `200`: recorded. The answer has the new `pipeline_step` and
@@ -311,16 +311,16 @@ If you want to work step by step, the item tells you where it stands:
 List items in a column (any column may be read), ordered by priority:
 
 ```sh
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items?status=To%20Do"
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$BOARD/api/agent/items?status=To%20Do"
 ```
 
 Fetch these instructions again:
 
 ```sh
-curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/instructions"
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$BOARD/api/agent/instructions"
 ```
 
-The full API reference is at `$PM/openapi.json`.
+The full API reference is at `$BOARD/openapi.json`.
 
 ## What you are NOT allowed to do
 

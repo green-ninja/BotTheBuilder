@@ -1,8 +1,8 @@
 // Harness launcher: the only part of the system that holds the Docker socket.
 //
-// It runs as its own container on a private network that only pm-tool shares.
+// It runs as its own container on a private network that only botthebuilder shares.
 // It can do exactly three things to exactly one container, the Aider harness
-// named `pm-harness`: start it, stop it, and report on it (state and logs).
+// named `botthebuilder-harness`: start it, stop it, and report on it (state and logs).
 //
 // What a caller may decide is deliberately narrow:
 //   - which repository the harness works on, but only by NAME, and only among
@@ -13,7 +13,7 @@
 //   - the agent token.
 //   - creating a NEW git repository in the projects folder, by name only. It
 //     can never touch a folder that already exists there.
-//   - merging the branch of one ticket (pm/<ticket id>-...) into the base
+//   - merging the branch of one ticket (botthebuilder/<ticket id>-...) into the base
 //     branch of a repository from the projects folder. No other branch.
 //   - reading what the branch of one ticket changes compared with the base
 //     branch (a diff). The repository is mounted read-only for that.
@@ -24,12 +24,12 @@ import http from 'node:http';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
-const CONTAINER = 'pm-harness';
-const REPO_INIT_CONTAINER = 'pm-repo-init';
-const REPO_MERGE_CONTAINER = 'pm-repo-merge';
-const REPO_DIFF_CONTAINER = 'pm-repo-diff';
+const CONTAINER = 'botthebuilder-harness';
+const REPO_INIT_CONTAINER = 'botthebuilder-repo-init';
+const REPO_MERGE_CONTAINER = 'botthebuilder-repo-merge';
+const REPO_DIFF_CONTAINER = 'botthebuilder-repo-diff';
 // The harness image that docker compose builds from Dockerfile.harness. It exists only on this machine.
-const LOCAL_HARNESS_IMAGE = 'pm-harness:local';
+const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -46,14 +46,14 @@ cd -- "$REPO_NAME"
 git init --quiet --initial-branch=main
 printf '# %s\\n' "$REPO_NAME" > README.md
 git add README.md
-git -c user.name="PM Tool" -c user.email="pm-tool@localhost" commit --quiet -m "Initial commit"
+git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit --quiet -m "Initial commit"
 `;
 
 /**
  * What the one-off container runs to deliver a ticket: it merges the ticket's
  * branch into the base branch of the repository mounted at /repo. TICKET_ID
  * and WORK_BASE arrive in the environment. The ticket's branch is found by its
- * number (pm/<id> or pm/<id>-...), so no branch name comes from outside.
+ * number (botthebuilder/<id> or botthebuilder/<id>-...), so no branch name comes from outside.
  *
  * If the base branch is the one checked out, the merge happens right in the
  * working tree, so the files appear in the folder; git itself refuses if that
@@ -71,10 +71,10 @@ git config --global --add safe.directory '*'
 base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
 if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
-branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/pm/$TICKET_ID" "refs/heads/pm/$TICKET_ID-*" | head -n 1)
+branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
 if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
-name=$(git config user.name || echo "PM Tool")
-email=$(git config user.email || echo "pm-tool@localhost")
+name=$(git config user.name || echo "BotTheBuilder")
+email=$(git config user.email || echo "botthebuilder@localhost")
 if git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$base"; then
   : # everything on the ticket's branch is already in the base branch
 elif [ "$(git symbolic-ref --quiet --short HEAD || true)" = "$base" ]; then
@@ -116,7 +116,7 @@ git config --global --add safe.directory '*'
 base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
 if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
-branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/pm/$TICKET_ID" "refs/heads/pm/$TICKET_ID-*" | head -n 1)
+branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
 if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
 echo "RESULT: diff $branch against $base"
 git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "refs/heads/$base...refs/heads/$branch"
@@ -145,7 +145,7 @@ export function readConfig(env = process.env) {
     helperImage: env.HARNESS_HELPER_IMAGE || '',
     network: env.HARNESS_NETWORK || 'agent-net',
     user: env.HARNESS_USER || '', // optional "uid:gid" for the harness process
-    pmUrl: env.PM_URL || 'http://pm-tool:8000',
+    boardUrl: env.BOTTHEBUILDER_URL || 'http://botthebuilder:8000',
     agentName: env.AGENT_NAME || 'aider',
     forwarded: forwardedEnv(env),
   };
@@ -218,8 +218,8 @@ export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
     Cmd: [],
     WorkingDir: '/tmp',
     ...(config.user ? { User: config.user } : {}),
-    Env: [...settings, `PM_URL=${config.pmUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
-    Labels: { 'pm-tool.role': 'harness' },
+    Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
+    Labels: { 'botthebuilder.role': 'harness' },
     HostConfig: {
       Binds: [`${repoPath}:/repo`],
       NetworkMode: config.network,
@@ -249,7 +249,7 @@ export function repoInitSpec(config, { image, hostDir, name }) {
     // Run as the same user as the harness, so that the harness can write to the new repository.
     ...(config.user ? { User: config.user } : {}),
     Env: [`REPO_NAME=${name}`, 'HOME=/tmp'],
-    Labels: { 'pm-tool.role': 'repo-init' },
+    Labels: { 'botthebuilder.role': 'repo-init' },
     HostConfig: {
       Binds: [`${hostDir.replace(/\/+$/, '')}:/projects`],
       NetworkMode: 'none',
@@ -275,7 +275,7 @@ export function mergeSpec(config, { image, repoPath, ticket, base }) {
     WorkingDir: '/tmp',
     ...(config.user ? { User: config.user } : {}),
     Env: [`TICKET_ID=${ticket}`, `WORK_BASE=${base}`, 'HOME=/tmp'],
-    Labels: { 'pm-tool.role': 'repo-merge' },
+    Labels: { 'botthebuilder.role': 'repo-merge' },
     HostConfig: {
       Binds: [`${repoPath}:/repo`],
       NetworkMode: 'none',
@@ -298,7 +298,7 @@ export function diffSpec(config, { image, repoPath, ticket, base }) {
   return {
     ...spec,
     Entrypoint: ['sh', '-euc', DIFF_SCRIPT],
-    Labels: { 'pm-tool.role': 'repo-diff' },
+    Labels: { 'botthebuilder.role': 'repo-diff' },
     HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`] },
   };
 }
@@ -488,7 +488,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
    * Merges the branch of one ticket into the base branch of a repository, so
    * that approved work ends up where the human looks for it. The caller names
    * the repository (as for a start), the ticket by number and optionally the
-   * base branch; the branch to merge is always that ticket's own pm/ branch.
+   * base branch; the branch to merge is always that ticket's own botthebuilder/ branch.
    * Returns { merged, branch, base }; merged is false if the ticket has no
    * branch (nothing to deliver, or already delivered and removed).
    */
@@ -610,7 +610,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (created.status === 404) {
       // An image that is built here cannot be pulled from anywhere, and must not be looked for on a registry.
       if (config.image === LOCAL_HARNESS_IMAGE) {
-        throw new Error(`The harness image ${LOCAL_HARNESS_IMAGE} has not been built yet. Run "docker compose up -d --build" in the PM Tool folder.`);
+        throw new Error(`The harness image ${LOCAL_HARNESS_IMAGE} has not been built yet. Run "docker compose up -d --build" in the BotTheBuilder folder.`);
       }
       await pullImage();
       phase = 'creating the harness container';
@@ -672,7 +672,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     return parseJson(Buffer.concat(chunks).toString()) ?? {};
   }
 
-  /** HTTP interface for pm-tool: GET /status, GET /repos, POST /repos, POST /merge, POST /diff, POST /start, POST /stop, GET /logs, GET /healthz. */
+  /** HTTP interface for botthebuilder: GET /status, GET /repos, POST /repos, POST /merge, POST /diff, POST /start, POST /stop, GET /logs, GET /healthz. */
   async function handle(req, res) {
     const url = new URL(req.url, 'http://launcher');
     const route = `${req.method} ${url.pathname}`;

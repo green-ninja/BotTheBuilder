@@ -1,10 +1,10 @@
 # The image the Aider harness container is created from: the Aider image
 # (Python, git, make, aider) with Node.js, npm and pytest added, so that a
 # "test" step of the pipeline can run a JavaScript project's tests as well as
-# a Python one's. `docker compose up -d --build` builds it as pm-harness:local (service
+# a Python one's. `docker compose up -d --build` builds it as botthebuilder-harness:local (service
 # harness-image in docker-compose.yml).
 #
-# Node.js is copied from the official Node image, the same version PM Tool
+# Node.js is copied from the official Node image, the same version BotTheBuilder
 # itself runs on. Both images are Debian 12, which is why the binary runs
 # here. pytest is the one thing downloaded at build time, from PyPI.
 ARG AIDER_IMAGE=paulgauthier/aider-full:latest

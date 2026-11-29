@@ -1,15 +1,15 @@
-# PM Tool: `docker compose up -d --build`, then open http://127.0.0.1:8000
+# BotTheBuilder: `docker compose up -d --build`, then open http://127.0.0.1:8000
 services:
-  pm-tool:
+  botthebuilder:
     build: .
-    image: pm-tool:local
+    image: botthebuilder:local
     restart: unless-stopped
     environment:
       # Read from .env next to this file (see .env.example). Leave it unset to
       # let the app generate a token on first run and keep it in the volume;
-      # `docker compose logs pm-tool` shows it.
+      # `docker compose logs botthebuilder` shows it.
       AGENT_TOKEN: ${AGENT_TOKEN:-}
-      # Where pm-tool asks for the Aider harness to be started and stopped.
+      # Where botthebuilder asks for the Aider harness to be started and stopped.
       LAUNCHER_URL: http://harness-launcher:8001
       # An LLM server address given as "localhost" in the board means this
       # computer; from inside containers that is host.docker.internal.
@@ -22,7 +22,7 @@ services:
       # Loopback only: the board is reachable from this machine, not the LAN.
       - "127.0.0.1:8000:8000"
     volumes:
-      - pm-data:/data
+      - botthebuilder-data:/data
     networks:
       - agent-net
       - control-net
@@ -44,7 +44,7 @@ services:
       args:
         # The Aider image to build on. Must be Debian-based, with a user "appuser".
         AIDER_IMAGE: ${HARNESS_BASE_IMAGE:-paulgauthier/aider-full:latest}
-    image: pm-harness:local
+    image: botthebuilder-harness:local
     entrypoint: ["true"]
     restart: "no"
     network_mode: none
@@ -55,14 +55,14 @@ services:
       - no-new-privileges:true
 
   # The only container with access to the Docker socket. It starts, stops and
-  # inspects exactly one container, the Aider harness `pm-harness`, and takes
-  # requests only from pm-tool over control-net. It publishes no port.
+  # inspects exactly one container, the Aider harness `botthebuilder-harness`, and takes
+  # requests only from botthebuilder over control-net. It publishes no port.
   harness-launcher:
-    image: pm-tool:local
+    image: botthebuilder:local
     command: ["node", "launcher.js"]
     restart: unless-stopped
     depends_on:
-      - pm-tool
+      - botthebuilder
     # Everything in .env reaches the launcher, which forwards the Aider and
     # provider settings (AIDER_*, HARNESS_*, *_API_KEY, ...) to the harness.
     env_file:
@@ -74,9 +74,9 @@ services:
       # repository is chosen in the board from the projects folder below.
       HARNESS_REPO: ${HARNESS_REPO:-}
       # The image built by the harness-image service above, unless .env names another.
-      HARNESS_IMAGE: ${HARNESS_IMAGE:-pm-harness:local}
+      HARNESS_IMAGE: ${HARNESS_IMAGE:-botthebuilder-harness:local}
       HARNESS_NETWORK: agent-net
-      PM_URL: http://pm-tool:8000
+      BOTTHEBUILDER_URL: http://botthebuilder:8000
       AGENT_NAME: ${AGENT_NAME:-aider}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -100,16 +100,16 @@ services:
       - no-new-privileges:true
 
 volumes:
-  pm-data:
+  botthebuilder-data:
 
 networks:
   # Fixed name (no project prefix) so agent containers can join it, either with
   # `docker run --network agent-net ...` or as an external network in their own
-  # compose file. On this network the API is http://pm-tool:8000. The Aider
+  # compose file. On this network the API is http://botthebuilder:8000. The Aider
   # harness started by the launcher runs here.
   agent-net:
     name: agent-net
-  # Private link between pm-tool and the launcher. No route to the outside,
+  # Private link between botthebuilder and the launcher. No route to the outside,
   # and agent containers are not on it.
   control-net:
     internal: true
