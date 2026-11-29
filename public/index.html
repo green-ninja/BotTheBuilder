@@ -134,6 +134,7 @@
 
       <section id="runs-box" hidden>
         <h3>Harness runs</h3>
+        <p id="runs-summary" class="hint"></p>
         <ol id="runs" class="runs"></ol>
       </section>
 
@@ -326,6 +327,7 @@
         without a decision. The ticket then waits for my answer, and the harness works on other tickets meanwhile.</label>
       <div class="actions spread">
         <button type="button" id="pipeline-add">Add step</button>
+        <button type="button" id="pipeline-stats" title="How long each step has taken so far, and how its runs ended">Timings</button>
         <button type="button" id="pipeline-reset">Reset to the default steps</button>
         <button type="button" id="pipeline-unset" hidden>Use the shared pipeline for this project again</button>
       </div>
@@ -334,6 +336,25 @@
         <button type="submit" class="primary">Save pipeline</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="stats-dialog">
+    <h2>Pipeline timings</h2>
+    <p id="stats-summary" class="hint"></p>
+    <div class="table-scroll">
+      <table id="stats-table" class="stats">
+        <thead>
+          <tr><th>Step</th><th>Runs</th><th>Tickets</th><th>Total time</th><th>Average</th><th>Longest</th><th>Done</th><th>Sent back</th><th>Asked</th><th>Failed</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="hint">Runs: how often the harness was started for the step. Tickets: for how many different tickets;
+      more runs than tickets means the step was repeated. Sent back: runs in which this step found its requirements
+      unmet and sent the ticket back. Asked: runs that ended with a question to you.</p>
+    <div class="actions">
+      <button type="button" id="stats-close" class="primary">Close</button>
+    </div>
   </dialog>
 
   <dialog id="suggestions-dialog">

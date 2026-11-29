@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken, sendBackTarget } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -637,6 +637,62 @@ test('the agent can suggest follow-up tickets; only the human turns one into a t
   const orphans = (await human('GET', '/api/suggestions?project=alpha')).data;
   assert.deepEqual([orphans.length, orphans[0].item_id], [5, null]);
   assert.match((await human('POST', `/api/suggestions/${orphans[0].id}/accept`)).data.description, /^\(Suggested by aider\.\)$/);
+});
+
+test('timings: per pipeline step, how often it ran, how long it took and how its runs ended', async (t) => {
+  const run = (item_id, step_name, step_kind, seconds, outcome) => ({ item_id, step_name, step_kind, seconds, outcome });
+  const steps = [{ name: 'Plan', kind: 'analyse' }, { name: 'Build', kind: 'code' }, { name: 'QA', kind: 'analyse' }];
+  assert.deepEqual(runStats([], steps), { runs: 0, tickets: 0, seconds: 0, steps: [] });
+  const stats = runStats(
+    [
+      run(1, 'QA', 'analyse', 50, 'sent_back'),
+      run(1, 'Plan', 'analyse', 100, 'done'),
+      run(1, 'Build', 'code', 600, 'done'),
+      run(1, 'Build', 'code', 300, 'done'),
+      run(1, 'QA', 'analyse', 70, 'done'),
+      run(2, 'Plan', 'analyse', 200, 'question'),
+      run(2, 'Plan', 'analyse', 91, 'done'),
+      run(2, 'Build', 'code', 30, 'failed'),
+      run(2, 'Build', 'code', 10, 'stopped'),
+      run(3, 'Old step', 'code', 5, 'no_progress'),
+    ],
+    steps,
+  );
+  assert.deepEqual([stats.runs, stats.tickets, stats.seconds], [10, 3, 1456]);
+  assert.deepEqual(stats.steps, [
+    { step_name: 'Plan', step_kind: 'analyse', runs: 3, tickets: 2, seconds: 391, longest_seconds: 200, done: 2, sent_back: 0, question: 1, failed: 0, other: 0, average_seconds: 130 },
+    { step_name: 'Build', step_kind: 'code', runs: 4, tickets: 2, seconds: 940, longest_seconds: 600, done: 2, sent_back: 0, question: 0, failed: 1, other: 1, average_seconds: 235 },
+    { step_name: 'QA', step_kind: 'analyse', runs: 2, tickets: 1, seconds: 120, longest_seconds: 70, done: 1, sent_back: 1, question: 0, failed: 0, other: 0, average_seconds: 60 },
+    { step_name: 'Old step', step_kind: 'code', runs: 1, tickets: 1, seconds: 5, longest_seconds: 5, done: 0, sent_back: 0, question: 0, failed: 0, other: 1, average_seconds: 5 },
+  ], 'in pipeline order, steps that are no longer in the pipeline last');
+
+  // Through the API: what the supervisor recorded, per project, without the run that is still going.
+  const launcher = fakeLauncher();
+  launcher.defaultRepo = null;
+  let clock = Date.parse('2026-11-29T10:00:00Z');
+  const { human, agent, harness } = await start(t, { launcher, now: () => clock });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
+  await human('POST', `/api/items/${a}/move`, { status: 'To Do' });
+  const next = async (seconds) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  assert.deepEqual((await human('GET', '/api/harness/stats')).data, { project: null, runs: 0, tickets: 0, seconds: 0, steps: [] });
+  await next(60); // Plan starts
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${a}/step`, { step: 0, output: 'plan' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await next(120); // Plan ended after 120 s; Build starts
+  await agent('POST', `/items/${a}/step`, { step: 1, result: 'send_back', output: 'the plan is wrong' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await next(45); // Build ended after 45 s and sent the ticket back; Plan starts again and is still running
+  const all = (await human('GET', '/api/harness/stats')).data;
+  assert.deepEqual([all.project, all.runs, all.tickets, all.seconds], [null, 2, 1, 165]);
+  assert.deepEqual(all.steps.map((step) => [step.step_name, step.runs, step.seconds, step.done, step.sent_back]), [['Plan', 1, 120, 1, 0], ['Build', 1, 45, 0, 1]]);
+  assert.deepEqual((await human('GET', '/api/harness/stats?project=alpha')).data.steps, all.steps);
+  assert.deepEqual((await human('GET', '/api/harness/stats?project=beta')).data, { project: 'beta', runs: 0, tickets: 0, seconds: 0, steps: [] });
+  assert.equal((await agent('GET', '/harness/stats')).status, 404, 'the agent API has no such route');
 });
 
 test('review payload: docs fields are validated', async (t) => {

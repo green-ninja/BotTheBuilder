@@ -550,6 +550,15 @@ export function openDb(path = './data.db') {
     return q(`SELECT ${RUN_COLUMNS} FROM runs WHERE item_id = ? ORDER BY id`).all(itemId).map(toRun);
   }
 
+  /** Every harness run that has ended, oldest first, without its output; of one project if `project` is given. */
+  function listEndedRuns({ project } = {}) {
+    const rows =
+      project === undefined
+        ? q(`SELECT ${RUN_COLUMNS} FROM runs WHERE ended_at IS NOT NULL ORDER BY id`).all()
+        : q(`SELECT ${RUN_COLUMNS} FROM runs WHERE ended_at IS NOT NULL AND project = ? ORDER BY id`).all(project);
+    return rows.map(toRun);
+  }
+
   /** Notes that a harness container was started for an item. `returns` is the item's send-back count at that moment. */
   function startRun({ item_id, project, step, step_name, step_kind, returns, started_at }) {
     const { lastInsertRowid } = q(
@@ -686,6 +695,7 @@ export function openDb(path = './data.db') {
     lastCommentId,
     askQuestion,
     listRuns,
+    listEndedRuns,
     startRun,
     openRun,
     finishRun,

@@ -457,6 +457,9 @@ function renderPanel(detail) {
   // Harness runs: one line per container that was started for this ticket.
   const runs = detail.runs ?? [];
   $('#runs-box').hidden = runs.length === 0;
+  const ended = runs.filter((run) => run.seconds !== null);
+  const sentBack = runs.filter((run) => run.outcome === 'sent_back').length;
+  $('#runs-summary').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}, ${formatDuration(ended.reduce((sum, run) => sum + run.seconds, 0))} in total${sentBack ? `, sent back ${sentBack}×` : ''}.`;
   if (JSON.stringify(previous?.runs) !== JSON.stringify(runs)) $('#runs').replaceChildren(...runs.map((run) => runRow(detail.id, run)));
 
   if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
@@ -919,6 +922,46 @@ async function savePipeline(steps) {
   }
 }
 
+// --- Timings ---------------------------------------------------------------------
+
+/** Shows, per pipeline step, how often it ran, how long it took and how its runs ended. */
+async function showStats() {
+  const project = hasProjects() ? projects.current : undefined;
+  let stats;
+  try {
+    stats = await api('GET', `/api/harness/stats${project === undefined ? '' : `?project=${encodeURIComponent(project)}`}`);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const where = project ? ` for the project "${project}"` : '';
+  $('#stats-summary').textContent =
+    stats.runs === 0
+      ? `The harness has not finished a run${where} yet.`
+      : `${stats.runs} harness run${stats.runs === 1 ? '' : 's'}${where} on ${stats.tickets} ticket${stats.tickets === 1 ? '' : 's'}, ${formatDuration(stats.seconds)} in total.`;
+  const cell = (value) => el('td', { textContent: String(value) });
+  $('#stats-table tbody').replaceChildren(
+    ...stats.steps.map((step) =>
+      el(
+        'tr',
+        {},
+        el('th', { scope: 'row', textContent: `${step.step_name || '(unnamed)'} (${step.step_kind || '?'})` }),
+        cell(step.runs),
+        cell(step.tickets),
+        cell(formatDuration(step.seconds)),
+        cell(formatDuration(step.average_seconds)),
+        cell(formatDuration(step.longest_seconds)),
+        cell(step.done),
+        cell(step.sent_back),
+        cell(step.question),
+        cell(step.failed),
+      ),
+    ),
+  );
+  $('#stats-table').hidden = stats.runs === 0;
+  $('#stats-dialog').showModal();
+  return undefined;
+}
+
 // --- Harness settings ----------------------------------------------------------
 
 const settingsDialog = $('#settings-dialog');
@@ -1267,6 +1310,8 @@ $('#harness-logs').addEventListener('click', showHarnessLog);
 $('#harness-settings').addEventListener('click', openSettings);
 $('#harness-pipeline').addEventListener('click', openPipeline);
 $('#pipeline-close').addEventListener('click', () => pipelineDialog.close());
+$('#pipeline-stats').addEventListener('click', showStats);
+$('#stats-close').addEventListener('click', () => $('#stats-dialog').close());
 $('#pipeline-add').addEventListener('click', () => {
   readPipelineDraft();
   pipelineDraft.push({ name: '', kind: 'analyse', prompt: '', command: '' });

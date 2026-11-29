@@ -3,6 +3,31 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Timings per pipeline step
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Tenth of ten.
+
+What changed:
+
+- New endpoint `GET /api/harness/stats` (optionally `?project=`): per pipeline
+  step, the number of harness runs and tickets, total, average and longest
+  duration, and how the runs ended (done, sent back, asked, failed, other).
+  Computed from the `runs` table.
+- The Pipeline editor has a "Timings" button that shows this as a table for
+  the project on screen.
+- The "Harness runs" section of a ticket has a summary line: number of runs,
+  total time, send-backs.
+- API version is now 1.20.0.
+
+Files touched:
+
+- `server.js` (`runStats`, the route), `db.js` (`listEndedRuns`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The agent can suggest follow-up tickets
 
 Requested directly by the human ("implement all of the suggestions"), so there

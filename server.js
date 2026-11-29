@@ -498,6 +498,45 @@ export function loadPipeline(db, project = '') {
   return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, questions: true, is_default: true };
 }
 
+/**
+ * Sums up harness runs per pipeline step: how often the step ran, for how
+ * many tickets, how long, and how its runs ended. This is what shows which
+ * steps earn their time. Steps are identified by name and kind as they were
+ * when the run started; those of `steps` (the current pipeline) come first,
+ * in pipeline order.
+ */
+export function runStats(runs, steps = []) {
+  const byStep = new Map();
+  const tickets = new Set();
+  let seconds = 0;
+  for (const run of runs) {
+    const key = `${run.step_kind}\n${run.step_name}`;
+    if (!byStep.has(key)) {
+      byStep.set(key, { step_name: run.step_name, step_kind: run.step_kind, runs: 0, tickets: new Set(), seconds: 0, longest_seconds: 0, done: 0, sent_back: 0, question: 0, failed: 0, other: 0 });
+    }
+    const entry = byStep.get(key);
+    entry.runs += 1;
+    entry.tickets.add(run.item_id);
+    entry.seconds += run.seconds ?? 0;
+    entry.longest_seconds = Math.max(entry.longest_seconds, run.seconds ?? 0);
+    entry[['done', 'sent_back', 'question', 'failed'].includes(run.outcome) ? run.outcome : 'other'] += 1;
+    tickets.add(run.item_id);
+    seconds += run.seconds ?? 0;
+  }
+  const place = (entry) => {
+    const index = steps.findIndex((step) => step.name === entry.step_name && step.kind === entry.step_kind);
+    return index === -1 ? steps.length : index;
+  };
+  return {
+    runs: runs.length,
+    tickets: tickets.size,
+    seconds,
+    steps: [...byStep.values()]
+      .sort((a, b) => place(a) - place(b) || a.step_name.localeCompare(b.step_name, 'en'))
+      .map((entry) => ({ ...entry, tickets: entry.tickets.size, average_seconds: Math.round(entry.seconds / entry.runs) })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Harness control
 // ---------------------------------------------------------------------------
@@ -1385,6 +1424,11 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns), questions: validateQuestions(questions) });
     db.setSetting('harness_pipeline', stored);
     res.json(loadPipeline(db));
+  });
+
+  app.get('/api/harness/stats', (req, res) => {
+    const project = typeof req.query.project === 'string' ? req.query.project : undefined;
+    res.json({ project: project ?? null, ...runStats(db.listEndedRuns({ project }), loadPipeline(db, project ?? '').steps) });
   });
 
   app.get('/api/harness/logs', async (req, res) => {

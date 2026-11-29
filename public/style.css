@@ -252,6 +252,41 @@ textarea {
   width: min(900px, calc(100vw - 32px));
 }
 
+/* --- Pipeline timings (dialog) ------------------------------------------------- */
+
+#stats-dialog {
+  width: min(980px, calc(100vw - 32px));
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.stats {
+  width: 100%;
+  margin: 0 0 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.stats th,
+.stats td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats th:first-child {
+  text-align: left;
+  white-space: normal;
+}
+
+.stats thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 /* --- Suggested follow-up tickets (dialog) ------------------------------------- */
 
 #suggestions-dialog {

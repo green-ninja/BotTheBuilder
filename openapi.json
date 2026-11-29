@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.19.0",
+    "version": "1.20.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.19.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.20.0" }, "paths": {} } } }
           }
         }
       }
@@ -807,6 +807,25 @@
         }
       }
     },
+    "/api/harness/stats": {
+      "get": {
+        "tags": ["Harness"],
+        "summary": "Timings per pipeline step",
+        "description": "Sums up the finished harness runs (see `runs` of an item) per pipeline step: how often the step ran, for how many tickets, how long in total, on average and at most, and how its runs ended. This shows which steps take the time, which ones send tickets back and which ones fail. With `project`, only the runs for tickets of that project.\n\nSteps are identified by the name and kind they had when the run started. Steps of the current pipeline come first, in pipeline order; steps that have since been renamed or removed follow. A run that is still going is not counted.",
+        "parameters": [{ "name": "project", "in": "query", "required": false, "description": "Only runs for tickets of this project.", "schema": { "type": "string" }, "example": "my-project" }],
+        "responses": {
+          "200": {
+            "description": "The totals and one entry per step",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RunStats" },
+                "example": { "project": "my-project", "runs": 9, "tickets": 2, "seconds": 5210, "steps": [{ "step_name": "Plan", "step_kind": "analyse", "runs": 2, "tickets": 2, "seconds": 380, "longest_seconds": 200, "done": 2, "sent_back": 0, "question": 0, "failed": 0, "other": 0, "average_seconds": 190 }, { "step_name": "Write the code", "step_kind": "code", "runs": 3, "tickets": 2, "seconds": 4100, "longest_seconds": 1900, "done": 3, "sent_back": 0, "question": 0, "failed": 0, "other": 0, "average_seconds": 1367 }, { "step_name": "Quality assurance", "step_kind": "analyse", "runs": 4, "tickets": 2, "seconds": 730, "longest_seconds": 240, "done": 2, "sent_back": 1, "question": 0, "failed": 1, "other": 0, "average_seconds": 183 }] }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/harness/logs": {
       "get": {
         "tags": ["Harness"],
@@ -1431,6 +1450,37 @@
           "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null if the launcher has none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env, used while repo is empty" },
           "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names of harness settings the host's .env provides as defaults. Stored settings take precedence" }
+        }
+      },
+      "RunStats": {
+        "type": "object",
+        "description": "Finished harness runs summed up per pipeline step.",
+        "required": ["project", "runs", "tickets", "seconds", "steps"],
+        "properties": {
+          "project": { "type": ["string", "null"], "description": "The project asked for; null for all projects" },
+          "runs": { "type": "integer", "description": "Finished runs in total" },
+          "tickets": { "type": "integer", "description": "Different tickets they were for" },
+          "seconds": { "type": "integer", "description": "Time they took in total" },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step_name": { "type": "string" },
+                "step_kind": { "type": "string" },
+                "runs": { "type": "integer", "description": "How often the harness was started for this step" },
+                "tickets": { "type": "integer", "description": "For how many different tickets; fewer than `runs` means the step was repeated" },
+                "seconds": { "type": "integer" },
+                "average_seconds": { "type": "integer" },
+                "longest_seconds": { "type": "integer" },
+                "done": { "type": "integer", "description": "Runs that completed the step" },
+                "sent_back": { "type": "integer", "description": "Runs in which this step sent the ticket back" },
+                "question": { "type": "integer", "description": "Runs that ended with a question to the human" },
+                "failed": { "type": "integer", "description": "Runs that ended with an error" },
+                "other": { "type": "integer", "description": "Runs that were stopped, made no progress, or whose ticket was taken away" }
+              }
+            }
+          }
         }
       },
       "Suggestion": {

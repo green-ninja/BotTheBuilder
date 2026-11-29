@@ -497,6 +497,28 @@ work on it.
 This is deliberate: a ticket that cannot be done is never retried over and
 over while you are away.
 
+### Seeing where the time goes
+
+Each pipeline step is a model run, and with a model on your own computer a run
+can take many minutes. Two places show what the steps cost:
+
+- **On a ticket:** the line under "Harness runs" sums it up, for example
+  "8 runs, 41 min 5 s in total, sent back 1×", and the list below shows each
+  run.
+- **Over all tickets:** press **Pipeline**, then **Timings**. The table has
+  one row per step with:
+  - **Runs** and **Tickets**: how often the step was run, and for how many
+    different tickets. More runs than tickets means it was repeated.
+  - **Total time**, **Average** and **Longest**.
+  - **Done**, **Sent back**, **Asked**, **Failed**: how its runs ended. "Sent
+    back" counts the runs in which this step was not satisfied and sent the
+    ticket back.
+  
+  The figures are for the project on screen. Use them to tune the pipeline: a
+  check step that takes ten minutes and has never sent anything back may not
+  be worth keeping; a step that fails often needs better instructions or a
+  longer time limit.
+
 ### Tips
 
 - Write precise tickets. Aider gets the title, description, acceptance

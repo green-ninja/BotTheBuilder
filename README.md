@@ -254,7 +254,10 @@ you define the steps. The built-in default is:
   and a "not all steps satisfied" badge, so you see at once that it needs a
   closer look.
 - More steps mean more model runs per ticket: six with the default pipeline,
-  plus two or so for every send-back.
+  plus two or so for every send-back. **Timings** in the Pipeline editor shows
+  what that costs you in practice: per step, how often it ran, how long it
+  took, and how often it sent a ticket back, asked or failed. A step that
+  takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
 
 ### Test steps and the harness image

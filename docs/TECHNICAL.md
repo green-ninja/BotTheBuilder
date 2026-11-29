@@ -234,6 +234,19 @@ together with the project names that items carry, each with its item counts.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
 
+### Timings
+
+`GET /api/harness/stats?project=` sums up the rows of `runs` that have ended
+(`db.listEndedRuns`). `runStats` in `server.js` groups them by the step name
+and kind stored with each run, and gives per step the number of runs, of
+different tickets, the total, average and longest duration, and how the runs
+ended (`done`, `sent_back`, `question`, `failed`; everything else under
+`other`). Steps of the current pipeline (of the project asked for, else the
+shared one) come first, in pipeline order. Nothing is stored for this: it is
+computed on request, which is cheap for the few thousand rows a local board
+collects. The board shows it in the Timings dialog, and sums up the runs of
+one ticket itself from `runs` in the item detail.
+
 ### Suggestions for follow-up tickets
 
 Agents may not create items. They can propose one:
@@ -1018,7 +1031,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Forty-four routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Forty-five routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
