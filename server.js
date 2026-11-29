@@ -15,6 +15,8 @@ const HARNESS_TICK_MS = 3000; // how often the harness is checked and, if needed
 const AUTO_START_GAP_MS = 5_000; // never auto-start more often than this
 const LLM_CHECK_MS = 15_000; // how long a detected local LLM is trusted before it is probed again
 const LLM_PROBE_TIMEOUT_MS = 4_000;
+const RUN_LOG_LINES = 5000; // how much of a harness run's output is kept with the ticket
+const RUN_LOG_CHARS = 200_000;
 const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority'];
 const MAX_BLOCKERS = 20; // how many other items one item may wait for
 
@@ -716,8 +718,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   function workKey() {
     const item = nextWork();
     if (!item) return null;
-    // updated_at is part of it so that a ticket whose question the human has answered counts as new work.
-    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${item.updated_at}` : `todo:${item.id}:${item.updated_at}`;
+    // The newest comment is part of it, so that a ticket whose question the human has answered counts as new work.
+    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`;
   }
 
   function loadConfig() {
@@ -822,6 +824,61 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
+  /** Notes that a harness container was started for `item`: one row per run, completed by recordRun. */
+  function openRun(item) {
+    if (db.openRun()) return; // a container that is running already has its row
+    const { steps } = loadPipeline(db, item.project);
+    const underWay = item.status === 'In Progress';
+    const step = underWay ? (item.pipeline_step ?? 0) : 0;
+    db.startRun({
+      item_id: item.id,
+      project: item.project,
+      step,
+      step_name: steps[step]?.name ?? '',
+      step_kind: steps[step]?.kind ?? '',
+      returns: underWay ? item.pipeline_returns : 0,
+      started_at: new Date(now()).toISOString(),
+    });
+  }
+
+  /** How the run that just ended turned out, judged by where its ticket stands now. */
+  function runOutcome(run, item) {
+    if (last.state !== 'exited') return 'failed'; // the container never came up
+    if (last.stopped) return 'stopped';
+    if (last.exit_code !== 0) return 'failed';
+    if (!item || item.status !== 'In Progress') return item?.status === 'Review' ? 'done' : 'gone';
+    if (item.question_at) return 'question';
+    if (item.pipeline_returns > run.returns) return 'sent_back';
+    if ((item.pipeline_step ?? 0) > run.step) return 'done';
+    return 'no_progress';
+  }
+
+  /**
+   * Once the container of the open run has ended: stores how it ended and
+   * what it printed. This has to happen before the next container is started,
+   * because starting one removes the previous container and its output.
+   */
+  async function recordRun() {
+    const run = db.openRun();
+    if (!run || !['exited', 'idle'].includes(last.state)) return;
+    let log = last.detail ? `The harness could not be started: ${last.detail}` : null;
+    if (last.state === 'exited') {
+      try {
+        log = (await launcher.logs(RUN_LOG_LINES)).slice(-RUN_LOG_CHARS);
+      } catch {
+        // The run is recorded without its output.
+      }
+    }
+    const finished = Date.parse(last.finished_at ?? '');
+    const ended = Number.isNaN(finished) || finished < Date.parse(run.started_at) ? now() : finished;
+    db.finishRun(run.id, {
+      ended_at: new Date(ended).toISOString(),
+      exit_code: last.state === 'exited' ? last.exit_code : null,
+      outcome: runOutcome(run, db.getItem(run.item_id)),
+      log,
+    });
+  }
+
   /** Starts a harness container for one ticket, in that ticket's project folder. */
   async function launch(item) {
     const config = configFor(item.project);
@@ -830,6 +887,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), HARNESS_TICKET: String(item.id) };
       last = await launcher.start({ agentToken: token, repo: item.project || undefined, env });
       refusal = null;
+      openRun(item);
     } catch (err) {
       if (err.refused) refusal = err.message;
       else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
@@ -839,6 +897,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   async function tick() {
     if (!launcher) return view();
     await refresh();
+    await recordRun();
     await checkLlm();
     // Work to do: a ticket in To Do (of any project), or the next pipeline step of the ticket the harness is on.
     const key = workKey();
@@ -870,6 +929,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     stalled = null;
     lastLaunchKey = null;
     await refresh();
+    await recordRun();
     if (last.state !== 'unreachable') {
       await checkLlm({ force: true });
       if (llm?.problem) throw new HttpError(409, llm.problem);
@@ -891,6 +951,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     } catch (err) {
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
     }
+    await recordRun();
     return view();
   }
 
@@ -1216,6 +1277,13 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.get('/api/items/:id/changes', async (req, res) => {
     res.json(await harness.changes(existingItem(req)));
+  });
+
+  app.get('/api/items/:id/runs/:run/log', (req, res) => {
+    const item = existingItem(req);
+    const log = /^[1-9]\d{0,14}$/.test(req.params.run) ? db.getRunLog(item.id, Number(req.params.run)) : undefined;
+    if (log === undefined) throw new HttpError(404, `Item #${item.id} has no harness run ${req.params.run.slice(0, 20)} with a stored log`);
+    res.type('text/plain').send(log);
   });
 
   app.post('/api/items/:id/reorder', (req, res) => {

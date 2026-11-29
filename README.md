@@ -22,6 +22,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - Tickets belong to a project, which is a folder (a git repository). The
   board shows one project at a time, and each ticket is worked on in its own
   project's folder.
+- The output of every harness run is kept with its ticket: for each pipeline
+  step you can see when it ran, how long, how it ended, and open its log, also
+  after later steps have run.
 - A ticket's changes can be read on the board: the files its branch changes
   and the diff, so a ticket in Review can be reviewed without leaving the
   board.

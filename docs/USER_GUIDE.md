@@ -439,7 +439,7 @@ that says so; switch to another branch and press **Start**.
 | **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
 | **Pipeline** | Opens the pipeline editor: the steps every ticket goes through. |
 | **Settings** | Opens the harness settings: repository, model, API keys and the optional fields above. |
-| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It covers one step: when the next harness starts, the log starts over. What each step produced is also in its comment on the ticket. |
+| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness runs". |
 
 Whenever tickets are waiting in To Do but will not be picked up by
 themselves, a yellow line under the top bar says why and what to do: the
@@ -547,6 +547,13 @@ Open a card to see:
   first. Agent comments are tinted.
 - **Activity:** every move, edit and comment with who did it and when, newest
   first.
+- **Harness runs** (once the Aider harness has worked on the ticket): one
+  line for every time the harness was started for it, oldest first. Each line
+  says which pipeline step it was, when it started, how long it ran and how it
+  ended: done, sent the ticket back, asked you a question, failed, stopped by
+  you, or ended without progress. Press **Log** on a line to read what that
+  run printed, including the model's writing. This is how you find out why an
+  earlier step did what it did, after later steps have run.
 
 To tell the agent something, write in the comment box and click **Comment**.
 The agent reads all comments when it picks up or re-reads the item. This is
@@ -696,6 +703,7 @@ Add a comment that explains why.
 | A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |
 | A ticket sits in To Do and the harness says "idle" | Look at the card: if it says "blocked by #n", it waits for that ticket to be Done. Approve that ticket, or empty the "Blocked by" field. |
 | A ticket stays In Progress and nothing happens | Look for the "needs your answer" badge: the agent asked a question and waits. Open the ticket and reply in a comment. |
+| I want to see why an earlier step went wrong | Open the ticket, find the step under **Harness runs** and press **Log**. The output of the newest 300 runs is kept. |
 | Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
 | The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
 | Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |

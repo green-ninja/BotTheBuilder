@@ -109,6 +109,23 @@ Every status change and every comment writes one row, in the same transaction
 as the change itself. Item creation, field edits, archiving and unarchiving
 are logged too.
 
+### `runs`
+
+One row per harness container that was started for an item. Rows are deleted
+with their item.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `item_id` | INTEGER | NOT NULL, references `items`, ON DELETE CASCADE |
+| `project` | TEXT | the item's project when the run started |
+| `step`, `step_name`, `step_kind` | INTEGER, TEXT, TEXT | the pipeline step the run was started for (0 for a ticket taken from To Do) |
+| `returns` | INTEGER | the item's `pipeline_returns` at the start, to tell a send-back from a step forward |
+| `started_at`, `ended_at` | TEXT | `ended_at` is NULL while the container runs |
+| `exit_code` | INTEGER | NULL while running, or if the container never started |
+| `outcome` | TEXT | `done`, `sent_back`, `question`, `failed`, `stopped`, `no_progress` or `gone` |
+| `log` | TEXT | what the container printed (the last 5000 lines, at most 200,000 characters); NULL for all but the newest 300 runs |
+
 ### `settings`
 
 Key/value table.
@@ -200,6 +217,34 @@ together with the project names that items carry, each with its item counts.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
 
+### Harness runs and their logs
+
+The harness container of one step is removed when the next one is started,
+and its output with it. The supervisor therefore keeps a record.
+
+- `launch` calls `openRun(item)` once the launcher has accepted the start: a
+  row in `runs` with the item, the pipeline step it is on and the time. If a
+  row is still open (the container was already running), none is added.
+- `recordRun` runs on every tick and before every start, straight after the
+  launcher's status has been read, and after a stop. If there is an open row
+  and the container has exited (or does not exist), it fetches the output
+  from the launcher (`RUN_LOG_LINES` lines, cut to `RUN_LOG_CHARS`
+  characters) and closes the row with the end time (Docker's, else now), the
+  exit code and the outcome. Because this happens before `launch`, the output
+  is saved before the container is replaced. If the output cannot be fetched
+  the row is closed without it.
+- `runOutcome` judges the run by where the item stands afterwards: stopped
+  by the human, a non-zero exit code, no longer In Progress (`done` if it is
+  in Review, else `gone`), waiting for an answer, more send-backs than at the
+  start, a later step than at the start, or none of these (`no_progress`).
+- `db.finishRun` also clears the `log` of all but the newest 300 runs, so
+  the database does not grow without bound; the rows themselves stay.
+- `GET /api/items/:id` includes `runs` (without the output);
+  `GET /api/items/:id/runs/:run/log` returns the output as plain text. The
+  agent API exposes neither.
+- The open row is found in the database, not kept in memory, so a restart of
+  pm-tool while a container runs loses nothing.
+
 ### Questions to the human
 
 An agent that cannot go on without a decision asks:
@@ -220,8 +265,8 @@ An agent that cannot go on without a decision asks:
 - Supervisor: `working` ignores items with `question_at`, so `nextWork` moves
   on to the next To Do ticket, and the waiting ticket becomes "the ticket the
   harness is in the middle of" again once it is answered. The work key of an
-  In Progress item includes `updated_at`, so an answered question counts as
-  new work and is not mistaken for a run without progress. `GET /api/harness`
+  In Progress item includes the id of its newest comment, so an answered
+  question counts as new work and is not mistaken for a run without progress. `GET /api/harness`
   lists the waiting tickets under `questions`.
 - Harness: a model step's prompt offers "STEP RESULT: QUESTION" when the
   pipeline's `questions` flag is on (default; `validateQuestions`). On that
@@ -910,7 +955,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Thirty-nine routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Forty routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |

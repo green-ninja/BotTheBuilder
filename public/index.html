@@ -131,6 +131,11 @@
         </div>
       </section>
 
+      <section id="runs-box" hidden>
+        <h3>Harness runs</h3>
+        <ol id="runs" class="runs"></ol>
+      </section>
+
       <section id="comments-box">
         <h3>Comments</h3>
         <ol id="comments" class="comments"></ol>
@@ -337,7 +342,7 @@
   </dialog>
 
   <dialog id="logs-dialog">
-    <h2>Aider harness log</h2>
+    <h2 id="logs-heading">Aider harness log</h2>
     <p id="logs-status" class="hint"></p>
     <pre id="logs-text" class="logs" tabindex="0"></pre>
     <div class="actions">

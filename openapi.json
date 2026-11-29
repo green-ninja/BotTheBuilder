@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.15.0",
+    "version": "1.16.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.15.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.16.0" }, "paths": {} } } }
           }
         }
       }
@@ -379,6 +379,19 @@
             }
           },
           "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/items/{id}/runs/{run}/log": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "What one harness run printed",
+        "description": "The stored output of one earlier run of the harness for this item, as plain text: the harness's own lines and everything Aider or a test command printed, up to the last 5000 lines or 200,000 characters. The runs of an item are listed under `runs` in GET /api/items/{id}; this route works for those with `has_log: true`.\n\nA harness container exists for one pipeline step and is removed when the next one starts. Its output is copied here when it ends, so the log of every step stays readable. Output is kept for the newest 300 runs over all items; older runs keep their times and outcome.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }, { "name": "run", "in": "path", "required": true, "description": "Id of the run, from `runs` of the item.", "schema": { "type": "integer", "minimum": 1 }, "example": 12 }],
+        "responses": {
+          "200": { "description": "The output", "content": { "text/plain": { "schema": { "type": "string" }, "example": "[harness] ticket #7: Add CSV export, step 3/6 \"Write the code\" (branch pm/7-add-csv-export)\n..." } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       }
     },
@@ -1211,14 +1224,15 @@
         ]
       },
       "ItemDetail": {
-        "description": "An item plus its comment history and activity log. Returned by GET /api/items/{id}.",
+        "description": "An item plus its comment history, activity log and harness runs. Returned by GET /api/items/{id}.",
         "allOf": [
           { "$ref": "#/components/schemas/ItemWithComments" },
           {
             "type": "object",
-            "required": ["activity"],
+            "required": ["activity", "runs"],
             "properties": {
-              "activity": { "type": "array", "items": { "$ref": "#/components/schemas/Activity" }, "description": "Activity log, oldest first" }
+              "activity": { "type": "array", "items": { "$ref": "#/components/schemas/Activity" }, "description": "Activity log, oldest first" },
+              "runs": { "type": "array", "items": { "$ref": "#/components/schemas/Run" }, "description": "The harness runs for this item, oldest first: one per container that was started for it" }
             }
           }
         ]
@@ -1353,6 +1367,25 @@
           "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null if the launcher has none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env, used while repo is empty" },
           "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names of harness settings the host's .env provides as defaults. Stored settings take precedence" }
+        }
+      },
+      "Run": {
+        "type": "object",
+        "description": "One run of the harness for an item: one container, which does one pipeline step.",
+        "required": ["id", "item_id", "project", "step", "step_name", "step_kind", "started_at", "ended_at", "seconds", "exit_code", "outcome", "has_log"],
+        "properties": {
+          "id": { "type": "integer" },
+          "item_id": { "type": "integer" },
+          "project": { "type": "string", "description": "The item's project when the run started" },
+          "step": { "type": "integer", "description": "Index (0 = first) of the pipeline step the run was started for" },
+          "step_name": { "type": "string", "description": "Name of that step at the time" },
+          "step_kind": { "type": "string", "description": "analyse, code or test" },
+          "started_at": { "type": "string", "format": "date-time" },
+          "ended_at": { "type": ["string", "null"], "format": "date-time", "description": "null while the run is still going" },
+          "seconds": { "type": ["integer", "null"], "description": "How long it ran; null while it is still going" },
+          "exit_code": { "type": ["integer", "null"], "description": "Exit code of the container; null while running, or if it could not be started" },
+          "outcome": { "type": ["string", "null"], "enum": ["done", "sent_back", "question", "failed", "stopped", "no_progress", "gone", null], "description": "done: the step was completed (after the last step, the item was also submitted). sent_back: the step sent the item back. question: the step asked the human a question. failed: it ended with an error or could not be started. stopped: the human stopped it. no_progress: it ended cleanly but the item did not move. gone: the item was no longer In Progress when it ended. null while running" },
+          "has_log": { "type": "boolean", "description": "Whether GET /api/items/{id}/runs/{run}/log has the output of this run" }
         }
       },
       "ProjectSettings": {
@@ -1962,6 +1995,9 @@
             { "id": 33, "item_id": 7, "actor": "claude-1", "action": "status", "from_status": "To Do", "to_status": "In Progress", "detail": "claimed by claude-1", "created_at": "2026-11-29T09:30:00.000Z" },
             { "id": 34, "item_id": 7, "actor": "claude-1", "action": "status", "from_status": "In Progress", "to_status": "Review", "detail": "docs updated: README.md, docs/CHANGELOG.md, docs/CODEMAP.md", "created_at": "2026-11-29T10:30:00.000Z" },
             { "id": 35, "item_id": 7, "actor": "claude-1", "action": "comment", "from_status": null, "to_status": null, "detail": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.", "created_at": "2026-11-29T10:30:00.000Z" }
+          ],
+          "runs": [
+            { "id": 12, "item_id": 7, "project": "my-project", "step": 0, "step_name": "Write the code", "step_kind": "code", "started_at": "2026-11-29T09:30:05.000Z", "ended_at": "2026-11-29T10:29:55.000Z", "seconds": 3590, "exit_code": 0, "outcome": "done", "has_log": true }
           ]
         }
       }

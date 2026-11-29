@@ -338,7 +338,7 @@ function openNewItem() {
   itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
   $('#project-field').hidden = !hasProjects();
   $('#panel-heading').textContent = 'New item';
-  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'comments-box', 'activity-box', 'blocked-status']) $(`#${id}`).hidden = true;
+  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'runs-box', 'comments-box', 'activity-box', 'blocked-status']) $(`#${id}`).hidden = true;
   showPanel();
   itemForm.elements.title.focus();
 }
@@ -420,6 +420,11 @@ function renderPanel(detail) {
   // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
   $('#changes-box').hidden = !harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
 
+  // Harness runs: one line per container that was started for this ticket.
+  const runs = detail.runs ?? [];
+  $('#runs-box').hidden = runs.length === 0;
+  if (JSON.stringify(previous?.runs) !== JSON.stringify(runs)) $('#runs').replaceChildren(...runs.map((run) => runRow(detail.id, run)));
+
   if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
     $('#comments').replaceChildren(
       ...detail.comments.map((comment) =>
@@ -450,6 +455,47 @@ function describeActivity(entry) {
   if (entry.action === 'archived') return `${who} archived the item`;
   if (entry.action === 'unarchived') return `${who} unarchived the item`;
   return `${who} moved ${entry.from_status} → ${entry.to_status}${entry.detail ? ` (${entry.detail})` : ''}`;
+}
+
+// --- Harness runs of a ticket ------------------------------------------------------
+
+const RUN_OUTCOMES = {
+  done: 'done',
+  sent_back: 'sent the ticket back',
+  question: 'asked you a question',
+  failed: 'failed',
+  stopped: 'stopped by you',
+  no_progress: 'ended without progress',
+  gone: 'the ticket was taken away meanwhile',
+};
+
+/** "42 s", "4 min 12 s" or "1 h 5 min". */
+function formatDuration(seconds) {
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`;
+}
+
+function runTitle(run) {
+  return `Step ${run.step + 1}${run.step_name ? `: ${run.step_name}` : ''}`;
+}
+
+/** One harness run in the ticket panel: which step, when, how long, how it ended, and its log if kept. */
+function runRow(itemId, run) {
+  let outcome = run.ended_at === null ? 'running…' : (RUN_OUTCOMES[run.outcome] ?? run.outcome ?? '');
+  if (run.outcome === 'failed' && run.exit_code !== null) outcome += ` (exit code ${run.exit_code})`;
+  const row = el(
+    'li',
+    { className: run.outcome === 'failed' ? 'failed' : '' },
+    el('span', { className: 'run-step', textContent: runTitle(run) }),
+    el('span', { className: 'run-meta', textContent: [formatTime(run.started_at), run.seconds === null ? '' : formatDuration(run.seconds), outcome].filter(Boolean).join(' · ') }),
+  );
+  if (run.has_log) {
+    const button = el('button', { type: 'button', textContent: 'Log', title: 'What this run printed' });
+    button.addEventListener('click', () => showRunLog(itemId, run));
+    row.append(button);
+  }
+  return row;
 }
 
 // --- Changes of a ticket ---------------------------------------------------------
@@ -955,9 +1001,33 @@ async function saveSettings(changes, { full }) {
   }
 }
 
-async function showHarnessLog() {
+// What the log dialog shows: null for the live harness container, or { itemId, run } for a stored run.
+let logSource = null;
+
+/** Shows the stored output of one earlier harness run of a ticket. */
+async function showRunLog(itemId, run) {
+  logSource = { itemId, run };
   const dialog = $('#logs-dialog');
   if (!dialog.open) dialog.showModal();
+  $('#logs-heading').textContent = `Log of #${itemId}, ${runTitle(run)}`;
+  try {
+    const res = await fetch(`/api/items/${itemId}/runs/${run.id}/log`);
+    const text = await res.text();
+    if (!res.ok) throw new Error(JSON.parse(text).error);
+    $('#logs-status').textContent = `Started ${formatTime(run.started_at)}${run.seconds === null ? '' : `, ran for ${formatDuration(run.seconds)}`}. This is the stored output of that run, not the live harness.`;
+    const log = $('#logs-text');
+    log.textContent = text || 'This run printed nothing.';
+    log.scrollTop = log.scrollHeight;
+  } catch (err) {
+    $('#logs-status').textContent = `Could not load the log: ${err.message}`;
+  }
+}
+
+async function showHarnessLog() {
+  logSource = null;
+  const dialog = $('#logs-dialog');
+  if (!dialog.open) dialog.showModal();
+  $('#logs-heading').textContent = 'Aider harness log';
   try {
     const [harness, res] = await Promise.all([api('GET', '/api/harness'), fetch('/api/harness/logs?tail=500')]);
     const text = await res.text();
@@ -1184,7 +1254,7 @@ variableForm.addEventListener('submit', async (event) => {
 $('#changes-load').addEventListener('click', loadChanges);
 $('#changes-view').addEventListener('click', showDiff);
 $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
-$('#logs-refresh').addEventListener('click', showHarnessLog);
+$('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 
 filterForm.addEventListener('input', applyFilters);

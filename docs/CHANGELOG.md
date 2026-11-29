@@ -3,6 +3,37 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The log of every harness run is kept with its ticket
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Sixth of ten.
+
+What changed:
+
+- New table `runs`: one row per harness container started for an item, with
+  the pipeline step, start and end time, exit code, outcome and output. The
+  supervisor writes it (`openRun`, `recordRun`), saving the output before the
+  next container replaces the old one.
+- `GET /api/items/{id}` includes `runs`; new endpoint
+  `GET /api/items/{id}/runs/{run}/log` returns a run's output.
+- The ticket panel lists the runs under "Harness runs", each with a Log
+  button.
+- The check for "the last run made no progress" now compares the id of the
+  ticket's newest comment instead of a timestamp, which could repeat within
+  one millisecond.
+- Output is kept for the newest 300 runs.
+- API version is now 1.16.0.
+
+Files touched:
+
+- `db.js` (table `runs`, `startRun`, `openRun`, `finishRun`, `listRuns`,
+  `getRunLog`, `lastCommentId`, `getItemDetail`), `server.js` (`openRun`,
+  `runOutcome`, `recordRun`, `workKey`, the log route)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The agent can ask a question; the ticket waits for the answer
 
 Requested directly by the human ("implement all of the suggestions"), so there

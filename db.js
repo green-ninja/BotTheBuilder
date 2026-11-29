@@ -62,7 +62,28 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- One row per harness container that was started for an item: which pipeline
+-- step it was started for, how long it ran, how it ended, and what it printed.
+CREATE TABLE IF NOT EXISTS runs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id    INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+  project    TEXT    NOT NULL DEFAULT '',
+  step       INTEGER NOT NULL,
+  step_name  TEXT    NOT NULL DEFAULT '',
+  step_kind  TEXT    NOT NULL DEFAULT '',
+  returns    INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT    NOT NULL,
+  ended_at   TEXT,
+  exit_code  INTEGER,
+  outcome    TEXT,
+  log        TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_by_item ON runs (item_id, id);
 `;
+
+// The output of this many of the newest runs is kept; older runs keep their times and outcome only.
+const RUN_LOGS_KEPT = 300;
 
 const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project', 'blocked_by'];
 
@@ -220,6 +241,11 @@ export function openDb(path = './data.db') {
     return toItem(q('SELECT * FROM items WHERE id = ?').get(id));
   }
 
+  /** The id of an item's newest comment, or 0 if it has none. */
+  function lastCommentId(id) {
+    return q('SELECT COALESCE(MAX(id), 0) AS id FROM comments WHERE item_id = ?').get(id).id;
+  }
+
   function getComments(id) {
     return q('SELECT * FROM comments WHERE item_id = ? ORDER BY id').all(id).map((row) => ({ ...row }));
   }
@@ -233,6 +259,7 @@ export function openDb(path = './data.db') {
       item.activity = q('SELECT * FROM activity WHERE item_id = ? ORDER BY id')
         .all(id)
         .map((row) => ({ ...row }));
+      item.runs = listRuns(id);
     }
     return item;
   }
@@ -485,6 +512,47 @@ export function openDb(path = './data.db') {
     });
   }
 
+  // --- Harness runs ---------------------------------------------------------
+
+  function toRun(row) {
+    const { returns, has_log, ...run } = row;
+    const seconds = run.ended_at ? Math.max(0, Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 1000)) : null;
+    return { ...run, seconds, has_log: has_log === 1 };
+  }
+  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
+
+  /** The harness runs of an item, oldest first, without their output. */
+  function listRuns(itemId) {
+    return q(`SELECT ${RUN_COLUMNS} FROM runs WHERE item_id = ? ORDER BY id`).all(itemId).map(toRun);
+  }
+
+  /** Notes that a harness container was started for an item. `returns` is the item's send-back count at that moment. */
+  function startRun({ item_id, project, step, step_name, step_kind, returns, started_at }) {
+    const { lastInsertRowid } = q(
+      'INSERT INTO runs (item_id, project, step, step_name, step_kind, returns, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(item_id, project, step, step_name, step_kind, returns, started_at);
+    return Number(lastInsertRowid);
+  }
+
+  /** The run that has not ended yet, if any (there is one harness container at a time). */
+  function openRun() {
+    const row = q('SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').get();
+    return row ? { ...row } : undefined;
+  }
+
+  /** Stores how a run ended and what it printed. Output older than the newest RUN_LOGS_KEPT runs is dropped. */
+  function finishRun(id, { ended_at, exit_code, outcome, log }) {
+    return tx(() => {
+      q('UPDATE runs SET ended_at = ?, exit_code = ?, outcome = ?, log = ? WHERE id = ?').run(ended_at, exit_code, outcome, log, id);
+      q('UPDATE runs SET log = NULL WHERE log IS NOT NULL AND id <= (SELECT id FROM runs ORDER BY id DESC LIMIT 1 OFFSET ?)').run(RUN_LOGS_KEPT);
+    });
+  }
+
+  /** What a run printed, or undefined if the item has no such run or its output is no longer kept. */
+  function getRunLog(itemId, runId) {
+    return q('SELECT log FROM runs WHERE id = ? AND item_id = ?').get(runId, itemId)?.log ?? undefined;
+  }
+
   /** How many items each project has: { name: { total, open } }; open = not archived and not Done. */
   function projectCounts() {
     const rows = q(
@@ -527,7 +595,13 @@ export function openDb(path = './data.db') {
     archiveItem,
     unarchiveItem,
     addComment,
+    lastCommentId,
     askQuestion,
+    listRuns,
+    startRun,
+    openRun,
+    finishRun,
+    getRunLog,
     projectCounts,
     getSetting,
     setSetting,

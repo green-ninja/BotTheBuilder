@@ -453,6 +453,113 @@ test('the agent can ask the human a question: the ticket waits, and the harness 
   assert.match(frozen.data.error, /is archived/);
 });
 
+test('every harness run of a ticket is kept: which step, how long, how it ended, and what it printed', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-11-29T10:00:00Z');
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }], max_returns: 1 });
+  const id = await itemIn('To Do', { title: 'Export' });
+  const runs = async (which = id) => (await human('GET', `/api/items/${which}`)).data.runs;
+  const next = async (seconds = 60) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  const exits = (exit_code = 0) => {
+    launcher.state = { state: 'exited', exit_code };
+  };
+  assert.deepEqual(await runs(), [], 'none before the harness has been started for it');
+
+  // Started: a run is open. It has no end, no outcome and no stored log yet.
+  await next();
+  assert.deepEqual(await runs(), [
+    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
+  ]);
+  assert.equal((await human('GET', `/api/items/${id}/runs/1/log`)).status, 404, 'no log while it runs');
+  await next(30);
+  assert.equal((await runs()).length, 1, 'a running container is one run, however often it is looked at');
+
+  // The step is done and the container exits: the run is closed with its duration, outcome and output.
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'plan' });
+  exits();
+  await next(200);
+  let list = await runs();
+  assert.deepEqual(
+    [list[0].ended_at, list[0].seconds, list[0].exit_code, list[0].outcome, list[0].has_log],
+    ['2026-11-29T10:04:50.000Z', 230, 0, 'done', true],
+  );
+  const log = await human('GET', `/api/items/${id}/runs/1/log`);
+  assert.deepEqual([log.status, log.data, log.headers.get('content-type')], [200, 'last 5000 lines', 'text/plain; charset=utf-8']);
+  // The same look started the next step, which got a run of its own.
+  assert.deepEqual([list.length, list[1].step, list[1].step_name, list[1].step_kind, list[1].ended_at], [2, 1, 'Build', 'code', null]);
+
+  // Build sends the ticket back; Plan runs again and asks; then a run fails; then one is stopped by hand.
+  await agent('POST', `/items/${id}/step`, { step: 1, result: 'send_back', output: 'the plan is wrong' });
+  exits();
+  await next();
+  await agent('POST', `/items/${id}/question`, { question: 'CSV or JSON?' });
+  exits();
+  await next();
+  await human('POST', `/api/items/${id}/comments`, { body: 'CSV.' });
+  await next();
+  exits(1);
+  await next();
+  await human('POST', '/api/harness/start');
+  await human('POST', '/api/harness/stop');
+  list = await runs();
+  assert.deepEqual(list.map((run) => [run.step_name, run.outcome, run.exit_code]), [
+    ['Plan', 'done', 0],
+    ['Build', 'sent_back', 0],
+    ['Plan', 'question', 0],
+    ['Plan', 'failed', 1],
+    ['Plan', 'stopped', 143],
+  ]);
+  // A run that ends cleanly without having moved its ticket is recorded as such.
+  await human('POST', '/api/harness/start');
+  exits();
+  await next();
+  assert.equal((await runs()).filter((run) => run.ended_at).at(-1).outcome, 'no_progress');
+  // A container that could not be started at all leaves a run with the reason as its log.
+  launcher.cannotStart = 'Could not pull test/aider: not found.';
+  await human('POST', '/api/harness/start');
+  await next();
+  const broken = (await runs()).filter((run) => run.ended_at).at(-1);
+  assert.deepEqual([broken.outcome, broken.exit_code, broken.has_log], ['failed', null, true]);
+  assert.equal((await human('GET', `/api/items/${id}/runs/${broken.id}/log`)).data, 'The harness could not be started: Could not pull test/aider: not found.');
+  await next(); // the supervisor tried once more by itself, and now holds
+  launcher.cannotStart = null;
+
+  // The last step: the ticket is handed over in the same run.
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'plan' });
+  await human('POST', '/api/harness/start');
+  await agent('POST', `/items/${id}/step`, { step: 1, output: 'built' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  exits();
+  await next();
+  assert.deepEqual([(await runs()).at(-1).step_name, (await runs()).at(-1).outcome], ['Build', 'done']);
+
+  // Logs are per ticket and per run; the agent API has no access to them.
+  const other = await itemIn('Backlog');
+  for (const path of [`/api/items/${other}/runs/1/log`, `/api/items/${id}/runs/999/log`, `/api/items/${id}/runs/abc/log`, '/api/items/999/runs/1/log']) {
+    assert.equal((await human('GET', path)).status, 404, path);
+  }
+  assert.equal((await agent('GET', `/items/${id}/runs/1/log`)).status, 404);
+  assert.equal((await agent('GET', `/items/${id}`)).data.runs, undefined, 'and the agent is not sent the list');
+  // If the launcher cannot hand out the output, the run is still recorded.
+  const third = await itemIn('To Do', { title: 'No log' });
+  await next();
+  launcher.logs = async () => {
+    throw new Error('connect ECONNREFUSED');
+  };
+  await human('POST', `/api/items/${third}/move`, { status: 'Backlog' });
+  exits();
+  await next();
+  assert.deepEqual([(await runs(third))[0].outcome, (await runs(third))[0].has_log], ['gone', false]);
+  // Deleting a ticket deletes its runs.
+  await human('DELETE', `/api/items/${id}`);
+  assert.deepEqual(db.listRuns(id), []);
+});
+
 test('review payload: docs fields are validated', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const id = await itemIn('To Do');
