@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS items (
   work_repo           TEXT,
   merged_at           TEXT,
   project             TEXT    NOT NULL DEFAULT '',
-  blocked_by          TEXT    NOT NULL DEFAULT '[]'
+  blocked_by          TEXT    NOT NULL DEFAULT '[]',
+  question_at         TEXT
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -105,6 +106,11 @@ function migrate(db) {
   // 1.14: the items an item waits for (a JSON list of ids)
   if (!itemColumns.some((column) => column.name === 'blocked_by')) {
     db.exec("ALTER TABLE items ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  // 1.15: when the agent asked the human a question that is not answered yet
+  if (!itemColumns.some((column) => column.name === 'question_at')) {
+    db.exec('ALTER TABLE items ADD COLUMN question_at TEXT');
   }
 
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
@@ -330,7 +336,7 @@ export function openDb(path = './data.db') {
       const item = getItem(id);
       if (!item) return undefined;
       if (item.status !== to) {
-        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, updated_at = ? WHERE id = ?').run(to, now(), id);
+        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ? WHERE id = ?').run(to, now(), id);
         logActivity(id, actor, 'status', { from: item.status, to });
         place(id, to, index);
       } else if (Number.isInteger(index)) {
@@ -350,7 +356,7 @@ export function openDb(path = './data.db') {
       const { changes } = q(
         `UPDATE items
             SET status = 'In Progress', claimed_by = ?, updated_at = ?,
-                pipeline_step = 0, pipeline_returns = 0, pipeline_unresolved = 0,
+                pipeline_step = 0, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
       ).run(agent, now(), id);
@@ -369,7 +375,7 @@ export function openDb(path = './data.db') {
       const before = getItem(id);
       const { changes } = q(
         `UPDATE items
-            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, updated_at = ?,
+            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ?,
                 docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
           WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`,
@@ -400,7 +406,7 @@ export function openDb(path = './data.db') {
         `UPDATE items
             SET pipeline_step = ?, pipeline_returns = pipeline_returns + ?,
                 pipeline_unresolved = MAX(pipeline_unresolved, ?), updated_at = ?
-          WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND COALESCE(pipeline_step, 0) = ?`,
+          WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND question_at IS NULL AND COALESCE(pipeline_step, 0) = ?`,
       ).run(next, returned ? 1 : 0, unresolved ? 1 : 0, now(), id, step);
       if (changes === 0) return false;
       insertComment(id, author, body);
@@ -452,8 +458,31 @@ export function openDb(path = './data.db') {
     });
   }
 
-  function addComment(id, author, body) {
-    return tx(() => insertComment(id, author, body));
+  /** Adds a comment. With `answers`, it also ends the item's wait for an answer from the human. */
+  function addComment(id, author, body, { answers = false } = {}) {
+    return tx(() => {
+      const comment = insertComment(id, author, body);
+      if (answers) q('UPDATE items SET question_at = NULL WHERE id = ?').run(id);
+      return comment;
+    });
+  }
+
+  /**
+   * The agent asks the human a question about an In Progress item: the
+   * question becomes a comment, and the item is marked as waiting for the
+   * answer. One conditional UPDATE; false if the item is not In Progress, is
+   * archived, or is waiting already.
+   */
+  function askQuestion(id, author, body) {
+    return tx(() => {
+      const t = now();
+      const { changes } = q(
+        "UPDATE items SET question_at = ?, updated_at = ? WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND question_at IS NULL",
+      ).run(t, t, id);
+      if (changes === 0) return false;
+      insertComment(id, author, body);
+      return true;
+    });
   }
 
   /** How many items each project has: { name: { total, open } }; open = not archived and not Done. */
@@ -498,6 +527,7 @@ export function openDb(path = './data.db') {
     archiveItem,
     unarchiveItem,
     addComment,
+    askQuestion,
     projectCounts,
     getSetting,
     setSetting,

@@ -189,6 +189,32 @@ How to read it:
 - Address every point in the feedback, then submit again with a summary that
   says what changed since the last round.
 
+## Asking the human a question
+
+If you cannot go on with an item without a decision from the human (the ticket
+leaves something essential open, and a wrong guess would waste the work), ask
+instead of guessing:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"question": "Should the export be CSV or JSON? The ticket does not say."}' \
+  "$PM/api/agent/items/7/question"
+```
+
+- `200`: the question is on the ticket as your comment, and the item's
+  `question_at` is set. The item is still yours and still `In Progress`.
+- Until the human has answered you cannot report a step, submit the item or
+  ask again: those requests answer `409`.
+- The human answers with a comment. `question_at` is `null` again then, and
+  the answer is the latest `human` comment on the item. Fetch the item to
+  check, and continue where you stopped.
+- While you wait you may claim and work on another item. This is the one
+  exception to "one item at a time".
+- Ask only what really blocks you, in a way that can be answered in a
+  sentence. Decide everything else yourself and state your assumption. If
+  `GET /api/agent/pipeline` says `"questions": false`, the human does not want
+  questions: make an assumption instead.
+
 ## Archived items
 
 If the human archives the item you are working on, your next comment or review
@@ -291,7 +317,8 @@ The full API reference is at `$PM/openapi.json`.
   it was archived.
 - Do not claim an item that is not in `To Do`, and do not work on an item that
   another agent has claimed.
-- Do not claim more than one item at a time.
+- Do not claim more than one item at a time, unless your other items are
+  waiting for the human's answer to a question.
 - Do not submit for review without the docs checklist, and do not report docs
   as updated when they were not.
 - Do not put secrets (tokens, passwords, keys) in comments or summaries.

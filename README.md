@@ -229,6 +229,14 @@ you define the steps. The built-in default is:
   unmet, sends the ticket back to "Fix the review findings", and checks again
   afterwards. This repeats until every step is satisfied, and only then does
   the ticket reach Review.
+- **A step can ask you a question.** When a step cannot go on without a
+  decision that neither the ticket nor the earlier steps contain, it asks
+  instead of guessing. The question appears as a comment, the card says
+  "needs your answer", and a line at the top of the board names the ticket.
+  The harness sets that ticket aside and works on the next one. Reply with a
+  comment and the same step runs again, with your answer. If your model asks
+  too readily, switch this off in the Pipeline editor ("Steps may ask me a
+  question...").
 - **There is a limit**, so a ticket cannot loop forever: by default a ticket
   may be sent back 3 times in total (set it in the Pipeline editor; 0 switches
   sending back off). When the limit is used up, a step that is still not

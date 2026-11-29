@@ -50,7 +50,7 @@ the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
 add `items.work_repo` and `items.merged_at` (1.9), and add `items.project`
 (1.10), filling it for existing items with the repository their work was done
 in, else the repository selected at the time of the upgrade; add
-`items.blocked_by` (1.14).
+`items.blocked_by` (1.14) and `items.question_at` (1.15).
 
 ### `items`
 
@@ -74,6 +74,7 @@ in, else the repository selected at the time of the upgrade; add
 | `pipeline_unresolved` | INTEGER | NOT NULL, default 0 | 1 if a step was not satisfied but the send-back limit was used up, so the item moved on; reset by a claim. A boolean in the API |
 | `work_repo` | TEXT | nullable | Repository the item's work was done in, noted when an agent submits it for review: a name from the projects folder, or `''` for the repository pinned on the host |
 | `merged_at` | TEXT | nullable | When the item's branch was merged into the base branch; reset by a new review submission |
+| `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
 
@@ -198,6 +199,39 @@ together with the project names that items carry, each with its item counts.
 - Delivery merges an item's branch in the repository of its project.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
+
+### Questions to the human
+
+An agent that cannot go on without a decision asks:
+`POST /api/agent/items/:id/question {question}`.
+
+- `db.askQuestion` is one conditional UPDATE (`status = 'In Progress' AND
+  archived_at IS NULL AND question_at IS NULL`) that sets `question_at`, plus
+  the question as a comment headed "QUESTION for the human" (with "Step n/m ·
+  name" in front if the item is on a pipeline step). Status, claim and
+  pipeline step do not change.
+- While `question_at` is set, the step, review and question routes answer
+  409 (`assertNotWaiting`); `completeStep` has the same condition in its
+  UPDATE. Ordinary agent comments are still accepted and are not answers.
+- The answer is the human's next comment on the item:
+  `POST /api/items/:id/comments` passes `answers: true` to `db.addComment`
+  when `question_at` is set, which clears it in the same transaction. Any
+  status change (a human move, a new claim, a review) clears it as well.
+- Supervisor: `working` ignores items with `question_at`, so `nextWork` moves
+  on to the next To Do ticket, and the waiting ticket becomes "the ticket the
+  harness is in the middle of" again once it is answered. The work key of an
+  In Progress item includes `updated_at`, so an answered question counts as
+  new work and is not mistaken for a run without progress. `GET /api/harness`
+  lists the waiting tickets under `questions`.
+- Harness: a model step's prompt offers "STEP RESULT: QUESTION" when the
+  pipeline's `questions` flag is on (default; `validateQuestions`). On that
+  verdict `run_step` posts the answer text as the question and exits with
+  code 0 without reporting the step or pushing anything; whatever the step
+  changed is discarded with the container. `take_ticket` does not take a
+  ticket that is waiting. After the answer the same step runs again from the
+  start, in a new container, with the question and the answer in the comment
+  history.
+- Test steps cannot ask.
 
 ### Dependencies between items
 
@@ -876,7 +910,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Thirty-eight routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Thirty-nine routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
@@ -906,6 +940,8 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the single harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
+| Any comment by the human answers a pending question | A separate "answer" action would be one more thing to learn, and a human commenting on a ticket that waits for them is answering it in every case that matters. |
 | A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
 | A pipeline of steps, each in its own container | Planning, checking, coding, reviewing, fixing and QA are different jobs. Separate runs give each a focused prompt and a clean context, and a reviewer that has not seen the author's reasoning. One container per step extends the "nothing carries over" guarantee from tickets to steps. |

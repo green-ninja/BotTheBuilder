@@ -134,10 +134,12 @@
       <section id="comments-box">
         <h3>Comments</h3>
         <ol id="comments" class="comments"></ol>
+        <p id="question-note" class="docs skipped" hidden>The agent is waiting for your answer. Its question is the
+          last comment above. Write your answer here: the agent then carries on with this ticket.</p>
         <form id="comment-form">
           <label class="visually-hidden" for="comment-body">Add a comment</label>
           <textarea id="comment-body" name="body" rows="3" required placeholder="Add a comment"></textarea>
-          <div class="actions"><button type="submit">Comment</button></div>
+          <div class="actions"><button type="submit" id="comment-submit">Comment</button></div>
         </form>
       </section>
 
@@ -311,6 +313,8 @@
       <p class="hint">Any step after the first can find its requirements unmet and send the ticket back to the step
         before it, which then runs again. This number is the most send-backs one ticket gets. When it is used up,
         the ticket moves on anyway and arrives in Review marked "not all steps satisfied". 0 means never send back.</p>
+      <label class="check"><input type="checkbox" name="questions"> Steps may ask me a question when they cannot go on
+        without a decision. The ticket then waits for my answer, and the harness works on other tickets meanwhile.</label>
       <div class="actions spread">
         <button type="button" id="pipeline-add">Add step</button>
         <button type="button" id="pipeline-reset">Reset to the default steps</button>

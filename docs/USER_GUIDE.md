@@ -552,6 +552,28 @@ To tell the agent something, write in the comment box and click **Comment**.
 The agent reads all comments when it picks up or re-reads the item. This is
 also how you answer a question the agent asked in a comment.
 
+## When the agent asks you a question
+
+Sometimes a ticket leaves something essential open, and a wrong guess would
+waste the whole run. A pipeline step can then stop and ask you.
+
+- The card gets a **needs your answer** badge, and a yellow line at the top
+  of the board names the tickets that wait for you, in whichever project.
+- Open the ticket. The question is the agent's last comment, headed for
+  example "Step 1/6 · Plan · QUESTION for the human". A yellow note under the
+  comments reminds you.
+- Write your answer in the comment field and press **Answer**. That is all:
+  the ticket is picked up again at the same step, and the step is shown your
+  answer.
+- Meanwhile the harness is not blocked. It works on the other tickets in To
+  Do and comes back to this one after you have answered.
+- If you would rather not answer, move the ticket out of In Progress (to To
+  Do or Backlog); that ends the wait, and the pipeline starts again from the
+  first step when the ticket is taken next.
+- A model that asks too much can be told not to: in **Pipeline**, untick
+  **Steps may ask me a question...**. Steps then make an assumption and say
+  so, as before.
+
 ## Reviewing
 
 When the agent finishes, the card moves to Review. Open it. You will find:
@@ -673,6 +695,7 @@ Add a comment that explains why.
 | The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Switch **Project** to "(no project)", open each one and choose its project. |
 | A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |
 | A ticket sits in To Do and the harness says "idle" | Look at the card: if it says "blocked by #n", it waits for that ticket to be Done. Approve that ticket, or empty the "Blocked by" field. |
+| A ticket stays In Progress and nothing happens | Look for the "needs your answer" badge: the agent asked a question and waits. Open the ticket and reply in a comment. |
 | Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
 | The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
 | Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |

@@ -25,6 +25,11 @@ a test step by its command failing. PM Tool decides whether that is still
 allowed (there is a limit per ticket) and which step runs next; this script
 only reports what the step concluded.
 
+A model step that cannot go on without a decision from the human can end its
+answer with "STEP RESULT: QUESTION" (unless the human switched that off). The
+question is posted on the ticket, the ticket waits, and the same step runs
+again, in a new container, once the human has answered.
+
 It never touches the working tree of the mounted repository. It works in its
 own clone and hands the ticket back as a branch `pm/<id>-<title>` pushed into
 the mounted repository.
@@ -212,7 +217,7 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back):
+def build_prompt(item, steps, index, may_send_back, may_ask=False):
     step = steps[index]
     analyse = step["kind"] == "analyse"
     lines = [
@@ -260,23 +265,39 @@ def build_prompt(item, steps, index, may_send_back):
             "- Documentation is part of the change: update every documentation file the change affects.",
             "- Add or update tests where the project has tests.",
         ]
-    lines += ["- Do not ask questions. Make reasonable assumptions and state them."]
+    if may_ask:
+        lines += ["- Decide open points yourself wherever you reasonably can: make an assumption and state it."]
+    else:
+        lines += ["- Do not ask questions. Make reasonable assumptions and state them."]
+    if may_send_back or may_ask:
+        lines += [
+            "",
+            "# How to finish this step",
+            "The last line of your answer must be exactly one of these lines:",
+            "",
+            "STEP RESULT: DONE",
+            "    if the requirements of this step are met. The ticket then moves on to the next step.",
+        ]
     if may_send_back:
         target = send_back_target(steps, index)
         previous = steps[target]["name"]
         which = "previous step" if target == index - 1 else "earlier step %d" % (target + 1)
         lines += [
             "",
-            "# How to finish this step",
-            "The last line of your answer must be exactly one of these two lines:",
-            "",
-            "STEP RESULT: DONE",
-            "    if the requirements of this step are met. The ticket then moves on to the next step.",
-            "",
             "STEP RESULT: SEND BACK",
             '    if they are not met and cannot be met within this step, because the work of the %s ("%s")' % (which, previous),
             "    has to be redone first. Above that line, say precisely what that step must do differently.",
             "    The ticket then returns to that step. Do this only when it is really necessary.",
+        ]
+    if may_ask:
+        lines += [
+            "",
+            "STEP RESULT: QUESTION",
+            "    if you cannot do this step without a decision from the human: something essential is not said in the",
+            "    ticket or the conversation, and a wrong guess would waste the work. Above that line, ask your question",
+            "    (or questions) so that it can be answered in a sentence, with the options you see. Change no file.",
+            "    The ticket then waits, and this step runs again with the human's answer. Use this rarely: if an answer",
+            "    by \"human\" to an earlier question is in the conversation, do not ask the same thing again.",
         ]
     return "\n".join(lines) + "\n"
 
@@ -316,7 +337,7 @@ def aider_command(prompt_file, kind):
     return command + AIDER_ARGS
 
 
-def run_aider(item, steps, index, may_send_back):
+def run_aider(item, steps, index, may_send_back, may_ask):
     """Runs Aider for one step.
 
     Returns (exit code or None if it was stopped, last output lines, reason it
@@ -325,7 +346,7 @@ def run_aider(item, steps, index, may_send_back):
     """
     prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
     with open(prompt_file, "w", encoding="utf-8") as handle:
-        handle.write(build_prompt(item, steps, index, may_send_back))
+        handle.write(build_prompt(item, steps, index, may_send_back, may_ask))
     command = aider_command(prompt_file, steps[index]["kind"])
     log("running: " + " ".join(shlex.quote(part) for part in command))
 
@@ -439,21 +460,22 @@ def written_answer():
     return longest if len(longest) > 1.5 * len(answers[-1]) else answers[-1]
 
 
-def wants_send_back(answer):
-    """Whether the model ended the step with "STEP RESULT: SEND BACK". The last such line counts; none means done."""
-    verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
-    return bool(verdicts) and verdicts[-1].upper() == "SEND BACK"
+def step_verdict(answer):
+    """How the model ended the step: "done", "send_back" or "question". The last "STEP RESULT:" line counts; none means done."""
+    verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK|QUESTION)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
+    return verdicts[-1].lower().replace(" ", "_") if verdicts else "done"
 
 
 # --- One step ----------------------------------------------------------------
 
 
-def run_step(item, steps, index, max_returns):
+def run_step(item, steps, index, max_returns, questions=False):
     """Runs one pipeline step for a claimed ticket and reports it.
 
-    Returns "next" (the ticket moved on), "back" (it was sent back a step) or
-    "gone" (the human took the ticket away meanwhile). Raises TicketFailed if
-    the step could not be completed.
+    Returns "next" (the ticket moved on), "back" (it was sent back a step),
+    "asked" (the step asked the human a question; the ticket waits) or "gone"
+    (the human took the ticket away meanwhile). Raises TicketFailed if the
+    step could not be completed.
     """
     item_id = item["id"]
     step = steps[index]
@@ -487,13 +509,25 @@ def run_step(item, steps, index, max_returns):
                 result = "The command `%s` passed.%s" % (command, shown)
             answer = ""
         else:
-            code, output, stopped = run_aider(item, steps, index, may_send_back)
+            code, output, stopped = run_aider(item, steps, index, may_send_back, questions)
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
                 raise TicketFailed("Aider exited with code %d." % code)
             answer = written_answer()
-            send_back = may_send_back and wants_send_back(answer)
+            verdict = step_verdict(answer)
+            send_back = may_send_back and verdict == "send_back"
+            if questions and verdict == "question":
+                # The step needs a decision from the human. Whatever it changed is dropped with this container;
+                # the step runs again from the start once the answer is on the ticket.
+                status, body = api("POST", "/items/%d/question" % item_id, {"question": answer[-8000:], "agent": AGENT_NAME})
+                if status == 409:
+                    log("ticket #%d: the question of %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
+                    return "gone"
+                if status != 200:
+                    raise TicketFailed("Posting the question of %s failed (HTTP %s): %s" % (label, status, (body or {}).get("error")))
+                log("ticket #%d: %s asked the human a question; the ticket waits for the answer" % (item_id, label))
+                return "asked"
 
         if step["kind"] == "test":
             pass
@@ -603,19 +637,19 @@ def take_ticket():
         status, item = api("GET", "/items/%s" % TICKET)
         if status != 200:
             raise ConfigError("Ticket #%s cannot be read (HTTP %s)." % (TICKET, status))
-        if item["status"] == "In Progress" and item["claimed_by"] == AGENT_NAME:
+        if item["status"] == "In Progress" and item["claimed_by"] == AGENT_NAME and not item.get("question_at"):
             return item
         if item["status"] == "To Do":
             status, claimed = api("POST", "/items/%s/claim" % TICKET, {"agent": AGENT_NAME})
             if status == 200:
                 return claimed
-        log("ticket #%s is not waiting for this agent any more (it is %s)" % (TICKET, item["status"]))
+        log("ticket #%s is not waiting for this agent any more (it is %s%s)" % (TICKET, item["status"], ", waiting for the human's answer" if item.get("question_at") else ""))
         return None
     # The ticket an earlier container of this agent left In Progress comes first:
     # that is how the pipeline moves from one step to the next.
     _, in_progress = api("GET", "/items?status=In%20Progress")
     for item in in_progress or []:
-        if item["claimed_by"] == AGENT_NAME:
+        if item["claimed_by"] == AGENT_NAME and not item.get("question_at"):
             _, detail = api("GET", "/items/%d" % item["id"])
             return detail
 
@@ -654,10 +688,11 @@ def main():
     if status != 200 or not steps:
         raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
     max_returns = (pipeline or {}).get("max_returns") or 0
+    questions = bool((pipeline or {}).get("questions"))
     index = item.get("pipeline_step") or 0
     if index < len(steps):
-        outcome = run_step(item, steps, index, max_returns)
-        if outcome == "gone":
+        outcome = run_step(item, steps, index, max_returns, questions)
+        if outcome in ("gone", "asked"):
             return
         index += 1 if outcome == "next" else -1
     if index >= len(steps):

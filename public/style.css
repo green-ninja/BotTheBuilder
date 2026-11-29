@@ -252,6 +252,18 @@ textarea {
   width: min(900px, calc(100vw - 32px));
 }
 
+/* A ticket on which the agent waits for the human's answer. */
+.badge.question {
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-weight: 700;
+}
+
+#question-note {
+  margin: 0 0 8px;
+}
+
 /* A ticket that waits for another ticket to be Done. */
 .badge.blocked {
   background: var(--warn-bg);

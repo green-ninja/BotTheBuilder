@@ -63,6 +63,11 @@ function assertNotArchived(item, hint) {
   if (item.archived_at) throw new HttpError(409, `Item #${item.id} is archived. ${hint}`);
 }
 
+/** While the agent's question about an item is unanswered, the agent can do nothing more with the item. */
+function assertNotWaiting(item) {
+  if (item.question_at) throw new HttpError(409, `Item #${item.id} is waiting for the human's answer to a question. Work on it continues once the human has answered in a comment.`);
+}
+
 const HUMAN_ARCHIVED_HINT = 'Unarchive it before moving it.';
 const AGENT_ARCHIVED_HINT = 'The human has put it aside: stop working on it and poll for the next item.';
 
@@ -393,6 +398,13 @@ export function validateMaxReturns(value) {
   return value;
 }
 
+/** Checks the switch that lets steps ask the human a question. On unless switched off. */
+export function validateQuestions(value) {
+  if (value === undefined) return true;
+  if (typeof value !== 'boolean') throw new HttpError(422, 'questions must be true (steps may ask the human a question) or false');
+  return value;
+}
+
 /** Checks a pipeline the human submitted and returns it in stored form. */
 export function validatePipeline(steps) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_PIPELINE_STEPS) {
@@ -432,7 +444,7 @@ export function loadProjectSettings(db, project) {
   }
   const settings = Object.fromEntries(PROJECT_FIELDS.map((name) => [name, typeof own[name] === 'string' ? own[name] : null]));
   const steps = own.pipeline?.steps;
-  settings.pipeline = Array.isArray(steps) && steps.length > 0 ? { steps, max_returns: own.pipeline.max_returns ?? DEFAULT_MAX_RETURNS } : null;
+  settings.pipeline = Array.isArray(steps) && steps.length > 0 ? { steps, max_returns: own.pipeline.max_returns ?? DEFAULT_MAX_RETURNS, questions: own.pipeline.questions ?? true } : null;
   return settings;
 }
 
@@ -447,7 +459,7 @@ function saveProjectSettings(db, project, body) {
   if (body.pipeline !== undefined) {
     const pipeline = body.pipeline;
     if (pipeline !== null && (typeof pipeline !== 'object' || Array.isArray(pipeline))) throw new HttpError(422, 'pipeline must be an object with steps and max_returns, or null to use the shared pipeline');
-    next.pipeline = pipeline === null ? null : { steps: validatePipeline(pipeline.steps), max_returns: validateMaxReturns(pipeline.max_returns) };
+    next.pipeline = pipeline === null ? null : { steps: validatePipeline(pipeline.steps), max_returns: validateMaxReturns(pipeline.max_returns), questions: validateQuestions(pipeline.questions) };
   }
   let all = {};
   try {
@@ -474,12 +486,12 @@ export function loadPipeline(db, project = '') {
     // Version 1.6 stored just the list of steps.
     const steps = Array.isArray(stored) ? stored : stored?.steps;
     if (Array.isArray(steps) && steps.length > 0) {
-      return { steps, max_returns: stored.max_returns ?? DEFAULT_MAX_RETURNS, is_default: false };
+      return { steps, max_returns: stored.max_returns ?? DEFAULT_MAX_RETURNS, questions: stored.questions ?? true, is_default: false };
     }
   } catch {
     // Unreadable setting: fall back to the default.
   }
-  return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, is_default: true };
+  return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, questions: true, is_default: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -684,7 +696,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The ticket the harness is in the middle of: In Progress and claimed by the
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
-  const working = () => (last.agent ? db.listItems({ status: 'In Progress' }).find((item) => item.claimed_by === last.agent) : undefined);
+  // A ticket that waits for the human's answer to a question is set aside until the answer is there.
+  const working = () => (last.agent ? db.listItems({ status: 'In Progress' }).find((item) => item.claimed_by === last.agent && !item.question_at) : undefined);
+  // The tickets on which an agent is waiting for the human's answer.
+  const questions = () => db.listItems({ status: 'In Progress' }).filter((item) => item.question_at).map((item) => ({ id: item.id, title: item.title, project: item.project }));
   // A ticket is worked on in its own project's folder. It can be worked on if
   // it has a project, or if a repository is pinned on the host for tickets
   // that have none.
@@ -701,7 +716,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   function workKey() {
     const item = nextWork();
     if (!item) return null;
-    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}` : `todo:${item.id}:${item.updated_at}`;
+    // updated_at is part of it so that a ticket whose question the human has answered counts as new work.
+    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${item.updated_at}` : `todo:${item.id}:${item.updated_at}`;
   }
 
   function loadConfig() {
@@ -777,7 +793,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, error: llm.problem } : null);
 
   function view() {
-    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView() };
+    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions() };
     const blocked = free() ? missing() : null;
     return {
       configured: true,
@@ -790,6 +806,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       llm: llmView(),
       working: workingView(),
       pipeline: pipelineView(),
+      questions: questions(),
     };
   }
 
@@ -1219,7 +1236,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.post('/api/items/:id/comments', (req, res) => {
     const item = existingItem(req);
-    res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body')));
+    // A comment by the human on a ticket whose agent is waiting for an answer is that answer.
+    res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body'), { answers: Boolean(item.question_at) }));
   });
 
   // --- Harness control (human, no auth) ---------------------------------------
@@ -1257,9 +1275,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   });
 
   app.put('/api/harness/pipeline', (req, res) => {
-    const { steps, max_returns } = bodyOf(req);
+    const { steps, max_returns, questions } = bodyOf(req);
     // steps: null puts the built-in default pipeline (and its send-back limit) back.
-    const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns) });
+    const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns), questions: validateQuestions(questions) });
     db.setSetting('harness_pipeline', stored);
     res.json(loadPipeline(db));
   });
@@ -1325,10 +1343,27 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(201).json(db.addComment(item.id, author, text));
   });
 
+  app.post('/api/agent/items/:id/question', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const question = requiredText(body.question, 'question');
+    const author = body.agent === undefined ? (item.claimed_by ?? 'agent') : agentName(body.agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". A question can only be asked about an item that is "In Progress".`);
+    assertNotWaiting(item);
+    const { steps } = loadPipeline(db, item.project);
+    const step = item.pipeline_step ?? 0;
+    const where = item.pipeline_step !== null && step < steps.length ? `Step ${step + 1}/${steps.length} · ${steps[step].name} · ` : '';
+    if (!db.askQuestion(item.id, author, `**${where}QUESTION for the human**\n\n${question}`)) {
+      throw new HttpError(409, `Item #${item.id} is no longer "In Progress".`);
+    }
+    res.json(db.getItemDetail(item.id));
+  });
+
   app.get('/api/agent/pipeline', (req, res) => {
     // ?project= gives the pipeline for tickets of that project, which may have its own.
-    const { steps, max_returns } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
-    res.json({ steps, max_returns });
+    const { steps, max_returns, questions } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
+    res.json({ steps, max_returns, questions });
   });
 
   app.post('/api/agent/items/:id/step', (req, res) => {
@@ -1343,6 +1378,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (item.status !== 'In Progress') {
       throw new HttpError(409, `Item #${item.id} is in "${item.status}". Pipeline steps can only be reported while it is "In Progress".`);
     }
+    assertNotWaiting(item);
     const { steps, max_returns } = loadPipeline(db, item.project);
     const current = item.pipeline_step ?? 0;
     const step = body.step;
@@ -1372,6 +1408,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const item = existingItem(req);
     const review = reviewPayload(bodyOf(req));
     assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status === 'In Progress') assertNotWaiting(item);
     if (checkTransition('agent', item.status, 'Review') || !db.submitReview(item.id, review)) {
       throw new HttpError(409, `Item #${item.id} cannot be submitted for review: it is in "${item.status}". Agents can only submit items that are "In Progress".`);
     }

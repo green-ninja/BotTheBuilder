@@ -120,6 +120,9 @@ function card(item, isNext) {
   if (isNext) {
     meta.append(el('span', { className: 'badge next', textContent: 'next', title: 'The agent will pick this item next' }));
   }
+  if (item.question_at) {
+    meta.append(el('span', { className: 'badge question', textContent: 'needs your answer', title: 'The agent asked a question about this ticket and waits for your answer. Open the ticket and reply in a comment.' }));
+  }
   if (item.blockers_open.length > 0 && item.status !== 'Done') {
     const waitsFor = item.blockers_open.map((id) => `#${id}`).join(', ');
     meta.append(el('span', { className: 'badge blocked', textContent: `blocked by ${waitsFor}`, title: `The agent does not take this ticket until ${waitsFor} ${item.blockers_open.length === 1 ? 'is' : 'are'} Done` }));
@@ -401,6 +404,12 @@ function renderPanel(detail) {
       ? "This ticket's work has not been merged: it is still only on the ticket's branch."
       : "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
 
+  // A question the agent asked: the next comment by the human is the answer.
+  const asked = Boolean(detail.question_at) && !archived;
+  $('#question-note').hidden = !asked;
+  $('#comment-body').placeholder = asked ? 'Your answer to the agent' : 'Add a comment';
+  $('#comment-submit').textContent = asked ? 'Answer' : 'Comment';
+
   const blockedStatus = $('#blocked-status');
   blockedStatus.hidden = detail.blocked_by.length === 0;
   blockedStatus.textContent =
@@ -601,6 +610,14 @@ function describeHarness(harness) {
  * the harness is working, will start by itself, or has nothing to do.
  */
 function harnessNotice(harness) {
+  // Tickets on which the agent waits for an answer are mentioned whatever else is going on.
+  const asked = harness.questions ?? [];
+  const names = asked.map((ticket) => `#${ticket.id}${ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : ''}`).join(', ');
+  const questions = asked.length === 0 ? '' : `${asked.length === 1 ? 'A ticket is' : `${asked.length} tickets are`} waiting for your answer to a question: ${names}. Open ${asked.length === 1 ? 'it' : 'each'} and reply in a comment.`;
+  return [harnessTrouble(harness), questions].filter(Boolean).join(' ');
+}
+
+function harnessTrouble(harness) {
   const waiting = `${harness.todo} ticket${harness.todo === 1 ? ' is' : 's are'} waiting in To Do`;
   if (harness.state === 'needs_config') return `The Aider harness is not ready, so tickets in To Do are not picked up. ${harness.detail ?? ''}`;
   if (harness.state === 'unreachable') return `The Aider harness cannot be started. ${harness.detail ?? ''}`;
@@ -675,6 +692,7 @@ async function harnessAction(path, body) {
 const pipelineDialog = $('#pipeline-dialog');
 let pipelineDraft = []; // the steps as currently shown in the editor
 let pipelineMaxReturns = 0; // and the send-back limit shown there
+let pipelineQuestions = true; // and whether steps may ask the human a question
 // Whose pipeline the editor shows: the one shared by all projects, or the current project's own.
 let pipelineScope = 'shared';
 let pipelineProject = ''; // the project the editor was opened for
@@ -688,6 +706,7 @@ function pipelineError(message) {
 /** Copies what is typed in the editor back into pipelineDraft. */
 function readPipelineDraft() {
   pipelineMaxReturns = Number($('#pipeline-form').elements.max_returns.value);
+  pipelineQuestions = $('#pipeline-form').elements.questions.checked;
   // A row shows either instructions or a command, depending on its kind; the one not shown is kept as it was.
   pipelineDraft = [...$('#pipeline-steps').children].map((row, index) => ({
     name: row.querySelector('[name=name]').value,
@@ -749,6 +768,7 @@ function renderPipelineDraft() {
   });
   $('#pipeline-steps').replaceChildren(...rows);
   $('#pipeline-form').elements.max_returns.value = pipelineMaxReturns;
+  $('#pipeline-form').elements.questions.checked = pipelineQuestions;
 }
 
 const projectSettingsPath = (name) => `/api/projects/${encodeURIComponent(name)}/settings`;
@@ -771,6 +791,7 @@ async function loadPipelineEditor(scope) {
   pipelineScope = scope;
   pipelineDraft = pipeline.steps;
   pipelineMaxReturns = pipeline.max_returns;
+  pipelineQuestions = pipeline.questions;
   renderPipelineDraft();
   const form = $('#pipeline-form');
   form.elements.scope.value = scope;
@@ -805,9 +826,9 @@ async function savePipeline(steps) {
   pipelineError(null);
   try {
     if (pipelineScope === 'project') {
-      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns } });
+      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions } });
     } else {
-      await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns });
+      await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions });
     }
     await loadPipelineEditor(pipelineScope);
     refreshHarness();

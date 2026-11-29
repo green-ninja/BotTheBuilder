@@ -3,6 +3,41 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The agent can ask a question; the ticket waits for the answer
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Fifth of ten.
+
+What changed:
+
+- New agent endpoint `POST /api/agent/items/{id}/question`. Items have
+  `question_at`. While it is set the agent cannot report a step, submit or
+  ask again (409).
+- The human's next comment on the item is the answer and clears
+  `question_at`; so does any status change.
+- The harness sets a waiting ticket aside and works on the next one, and
+  resumes it at the same step after the answer. `GET /api/harness` lists the
+  waiting tickets under `questions`.
+- Model steps are offered "STEP RESULT: QUESTION". The pipeline has a new
+  flag `questions` (default on) to switch that off, also per project.
+- UI: a "needs your answer" badge on the card, a note and an "Answer" button
+  in the ticket, a line at the top of the board naming the waiting tickets,
+  and a checkbox in the Pipeline editor.
+- Existing databases get the new column on startup.
+- API version is now 1.15.0.
+
+Files touched:
+
+- `db.js` (`question_at` column and `migrate`, `askQuestion`, `addComment`,
+  `moveItem`, `claimItem`, `submitReview`, `completeStep`), `server.js`
+  (`assertNotWaiting`, `validateQuestions`, `loadPipeline`, the question
+  route, `working`, `questions`, `workKey`), `harness.py` (`build_prompt`,
+  `step_verdict`, `run_step`, `take_ticket`, `main`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Tickets can be blocked by other tickets
 
 Requested directly by the human ("implement all of the suggestions"), so there

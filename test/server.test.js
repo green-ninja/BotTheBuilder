@@ -377,6 +377,82 @@ test('a ticket that is blocked by another is not taken until that one is Done', 
   assert.deepEqual(edited, [], 'that clean-up is not an edit by the human');
 });
 
+test('the agent can ask the human a question: the ticket waits, and the harness works on something else', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  const id = await itemIn('To Do', { title: 'Export', priority: 1 });
+  const other = await itemIn('To Do', { title: 'Something else', priority: 2 });
+  const item = async (which = id) => (await human('GET', `/api/items/${which}`)).data;
+  const next = async () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  assert.equal((await item()).question_at, null);
+  assert.equal((await agent('POST', `/items/${id}/question`, { question: 'too early' })).status, 409, 'only about a ticket that is In Progress');
+
+  await next();
+  assert.equal(launcher.starts[0].env.HARNESS_TICKET, String(id));
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  for (const body of [{}, { question: '' }, { question: '   ' }, { question: 5 }, { question: 'x', agent: 'human' }]) {
+    assert.equal((await agent('POST', `/items/${id}/question`, body)).status, 422, JSON.stringify(body));
+  }
+  assert.equal((await agent('POST', '/items/999/question', { question: 'x' })).status, 404);
+  assert.equal((await human('POST', `/api/agent/items/${id}/question`, { question: 'x' })).status, 401, 'needs the agent token');
+
+  const asked = await agent('POST', `/items/${id}/question`, { question: 'CSV or JSON?', agent: 'aider' });
+  assert.equal(asked.status, 200);
+  assert.ok(!Number.isNaN(Date.parse(asked.data.question_at)));
+  assert.deepEqual([asked.data.status, asked.data.claimed_by, asked.data.pipeline_step], ['In Progress', 'aider', 0], 'it stays where it is, with the agent');
+  assert.deepEqual([asked.data.comments.at(-1).author, asked.data.comments.at(-1).body], ['aider', '**Step 1/2 · Plan · QUESTION for the human**\n\nCSV or JSON?']);
+
+  // Until the answer is there the agent can do nothing more with it.
+  for (const [path, body] of [['question', { question: 'And another one?' }], ['step', { step: 0, output: 'plan' }], ['review', GOOD_REVIEW]]) {
+    const res = await agent('POST', `/items/${id}/${path}`, body);
+    assert.equal(res.status, 409, path);
+    assert.match(res.data.error, /is waiting for the human's answer to a question/);
+  }
+  assert.equal((await agent('POST', `/items/${id}/comment`, { body: 'Meanwhile I looked at the data model.' })).status, 201, 'an ordinary comment is still possible, and is not an answer');
+  assert.notEqual((await item()).question_at, null);
+
+  // The harness sets the ticket aside and takes the next one. The board is told who waits.
+  launcher.state = { state: 'exited', exit_code: 0 };
+  let view = await next();
+  assert.deepEqual([view.working, view.questions, launcher.starts.length, launcher.starts[1].env.HARNESS_TICKET], [null, [{ id, title: 'Export', project: '' }], 2, String(other)]);
+  await agent('POST', `/items/${other}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${other}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${other}/step`, { step: 1, output: 'built' });
+  await agent('POST', `/items/${other}/review`, GOOD_REVIEW);
+  launcher.state = { state: 'exited', exit_code: 0 };
+  view = await next();
+  assert.deepEqual([launcher.starts.length, view.state, view.questions.length], [2, 'exited', 1], 'with only the waiting ticket left, nothing is started and nothing is wrong');
+
+  // The human's next comment on the ticket is the answer; the ticket is picked up again at the same step.
+  const answer = await human('POST', `/api/items/${id}/comments`, { body: 'CSV.' });
+  assert.equal(answer.status, 201);
+  assert.equal((await item()).question_at, null);
+  view = await next();
+  assert.deepEqual([launcher.starts.length, launcher.starts[2].env.HARNESS_TICKET, view.questions, view.working.step], [3, String(id), [], 0]);
+  // Asking again after an answer is allowed, and being answered again starts the step again: that is not "no progress".
+  await agent('POST', `/items/${id}/question`, { question: 'With a header row?' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await next();
+  await human('POST', `/api/items/${id}/comments`, { body: 'Yes.' });
+  view = await next();
+  assert.deepEqual([launcher.starts.length, launcher.starts[3].env.HARNESS_TICKET, view.state], [4, String(id), 'running']);
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 0, output: 'plan' })).status, 200);
+
+  // Taking the ticket away ends the wait too. An archived ticket cannot be asked about.
+  await agent('POST', `/items/${id}/question`, { question: 'One more?' });
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'To Do' })).data.question_at, null);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await human('POST', `/api/items/${id}/archive`);
+  const frozen = await agent('POST', `/items/${id}/question`, { question: 'x' });
+  assert.equal(frozen.status, 409);
+  assert.match(frozen.data.error, /is archived/);
+});
+
 test('review payload: docs fields are validated', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const id = await itemIn('To Do');
@@ -698,7 +774,7 @@ test('a database from before archiving is upgraded in place and keeps its data',
     );
     assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
     );
-    assert.deepEqual([before.blocked_by, before.blockers_open], [[], []], 'and wait for nothing');
+    assert.deepEqual([before.blocked_by, before.blockers_open, before.question_at], [[], [], null], 'and wait for nothing');
     assert.equal(before.project, 'webGame', 'tickets from before projects existed go to the project that was selected'
     );
     assert.deepEqual(before.comments.map((comment) => [comment.id, comment.body]), [[9, 'Working on it.']]);
@@ -2075,7 +2151,7 @@ test('a project can have its own base branch, context files, Aider arguments and
   await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint' });
   const sharedSteps = [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Build', kind: 'code', prompt: 'Build it.' }];
   await human('PUT', '/api/harness/pipeline', { steps: sharedSteps, max_returns: 2 });
-  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, is_default: false } };
+  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, questions: true, is_default: false } };
 
   // Nothing of its own yet: everything is as shared.
   const initial = await human('GET', '/api/projects/alpha/settings');
@@ -2094,6 +2170,7 @@ test('a project can have its own base branch, context files, Aider arguments and
     [{ pipeline: 'own' }, /pipeline must be an object/],
     [{ pipeline: { steps: [] } }, /list of 1 to 12 steps/],
     [{ pipeline: { steps: ownSteps, max_returns: 99 } }, /max_returns/],
+    [{ pipeline: { steps: ownSteps, questions: 'yes' } }, /questions must be true/],
     [{ base_branch: 'main', pipeline: { steps: [{ name: 'x', kind: 'nope', prompt: 'p' }] } }, /step 1: kind must be/],
   ]) {
     const res = await human('PATCH', '/api/projects/alpha/settings', body);
@@ -2104,15 +2181,15 @@ test('a project can have its own base branch, context files, Aider arguments and
 
   const saved = await human('PATCH', '/api/projects/alpha/settings', { base_branch: 'main', aider_args: ' --test-cmd "make test" ', pipeline: { steps: ownSteps } });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3 }, shared });
+  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3, questions: true }, shared });
   assert.deepEqual((await human('GET', '/api/projects/beta/settings')).data.pipeline, null, 'another project is not affected');
   assert.deepEqual((await human('GET', '/api/harness/pipeline')).data.steps, sharedSteps, 'nor is the shared pipeline');
 
   // Each ticket goes through the pipeline of its own project.
   const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
   const b = (await human('POST', '/api/items', { title: 'In beta', project: 'beta', priority: 9 })).data.id;
-  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3 });
-  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2 });
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true });
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true });
   assert.deepEqual((await agent('GET', '/pipeline')).data.steps, sharedSteps);
   assert.deepEqual((await agent('GET', '/pipeline?project=never-heard-of')).data.steps, sharedSteps);
   assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Just do it', 'Unit tests'], 'the board shows the steps of the project on screen');
@@ -2180,7 +2257,8 @@ test('the pipeline is the default six steps until the human defines their own', 
     ],
   );
   assert.deepEqual([initial.data.max_returns, DEFAULT_MAX_RETURNS], [3, 3], 'a ticket may be sent back a step three times by default');
-  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3 }, 'the agent reads the same steps');
+  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true }, 'the agent reads the same steps');
+  assert.equal(initial.data.questions, true, 'steps may ask the human a question unless that is switched off');
 
   const step = { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' };
   const invalid = [
@@ -2205,6 +2283,8 @@ test('the pipeline is the default six steps until the human defines their own', 
     [{ steps: [step], max_returns: 21 }, /max_returns/],
     [{ steps: [step], max_returns: 1.5 }, /max_returns/],
     [{ steps: [step], max_returns: '2' }, /max_returns/],
+    [{ steps: [step], questions: 'no' }, /questions must be true/],
+    [{ steps: [step], questions: 0 }, /questions must be true/],
   ];
   for (const [body, message] of invalid) {
     const res = await human('PUT', '/api/harness/pipeline', body);
@@ -2219,7 +2299,9 @@ test('the pipeline is the default six steps until the human defines their own', 
   ];
   const saved = await human('PUT', '/api/harness/pipeline', { steps: mine });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.data, { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think first.\nThen write it down.' }, step], max_returns: 3, is_default: false });
+  assert.deepEqual(saved.data, { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think first.\nThen write it down.' }, step], max_returns: 3, questions: true, is_default: false });
+  assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, questions: false })).data.questions, false);
+  assert.equal((await agent('GET', '/pipeline')).data.questions, false, 'the agent is told whether it may ask');
   assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 0 })).data.max_returns, 0, 'sending back can be switched off');
   assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 7 })).data.max_returns, 7);
   assert.equal((await agent('GET', '/pipeline')).data.max_returns, 7);
@@ -2228,7 +2310,7 @@ test('the pipeline is the default six steps until the human defines their own', 
   assert.equal((await agent('PUT', '/pipeline', { steps: mine })).status, 404, 'the agent cannot change the pipeline');
 
   const reset = await human('PUT', '/api/harness/pipeline', { steps: null });
-  assert.deepEqual([reset.data.is_default, reset.data.steps.length, reset.data.max_returns], [true, 6, 3]);
+  assert.deepEqual([reset.data.is_default, reset.data.steps.length, reset.data.max_returns, reset.data.questions], [true, 6, 3, true]);
 });
 
 test('pipeline steps are completed one at a time, in order, and recorded on the ticket', async (t) => {
@@ -3025,19 +3107,22 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
     const step = Number(prompt.match(/This is step (\\d+) of/)[1]);
     const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
     const back = (process.env.STUB_SEND_BACK ?? '').split(',').includes(String(step));
+    const question = (process.env.STUB_QUESTION ?? '').split(',').includes(String(step));
     appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt }) + '\\n');
-    const answer = back
+    const answer = question
+      ? 'Should the export be CSV or JSON? The ticket does not say.\\n\\nSTEP RESULT: QUESTION'
+      : back
       ? 'Requirement not met in step ' + step + ': REASON-' + step + '.\\n\\n**STEP RESULT: SEND BACK**'
       : 'All good in step ' + step + '.\\n\\nSTEP RESULT: DONE';
     appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt  \\n\\n' + answer + '\\n\\n> Tokens: 1 sent, 1 received.  \\n');
-    if (!ask && !back) {
+    if (!ask && !back && !question) {
       appendFileSync('feature-' + id + '.txt', 'work of step ' + step + '\\n');
       execFileSync('git', ['add', '-A']);
       execFileSync('git', ['commit', '--quiet', '-m', 'stub: build ticket ' + id]);
     }
   `);
-  const runHarness = async (sendBack = '') => {
-    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack };
+  const runHarness = async (sendBack = '', question = '') => {
+    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -3050,8 +3135,8 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
     const ticket = await item(id);
     return [ticket.status, ticket.pipeline_step, ticket.pipeline_returns];
   };
-  const ok = async (sendBack) => {
-    const run = await runHarness(sendBack);
+  const ok = async (sendBack, question) => {
+    const run = await runHarness(sendBack, question);
     assert.equal(run.code, 0, run.stdout);
     return run;
   };
@@ -3060,7 +3145,8 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   await ok(); // Plan
   await ok(); // Build
   assert.deepEqual(await where(id), ['In Progress', 2, 0]);
-  assert.doesNotMatch(stubCalls()[0].prompt, /# How to finish this step|STEP RESULT/, 'the first step has no step to send back to, so it is not offered');
+  assert.doesNotMatch(stubCalls()[0].prompt, /SEND BACK/, 'the first step has no step to send back to, so it is not offered');
+  assert.match(stubCalls()[0].prompt, /# How to finish this step[\s\S]*STEP RESULT: DONE[\s\S]*STEP RESULT: QUESTION\n\s+if you cannot do this step without a decision from the human/, 'but it may ask');
   assert.match(stubCalls()[1].prompt, /# How to finish this step[\s\S]*STEP RESULT: DONE[\s\S]*STEP RESULT: SEND BACK\n\s+if they are not met[\s\S]*previous step \("Plan"\)/);
 
   // QA is not satisfied: the ticket goes back to Build instead of on to Review.
@@ -3159,15 +3245,48 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.match(ticket.comments.at(-2).body, /^\*\*Step 1\/1 · Only step\*\*/);
   assert.match(stubCalls().at(-1).prompt, /This is step 1 of 1 of the work on this ticket: "Only step"\./);
 
-  // With sending back switched off, the verdict is neither asked for nor acted on.
-  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0 });
+  // A step that cannot go on without a decision asks. The ticket waits; nothing is reported, pushed or repeated.
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
+  const asking = await itemIn('To Do', { title: 'Asking' });
+  await ok(); // Plan
+  run = await ok('', '2'); // Build asks instead of building
+  assert.match(run.stdout, /step 2\/3 "Build" asked the human a question; the ticket waits for the answer/);
+  ticket = await item(asking);
+  assert.deepEqual([ticket.status, ticket.pipeline_step, ticket.claimed_by, typeof ticket.question_at], ['In Progress', 1, 'aider', 'string']);
+  assert.equal(ticket.comments.at(-1).body, '**Step 2/3 · Build · QUESTION for the human**\n\nShould the export be CSV or JSON? The ticket does not say.\n\nSTEP RESULT: QUESTION');
+  assert.deepEqual(git('branch', '--list', `pm/${asking}-*`), '', 'a step that asks pushes nothing');
+  // While it waits, a run finds nothing to do: the waiting ticket is not taken up again.
+  const waitingRuns = stubCalls().length;
+  const idle = await runHarness();
+  assert.match(idle.stdout, /To Do is empty\. Exiting\./);
+  assert.equal(stubCalls().length, waitingRuns);
+  // The human answers in a comment; the same step runs again and is shown the answer.
+  await human('POST', `/api/items/${asking}/comments`, { body: 'CSV, please.' });
+  assert.equal((await item(asking)).question_at, null);
+  await ok();
+  assert.deepEqual(await where(asking), ['In Progress', 2, 0]);
+  const answered = stubCalls().at(-1);
+  assert.equal(answered.step, 2);
+  assert.match(answered.prompt, /QUESTION for the human\*\*\n\nShould the export be CSV or JSON\?[\s\S]*\] human wrote:\nCSV, please\./);
+  await human('POST', `/api/items/${asking}/move`, { status: 'Done' });
+
+  // With sending back and questions switched off, no verdict is asked for or acted on.
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0, questions: false });
   const fourth = await itemIn('To Do', { title: 'Fourth' });
+  await ok();
+  const notAllowed = await runHarness('', '2'); // Build "asks", but asking is off: with nothing committed that is an ordinary failure
+  assert.equal(notAllowed.code, 1, notAllowed.stdout);
+  ticket = await item(fourth);
+  assert.equal(ticket.question_at, null, 'no question was posted');
+  await human('POST', `/api/items/${fourth}/move`, { status: 'Done' });
+  const fifth = await itemIn('To Do', { title: 'Fifth' });
   await ok();
   await ok();
   await ok('3');
-  ticket = await item(fourth);
+  ticket = await item(fifth);
   assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 0, false]);
   assert.doesNotMatch(stubCalls().at(-1).prompt, /# How to finish this step/);
+  assert.match(stubCalls().at(-1).prompt, /- Do not ask questions\. Make reasonable assumptions and state them\./);
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {
