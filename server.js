@@ -829,7 +829,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (db.openRun()) return; // a container that is running already has its row
     const { steps } = loadPipeline(db, item.project);
     const underWay = item.status === 'In Progress';
-    const step = underWay ? (item.pipeline_step ?? 0) : 0;
+    const step = underWay ? (item.pipeline_step ?? 0) : Math.min(item.resume_step ?? 0, steps.length - 1);
     db.startRun({
       item_id: item.id,
       project: item.project,
@@ -1256,6 +1256,16 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (!STATUSES.includes(body.status)) throw new HttpError(422, `status must be one of: ${STATUSES.join(', ')}`);
     const index = optionalIndex(body.position);
     const comment = optionalText(body.comment, 'comment')?.trim() || undefined;
+    // restart_step: where in the pipeline a ticket that goes (back) to To Do starts when it is taken next.
+    let resumeStep = null;
+    if (body.restart_step !== undefined && body.restart_step !== null) {
+      const { steps } = loadPipeline(db, item.project);
+      if (body.status !== 'To Do') throw new HttpError(422, 'restart_step can only be given when moving an item to "To Do"');
+      if (!Number.isInteger(body.restart_step) || body.restart_step < 0 || body.restart_step >= steps.length) {
+        throw new HttpError(422, `restart_step must be the index of a pipeline step: 0 (the first step) to ${steps.length - 1}`);
+      }
+      resumeStep = body.restart_step || null; // the first step is where a ticket starts anyway
+    }
     assertNotArchived(item, HUMAN_ARCHIVED_HINT);
     assertTransition('human', item.status, body.status, { comment });
     // Done means delivered: the work the harness did on the ticket's branch is
@@ -1264,7 +1274,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (body.status === 'Done' && item.status !== 'Done' && item.work_repo !== null && !item.merged_at && harness.mergesOnDone()) {
       await mergeWork(item, 'so the ticket was not moved to Done');
     }
-    res.json(db.moveItem(item.id, body.status, { index, comment }));
+    res.json(db.moveItem(item.id, body.status, { index, comment, resumeStep }));
   });
 
   app.post('/api/items/:id/merge', async (req, res) => {
@@ -1392,7 +1402,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (item.status === 'To Do' && item.blockers_open.length > 0) {
       throw new HttpError(409, `Item #${item.id} cannot be claimed yet: it is blocked by ${item.blockers_open.map((id) => `#${id}`).join(', ')}, which must be Done first. Poll for the next item.`);
     }
-    if (checkTransition('agent', item.status, 'In Progress') || !db.claimItem(item.id, agent)) {
+    // A rejected ticket may start at a later step than the first; the pipeline may have become shorter since.
+    const step = Math.min(item.resume_step ?? 0, loadPipeline(db, item.project).steps.length - 1);
+    if (checkTransition('agent', item.status, 'In Progress') || !db.claimItem(item.id, agent, { step })) {
       const holder = item.claimed_by ? ` and claimed by "${item.claimed_by}"` : '';
       throw new HttpError(409, `Item #${item.id} cannot be claimed: it is in "${item.status}"${holder}. Agents can only claim unclaimed items in "To Do".`);
     }

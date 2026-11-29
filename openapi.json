@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.16.0",
+    "version": "1.17.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.16.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.17.0" }, "paths": {} } } }
           }
         }
       }
@@ -1033,7 +1033,7 @@
             "content": {
               "application/json": {
                 "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to the previous step" }, "limit_reached": { "type": "boolean", "description": "true if the step asked to send back but the limit was used up, so the item moved on marked unresolved" } } }] },
-                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
+                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
               }
             }
           },
@@ -1183,7 +1183,7 @@
       "Item": {
         "type": "object",
         "description": "A ticket on the board.",
-        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project", "blocked_by", "blockers_open", "question_at"],
+        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project", "blocked_by", "blockers_open", "question_at", "resume_step"],
         "properties": {
           "id": { "type": "integer", "description": "Unique id" },
           "title": { "type": "string", "description": "Short title, at most 200 characters" },
@@ -1199,7 +1199,7 @@
           "created_at": { "type": "string", "format": "date-time", "description": "Creation time, ISO 8601 UTC" },
           "updated_at": { "type": "string", "format": "date-time", "description": "Time of the last edit, move, comment, archive or unarchive, ISO 8601 UTC" },
           "archived_at": { "type": ["string", "null"], "format": "date-time", "description": "When the item was archived, ISO 8601 UTC; null while it is not archived" },
-          "pipeline_step": { "type": ["integer", "null"], "description": "Index (0 = first) of the pipeline step the item is on. Set to 0 when an agent claims it, raised by each completed step, null whenever the item is not In Progress through a claim" },
+          "pipeline_step": { "type": ["integer", "null"], "description": "Index (0 = first) of the pipeline step the item is on. Set by a claim to 0, or to the item's `resume_step` if the human chose one, raised by each completed step, null whenever the item is not In Progress through a claim" },
           "pipeline_returns": { "type": "integer", "minimum": 0, "description": "How often the pipeline sent this item back a step since it was last claimed" },
           "pipeline_unresolved": { "type": "boolean", "description": "true if a step was not satisfied but could not send the item back because the limit was used up, so the item moved on anyway. Reset when the item is claimed again" },
           "work_repo": { "type": ["string", "null"], "description": "Set to the item's project when an agent submits it for review; null if no agent has submitted it. It marks that there is agent work to deliver when the item is moved to Done" },
@@ -1207,7 +1207,8 @@
           "project": { "type": "string", "description": "The project the item belongs to: the name of a repository folder in the projects folder, or an empty string for none. The board shows one project at a time, and the harness works on an item in its project's folder" },
           "blocked_by": { "type": "array", "items": { "type": "integer" }, "description": "Ids of the items this item waits for. While one of them is not Done, no agent may take this item. Set by the human" },
           "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that are not Done yet. Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" },
-          "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" }
+          "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
+          "resume_step": { "type": ["integer", "null"], "description": "For an item in To Do: the index of the pipeline step it starts at when it is claimed next, if the human chose one when sending it back (`restart_step` of the move). null: it starts at the first step. Cleared by the claim and by any other move" }
         }
       },
       "ItemWithComments": {
@@ -1518,7 +1519,8 @@
         "properties": {
           "status": { "$ref": "#/components/schemas/Status" },
           "position": { "type": "integer", "minimum": 0, "description": "Index in the target column, 0 = top. Omit for the bottom" },
-          "comment": { "type": "string", "description": "Stored as a comment by \"human\". Required when moving Review -> To Do" }
+          "comment": { "type": "string", "description": "Stored as a comment by \"human\". Required when moving Review -> To Do" },
+          "restart_step": { "type": ["integer", "null"], "minimum": 0, "description": "Only with status \"To Do\": the index (0 = first) of the pipeline step the item starts at when an agent claims it next. Use it when rejecting work whose plan is fine and whose code needs a fix: name the code step, and the steps before it are not run again. Left out, null or 0: the whole pipeline runs again. Must be a step of the pipeline of the item's project (422)" }
         }
       },
       "ReorderRequest": {
@@ -1666,7 +1668,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
         }
       },
       "ImportedItems": {
@@ -1692,7 +1694,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
           },
           {
             "id": 10,
@@ -1714,7 +1716,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
           }
         ]
       },
@@ -1779,7 +1781,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
         }
       },
       "ItemToDo": {
@@ -1804,7 +1806,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
         }
       },
       "ItemList": {
@@ -1830,7 +1832,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
           },
           {
             "id": 8,
@@ -1852,7 +1854,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null
+            "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null
           }
         ]
       },
@@ -1878,7 +1880,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null,
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null,
           "comments": []
         }
       },
@@ -1904,7 +1906,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null,
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null,
           "comments": [
             {
               "id": 14,
@@ -1938,7 +1940,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null,
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null,
           "comments": [
             {
               "id": 14,
@@ -1979,7 +1981,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null,
+          "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null,
           "comments": [
             {
               "id": 14,

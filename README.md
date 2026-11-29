@@ -240,6 +240,10 @@ you define the steps. The built-in default is:
   comment and the same step runs again, with your answer. If your model asks
   too readily, switch this off in the Pipeline editor ("Steps may ask me a
   question...").
+- **A rejection can name the step to start again from.** When you reject a
+  ticket in Review you choose where the next round begins: the first step
+  (plan and all), or a later one such as "Write the code" when only the code
+  needs a fix.
 - **There is a limit**, so a ticket cannot loop forever: by default a ticket
   may be sent back 3 times in total (set it in the Pipeline editor; 0 switches
   sending back off). When the limit is used up, a step that is still not

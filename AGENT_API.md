@@ -254,7 +254,9 @@ If you want to work step by step, the item tells you where it stands:
     returns to the nearest `code` step before it (see `pipeline_step` in the
     answer), not simply to the previous step.
 - Every item has `pipeline_step`: the index (0 = first) of the step it is on.
-  A claim sets it to 0.
+  A claim sets it to 0, or to a later step if the human rejected the item
+  and said that the earlier steps need not be repeated: start at the step
+  `pipeline_step` names after your claim.
 - When you finish a step, report it. The `output` is stored as a comment
   "Step n/m · name", which is how the next step learns what was done. Say
   with `result` how the step ended: `"done"` (the default) if its

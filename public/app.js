@@ -120,6 +120,9 @@ function card(item, isNext) {
   if (isNext) {
     meta.append(el('span', { className: 'badge next', textContent: 'next', title: 'The agent will pick this item next' }));
   }
+  if (item.status === 'To Do' && item.resume_step) {
+    meta.append(el('span', { className: 'badge step', textContent: `starts at step ${item.resume_step + 1}`, title: 'You sent this ticket back to start again at this pipeline step, not at the first one' }));
+  }
   if (item.question_at) {
     meta.append(el('span', { className: 'badge question', textContent: 'needs your answer', title: 'The agent asked a question about this ticket and waits for your answer. Open the ticket and reply in a comment.' }));
   }
@@ -257,15 +260,17 @@ function onDrop(event) {
  */
 async function requestMove(item, status, position) {
   let comment;
+  let restart_step;
   if (item.status === 'Review' && status === 'To Do') {
-    comment = await ask('reject', item);
-    if (comment === null) return refresh();
+    const rejection = await ask('reject', item);
+    if (rejection === null) return refresh();
+    ({ comment, restart_step } = rejection);
   } else if (item.status === 'Review' && status === 'Done') {
     const tickedInPanel = open?.id === item.id && docsChecked.checked;
     if (!tickedInPanel && (await ask('approve', item)) === null) return refresh();
   }
   try {
-    const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment });
+    const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment, restart_step });
     if (moved.merged_at && !item.merged_at) toast(`#${item.id} is done. Its branch was merged, so the files are now in the project folder.`);
   } catch (err) {
     toast(err.message, 'error');
@@ -273,13 +278,19 @@ async function requestMove(item, status, position) {
   return refresh();
 }
 
-/** Opens the reject/approve dialog. Resolves to the comment (or true), or null if cancelled. */
+/** Opens the reject/approve dialog. Resolves to { comment, restart_step } for a rejection, true for an approval, or null if cancelled. */
 function ask(mode, item) {
   const reject = mode === 'reject';
   moveForm.reset();
   $('#move-heading').textContent = reject ? `Reject #${item.id} back to To Do` : `Approve #${item.id} and move to Done`;
   $('#move-docs').replaceChildren(docsChecklist(item));
   $('#move-comment-field').hidden = !reject;
+  // A rejected ticket need not go through the whole pipeline again: the human says where it starts.
+  const restart = moveForm.elements.restart;
+  restart.replaceChildren(
+    ...pipelineSteps.map((step, index) => el('option', { value: String(index), textContent: `Step ${index + 1}: ${step.name}${index === 0 ? ' (the whole pipeline again)' : ''}` })),
+  );
+  $('#move-restart-field').hidden = !reject || !harnessConfigured || pipelineSteps.length < 2;
   $('#move-check-field').hidden = reject;
   moveForm.elements.comment.required = reject;
   moveForm.elements.checked.required = !reject;
@@ -291,7 +302,8 @@ function ask(mode, item) {
       'close',
       () => {
         if (moveDialog.returnValue !== 'ok') resolve(null);
-        else resolve(reject ? moveForm.elements.comment.value.trim() : true);
+        else if (!reject) resolve(true);
+        else resolve({ comment: moveForm.elements.comment.value.trim(), restart_step: $('#move-restart-field').hidden ? undefined : Number(restart.value) });
       },
       { once: true },
     );

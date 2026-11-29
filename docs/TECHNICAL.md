@@ -50,7 +50,8 @@ the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
 add `items.work_repo` and `items.merged_at` (1.9), and add `items.project`
 (1.10), filling it for existing items with the repository their work was done
 in, else the repository selected at the time of the upgrade; add
-`items.blocked_by` (1.14) and `items.question_at` (1.15).
+`items.blocked_by` (1.14), `items.question_at` (1.15) and
+`items.resume_step` (1.17).
 
 ### `items`
 
@@ -74,6 +75,7 @@ in, else the repository selected at the time of the upgrade; add
 | `pipeline_unresolved` | INTEGER | NOT NULL, default 0 | 1 if a step was not satisfied but the send-back limit was used up, so the item moved on; reset by a claim. A boolean in the API |
 | `work_repo` | TEXT | nullable | Repository the item's work was done in, noted when an agent submits it for review: a name from the projects folder, or `''` for the repository pinned on the host |
 | `merged_at` | TEXT | nullable | When the item's branch was merged into the base branch; reset by a new review submission |
+| `resume_step` | INTEGER | nullable | For an item in To Do: the pipeline step it starts at when claimed next, if the human chose one; NULL = the first step |
 | `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
@@ -587,7 +589,11 @@ edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
   run; it has no `prompt`). A `test` step is only accepted if a `code` step
   comes before it.
 - Position: `items.pipeline_step` is the index of the step the item is on. It
-  is set to 0 by a claim, raised by one by each step that is done, lowered by
+  is set by a claim (to 0, or to the item's `resume_step`: the human can pass
+  `restart_step` with a move to To Do, typically a rejection, to have the next
+  round begin at a later step; the claim route caps it at the last step of the
+  pipeline as it is then, and the claim clears it, as does any other move),
+  raised by one by each step that is done, lowered by
   one by a send-back, and cleared whenever the item leaves In Progress
   (review, any human move).
 - Reporting a step: `POST /api/agent/items/:id/step {step, output, result}` runs
@@ -985,6 +991,7 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| The human chooses where a rejected ticket starts again | Only the human knows whether the plan or just the code was wrong. Restarting at the first step every time repeats model runs whose results were fine; a fixed "restart at the code step" would be wrong when the plan was the problem. |
 | A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the single harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
 | Any comment by the human answers a pending question | A separate "answer" action would be one more thing to learn, and a human commenting on a ticket that waits for them is answering it in every case that matters. |
 | A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |

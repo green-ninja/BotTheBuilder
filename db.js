@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS items (
   merged_at           TEXT,
   project             TEXT    NOT NULL DEFAULT '',
   blocked_by          TEXT    NOT NULL DEFAULT '[]',
-  question_at         TEXT
+  question_at         TEXT,
+  resume_step         INTEGER
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -132,6 +133,11 @@ function migrate(db) {
   // 1.15: when the agent asked the human a question that is not answered yet
   if (!itemColumns.some((column) => column.name === 'question_at')) {
     db.exec('ALTER TABLE items ADD COLUMN question_at TEXT');
+  }
+
+  // 1.17: the pipeline step a ticket in To Do starts at when it is claimed (set by a rejection)
+  if (!itemColumns.some((column) => column.name === 'resume_step')) {
+    db.exec('ALTER TABLE items ADD COLUMN resume_step INTEGER');
   }
 
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
@@ -358,13 +364,15 @@ export function openDb(path = './data.db') {
    * claimed_by: only the agent's claim sets it, so it can only be non-null
    * while the item is In Progress.
    */
-  function moveItem(id, to, { actor = 'human', index, comment } = {}) {
+  function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null } = {}) {
     return tx(() => {
       const item = getItem(id);
       if (!item) return undefined;
       if (item.status !== to) {
-        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ? WHERE id = ?').run(to, now(), id);
-        logActivity(id, actor, 'status', { from: item.status, to });
+        // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
+        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ? WHERE id = ?').run(to, resumeStep, now(), id);
+        const detail = resumeStep ? `to start again at pipeline step ${resumeStep + 1}` : null;
+        logActivity(id, actor, 'status', { from: item.status, to, detail });
         place(id, to, index);
       } else if (Number.isInteger(index)) {
         place(id, to, index);
@@ -377,16 +385,18 @@ export function openDb(path = './data.db') {
   /**
    * Atomic claim (To Do -> In Progress). The single conditional UPDATE is the
    * whole check: whoever changes the row wins, everyone else gets false.
+   * `step` is the pipeline step the item starts at (0 unless the human chose
+   * another one when sending it back).
    */
-  function claimItem(id, agent) {
+  function claimItem(id, agent, { step = 0 } = {}) {
     return tx(() => {
       const { changes } = q(
         `UPDATE items
             SET status = 'In Progress', claimed_by = ?, updated_at = ?,
-                pipeline_step = 0, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL,
+                pipeline_step = ?, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
-      ).run(agent, now(), id);
+      ).run(agent, now(), step, id);
       if (changes === 0) return false;
       logActivity(id, agent, 'status', { from: 'To Do', to: 'In Progress', detail: `claimed by ${agent}` });
       return true;

@@ -631,9 +631,16 @@ first. The tick is a reminder for you. It is not recorded.
 1. Click **Reject → To Do…** in the panel, or drag the card to To Do.
 2. Write what needs to change. A comment is required; the item cannot be
    rejected without one.
-3. Click **Reject**.
+3. If the ticket went through a pipeline, choose under **Start again from**
+   where the next round begins. "Step 1" runs the whole pipeline again, plan
+   included. If the plan was fine and only the code needs a fix, choose the
+   code step (for example "Step 3: Write the code"): the earlier steps are not
+   repeated, which saves their model runs. The steps after the one you choose
+   all run again.
+4. Click **Reject**.
 
-The card returns to To Do with your comment. The agent picks it up again
+The card returns to To Do with your comment, and with a badge "starts at step
+n" if you chose a later step. The agent picks it up again
 according to its priority and sees your comment together with the earlier
 history. Be specific: your comment is the agent's instruction for the next
 round.

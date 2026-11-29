@@ -881,7 +881,7 @@ test('a database from before archiving is upgraded in place and keeps its data',
     );
     assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
     );
-    assert.deepEqual([before.blocked_by, before.blockers_open, before.question_at], [[], [], null], 'and wait for nothing');
+    assert.deepEqual([before.blocked_by, before.blockers_open, before.question_at, before.resume_step], [[], [], null, null], 'and wait for nothing');
     assert.equal(before.project, 'webGame', 'tickets from before projects existed go to the project that was selected'
     );
     assert.deepEqual(before.comments.map((comment) => [comment.id, comment.body]), [[9, 'Working on it.']]);
@@ -2475,6 +2475,63 @@ test('pipeline steps are completed one at a time, in order, and recorded on the 
   assert.equal(moved.data.pipeline_step, null);
 });
 
+test('a rejected ticket can start again at a chosen pipeline step instead of the first', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const steps = [
+    { name: 'Plan', kind: 'analyse', prompt: 'Plan it.' },
+    { name: 'Build', kind: 'code', prompt: 'Build it.' },
+    { name: 'Check', kind: 'analyse', prompt: 'Check it.' },
+  ];
+  await human('PUT', '/api/harness/pipeline', { steps });
+  const id = await itemIn('To Do');
+  assert.equal((await human('GET', `/api/items/${id}`)).data.resume_step, null);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  for (const step of [0, 1, 2]) await agent('POST', `/items/${id}/step`, { step, output: 'x' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  const reject = (body) => human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'The empty case is not handled.', ...body });
+
+  for (const restart_step of [-1, 3, 99, 1.5, '1', true]) {
+    const res = await reject({ restart_step });
+    assert.equal(res.status, 422, JSON.stringify(restart_step));
+    assert.match(res.data.error, /restart_step must be the index of a pipeline step: 0 \(the first step\) to 2/);
+  }
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Done', restart_step: 1 })).status, 422, 'only for a move to To Do');
+  assert.equal((await human('GET', `/api/items/${id}`)).data.status, 'Review', 'a refused move moves nothing');
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'To Do', restart_step: 1 })).status, 409, 'a rejection still needs its comment');
+
+  // Rejected "from Build": the plan stands, the code is to be fixed.
+  const rejected = await reject({ restart_step: 1 });
+  assert.deepEqual([rejected.status, rejected.data.status, rejected.data.resume_step, rejected.data.pipeline_step], [200, 'To Do', 1, null]);
+  const moves = (await human('GET', `/api/items/${id}`)).data.activity.filter((entry) => entry.action === 'status');
+  assert.equal(moves.at(-1).detail, 'to start again at pipeline step 2');
+  // The harness run for it is recorded against that step, and the claim puts the ticket there.
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual((await human('GET', `/api/items/${id}`)).data.runs.at(-1).step_name, 'Build');
+  const claimed = await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  assert.deepEqual([claimed.data.pipeline_step, claimed.data.resume_step, claimed.data.pipeline_returns], [1, null, 0], 'used once, then forgotten');
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 0, output: 'plan again' })).status, 409);
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 1, output: 'fixed' })).data.comments.at(-1).body, '**Step 2/3 · Build**\n\nfixed');
+  await agent('POST', `/items/${id}/step`, { step: 2, output: 'ok' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+
+  // Without a step, or with step 0, the whole pipeline runs again, as before.
+  assert.equal((await reject({})).data.resume_step, null);
+  assert.equal((await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data.pipeline_step, 0);
+  await human('POST', `/api/items/${id}/move`, { status: 'Review' });
+  assert.equal((await reject({ restart_step: 0 })).data.resume_step, null);
+  // Any other move forgets the choice.
+  await human('POST', `/api/items/${id}/move`, { status: 'Review' });
+  assert.equal((await reject({ restart_step: 2 })).data.resume_step, 2);
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Backlog' })).data.resume_step, null);
+  // If the pipeline has become shorter meanwhile, the ticket starts at its last step, not beyond it.
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', restart_step: 2 });
+  await human('PUT', '/api/harness/pipeline', { steps: steps.slice(0, 2) });
+  assert.equal((await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data.pipeline_step, 1);
+});
+
 test('a test step runs a command: its failure sends the ticket to the code step, and other steps skip over it', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const steps = [
@@ -3300,6 +3357,16 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 1, false]);
   assert.match(ticket.comments.at(-1).body, /The ticket was sent back a step 1 time\(s\) on the way, and every step was satisfied in the end\./);
   assert.doesNotMatch(ticket.comments.at(-1).body, /WARNING/);
+
+  // Rejected with "start again from Build": the next run does step 2 straight away, on the same branch, told what to fix.
+  await human('POST', `/api/items/${second}/move`, { status: 'To Do', comment: 'Handle the empty case.', restart_step: 1 });
+  await ok();
+  assert.deepEqual(await where(second), ['In Progress', 2, 0]);
+  const resumed = stubCalls().at(-1);
+  assert.deepEqual([resumed.step, resumed.ask], [2, false]);
+  assert.match(resumed.prompt, /\] human wrote:\nHandle the empty case\./);
+  assert.equal(git('rev-list', '--count', `main..pm/${second}-second`), '3', 'it continued the branch it had');
+  await human('POST', `/api/items/${second}/move`, { status: 'Backlog' });
 
   // Sending back from the first code step when it is allowed: back to Plan, nothing committed, no failure.
   const third = await itemIn('To Do', { title: 'Third' });

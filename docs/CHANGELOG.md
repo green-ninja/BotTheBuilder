@@ -3,6 +3,31 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) A rejection can name the pipeline step to start again from
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Seventh of ten.
+
+What changed:
+
+- `POST /api/items/{id}/move` to To Do accepts `restart_step`. It is stored on
+  the item as `resume_step`; the next claim puts the item on that step instead
+  of the first, and clears it. Any other move clears it too.
+- The reject dialog has a "Start again from" list of the pipeline steps; a
+  card that will start at a later step says so.
+- The harness run for such a ticket is recorded against the right step.
+- Existing databases get the new column on startup.
+- API version is now 1.17.0.
+
+Files touched:
+
+- `db.js` (`resume_step` column and `migrate`, `moveItem`, `claimItem`),
+  `server.js` (the move and claim routes, `openRun`)
+- `public/index.html`, `public/app.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The log of every harness run is kept with its ticket
 
 Requested directly by the human ("implement all of the suggestions"), so there
