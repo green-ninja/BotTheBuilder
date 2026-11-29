@@ -1,0 +1,415 @@
+# PM Tool
+
+A small, local-only Kanban board that sits between a human programmer and an
+AI coding agent. The human writes and grooms tickets and reviews the results in
+a browser; the agent picks tickets up, works on them and submits them for
+review through a small HTTP API. The workflow rules are enforced by the server.
+
+There are no users, no login and no cloud. One board, one SQLite file.
+
+Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
+
+- The human may make any move. Rejecting (Review -> To Do) requires a comment.
+- The agent may only claim (To Do -> In Progress) and submit (In Progress ->
+  Review), and must report which docs it updated when it submits.
+- PM Tool can run the agent for you: an Aider container that is started
+  automatically while To Do has tickets. Each ticket goes through a pipeline
+  of steps that you define (by default: plan, check the plan, write the code,
+  review, fix, quality assurance), and every step runs in its own brand-new
+  container, one after the other, never two at once. A step that is not
+  satisfied sends the ticket back a step, so work loops until every step is
+  satisfied before it reaches you.
+- Tickets belong to a project, which is a folder (a git repository). The
+  board shows one project at a time, and each ticket is worked on in its own
+  project's folder.
+- Tickets can be archived: hidden from the board and from the agent, but never
+  deleted, and they can be brought back at any time.
+
+## Quick start with Docker
+
+```sh
+cp .env.example .env        # optional: set AGENT_TOKEN, or leave it empty
+docker compose up -d
+```
+
+Open <http://127.0.0.1:8000>. Data is kept in the named volume `pm-data`.
+
+```sh
+docker compose logs pm-tool   # startup log, including a generated agent token
+docker compose down           # stop (the volume and its data are kept)
+```
+
+## Quick start without Docker
+
+Requires Node.js 26.13.1 or newer (the app uses the built-in `node:sqlite`).
+
+```sh
+npm ci
+npm start
+```
+
+Open <http://127.0.0.1:8000>. Data is kept in `./data.db`.
+
+## Upgrading
+
+Pull the new code and restart: `docker compose up -d --build` (Docker) or
+`npm ci && npm start`. A database created by an older version is upgraded in
+place on startup; no data is lost and no manual step is needed.
+
+## Configuration
+
+All configuration is through environment variables.
+
+| Variable | Default | In the container | Meaning |
+| --- | --- | --- | --- |
+| `HOST` | `127.0.0.1` | `0.0.0.0` | Address the server binds to |
+| `PORT` | `8000` | `8000` | Port the server listens on |
+| `DB_PATH` | `./data.db` | `/data/data.db` | SQLite database file |
+| `AGENT_TOKEN` | not set | from `.env` | Bearer token for `/api/agent/*` |
+| `LAUNCHER_URL` | not set | `http://harness-launcher:8001` | Where PM Tool asks for the Aider harness to be started. Unset means no harness control. |
+
+The Aider harness is set up in the board itself; its settings, and the few
+that live in `.env`, are listed under [The Aider harness](#the-aider-harness).
+
+With Docker Compose, put `AGENT_TOKEN` in `.env` (see `.env.example`; `.env` is
+gitignored). Compose publishes the port on `127.0.0.1` only.
+
+## The agent token
+
+The agent endpoints need `Authorization: Bearer <token>`.
+
+- If `AGENT_TOKEN` is set, that value is the token.
+- If it is not set, the app generates a token on first run, stores it in the
+  database and prints it in the startup log on every start:
+
+  ```text
+  Agent token (stored in the database): 3f1c...
+  ```
+
+  Find it with `docker compose logs pm-tool` (Docker) or in the terminal where
+  `npm start` runs.
+
+Setting `AGENT_TOKEN` later overrides the stored token. Check that a token
+works:
+
+```sh
+curl -i -H "Authorization: Bearer $AGENT_TOKEN" http://127.0.0.1:8000/api/agent/next
+```
+
+## The Aider harness
+
+PM Tool can start an [Aider](https://aider.chat) container itself, so tickets
+you move to To Do get worked on without you starting anything. This needs the
+Docker Compose setup.
+
+### Setting it up
+
+Everything is done in the board; no file needs editing.
+
+1. Open the board and choose your **project** at the left of the top bar. The
+   list shows the git repositories that sit directly inside your projects
+   folder, which by default is the folder that contains the PM tool folder.
+   For a new project press **New project** and type a name: PM Tool makes the
+   folder there, with a README and a first commit on `main`, and switches to
+   it.
+2. In the **Harness** box, press **Settings** and say which model to use,
+   one of:
+   - **A model on your own computer:** enter the address of your LLM server
+     under **Local LLM server**, for example `http://localhost:8080`. PM Tool
+     detects the server and its model by itself; no model name or key is
+     needed. See [Using a local model](#using-a-local-model).
+   - **A hosted model:** enter the **model** (for example `sonnet`) and, under
+     "API keys and provider settings", add the key for your provider (for
+     example `ANTHROPIC_API_KEY`).
+3. Press **Save settings**. Create a ticket, move it to To Do, and the harness
+   starts within a few seconds.
+
+If your repository is not in the project list, it is not directly inside the
+projects folder. Point the projects folder at the right place with
+`HARNESS_PROJECTS_DIR` in `.env` (see below) and run `docker compose up -d`.
+
+### Projects
+
+Tickets belong to a project, and a project is a folder: one of the git
+repositories in your projects folder.
+
+- The board shows the tickets of **one project at a time**. Switch with
+  **Project** in the top bar; the list also says how many open tickets each
+  project has.
+- A new ticket, and tickets imported from CSV, go into the project that is on
+  screen. A ticket's project can be changed later when you open the ticket.
+- The harness works through the To Do tickets of **all** projects, most urgent
+  first, and does each ticket in that ticket's own folder. Which project the
+  board happens to show makes no difference to it.
+- The harness settings (model, keys, pipeline) are shared by all projects.
+
+### Using a local model
+
+Aider can use an LLM that runs on your own machine instead of a hosted one.
+Enter the server's address under **Local LLM server** in the settings, exactly
+as you would open it on this computer (`http://localhost:<port>`), and press
+**Save settings**.
+
+- PM Tool asks the server which models it has and shows what it found:
+  "Detected an OpenAI-compatible server ... Aider will use: <model>". It
+  recognises Ollama and anything with an OpenAI-compatible API (llama.cpp's
+  `llama-server`, LM Studio, vLLM and others).
+- If the server offers several models you can pick one; otherwise the first
+  one it reports is used.
+- The model is looked up again before every ticket, so if you load a
+  different model the next ticket uses it.
+- If the server is not running, tickets simply wait in To Do. The board says
+  why, and work continues by itself once the server answers again. No ticket
+  fails because the model was off.
+- While a local LLM server is set, the **Model** field is ignored. Clear the
+  address to go back to a hosted model.
+- Sampling is left to your server. Aider normally forces temperature 0, which
+  makes some reasoning models repeat themselves endlessly; with a local LLM
+  server the harness tells Aider not to, so the temperature and other
+  sampling settings you configured for the model on the server apply.
+- Local models can be slow and may think at length: a single pipeline step
+  can take several minutes. The **Log** shows the model writing as it goes.
+
+`localhost` in the address means your computer; PM Tool translates it for the
+containers. On Docker Desktop (macOS, Windows) this works with a server that
+listens on `127.0.0.1`. On Linux the server must also listen on the Docker
+bridge address (for example start it with `--host 0.0.0.0`), because
+containers cannot reach the host's loopback interface there.
+
+### The pipeline
+
+A ticket is not done in one go. It passes through a **pipeline** of steps, and
+you define the steps. The built-in default is:
+
+| # | Step | Kind | What it does |
+| --- | --- | --- | --- |
+| 1 | Plan | report | Reads the ticket and writes an implementation plan |
+| 2 | Check the plan against the codebase | report | Checks that the plan fits the real code and conventions, and outputs the corrected final plan |
+| 3 | Write the code | code | Implements the ticket following the plan |
+| 4 | Review the code | report | Reviews the changes like a strict reviewer and lists findings |
+| 5 | Fix the review findings | code | Fixes what the review found |
+| 6 | Quality assurance | report | Checks every acceptance criterion; sends the ticket back to step 5 if one is not met |
+
+- A **report** step asks the model for a written answer and changes nothing.
+  A **code** step lets the model change the code.
+- **Every step runs in its own brand-new container** with no memory of the
+  other steps. What a step produced is posted on the ticket as a comment
+  ("Step 3/6 · Write the code ..."), and those comments plus the ticket's
+  branch are all the next step is given. So the reviewer in step 4 really is a
+  fresh pair of eyes, and you can read on the ticket what every step did.
+- To change the steps, press **Pipeline** in the Harness box: rename, reorder,
+  add or remove steps, choose each step's kind and write its instructions.
+  "Reset to the default steps" brings the six above back. A single code step
+  gives you the simple "just write it" behaviour.
+- **A step can send the ticket back.** Every step after the first has
+  requirements. If a step finds them unmet in a way it cannot fix itself, it
+  sends the ticket back to the step before it, saying what must be done
+  differently; that step runs again (fresh, as always) and the ticket comes
+  forward again. For example, quality assurance finds an acceptance criterion
+  unmet, sends the ticket back to "Fix the review findings", and checks again
+  afterwards. This repeats until every step is satisfied, and only then does
+  the ticket reach Review.
+- **There is a limit**, so a ticket cannot loop forever: by default a ticket
+  may be sent back 3 times in total (set it in the Pipeline editor; 0 switches
+  sending back off). When the limit is used up, a step that is still not
+  satisfied lets the ticket move on, and it arrives in Review with a warning
+  and a "not all steps satisfied" badge, so you see at once that it needs a
+  closer look.
+- More steps mean more model runs per ticket: six with the default pipeline,
+  plus two or so for every send-back.
+  With a slow local model, expect a ticket to take correspondingly longer.
+
+### What it does
+
+- **One container at a time, one step per container.** The harness container
+  is called `pm-harness`, and there is never a second one. A container is
+  started for one ticket: the most urgent To Do ticket of any project, or the
+  ticket already under way. It mounts that ticket's project folder, runs the
+  ticket's next pipeline step and exits. PM Tool then starts a new container
+  for the next step. Only when a ticket has been handed over for review does
+  the next ticket begin.
+- **Every step starts 100% fresh.** Nothing is shared between steps or
+  tickets: each container has a new filesystem, a new clone of the repository
+  and a new Aider process with no chat history, cache or leftover files. A
+  step sees only the ticket, its comments and the ticket's branch.
+- **Starts and stops by itself.** A container is started whenever there is a
+  step to run and none is running. Untick **Auto-start** on the board to start
+  each one by hand.
+- **Work in progress never touches your files.** Aider works in a private
+  copy of the repository. While a ticket is being worked on and reviewed, its
+  changes live on a branch named `pm/<ticket id>-<title>` in that repository,
+  based on the branch you had checked out when the harness started (or the
+  base branch from the settings).
+- **Done means delivered.** When you move a ticket to Done, its branch is
+  merged into that base branch, and the files appear in the project folder.
+  If the merge would overwrite changes you have not committed, or conflicts
+  with what is on the base branch, nothing is changed, the ticket stays in
+  Review and you are told why. Afterwards the ticket's branch is removed.
+  You can switch this off in the settings and merge yourself. Nothing is
+  ever pushed to a remote.
+- **Rejected tickets go through the pipeline again**, on the same branch,
+  with your rejection comment and the earlier history given to every step.
+- **It stops when something is wrong.** If a step fails (Aider fails or times
+  out, the model gets stuck repeating itself or writes endlessly, a report
+  step writes no answer, or the first code step changes nothing, which is
+  also how a wrong API key ends), the harness comments on
+  the ticket, leaves it In Progress at that step and stops. It does not start
+  again by itself until you press **Start**, which retries that step. So a
+  broken ticket cannot be retried in a loop at your cost.
+
+How to use it day to day is described in the
+[user guide](docs/USER_GUIDE.md#letting-aider-do-the-work).
+
+### Settings
+
+**In the board** (Harness box, **Settings**). They are stored in the tool's
+database and apply from the next ticket.
+
+| Setting | Meaning |
+| --- | --- |
+| *(project)* | Not a setting any more: each ticket is worked on in its own project's folder. Choose the project in the top bar |
+| Local LLM server | Address of an LLM server on your computer or network. Its model is detected and used; see [Using a local model](#using-a-local-model) |
+| Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
+| Model | Aider's model, for example `sonnet`, when no local LLM server is set |
+| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
+| Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
+| Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
+| Merge on Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |
+| API keys and provider settings | Variables ending in `_API_KEY`, `_API_BASE` or `_API_VERSION`, and any Aider option as `AIDER_...`. A stored key is never shown again; it can only be replaced or removed |
+
+**In `.env` on this machine only.** These decide what the harness container
+is and what it can reach, so they cannot be changed from the board. Run
+`docker compose up -d` after changing them.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HARNESS_PROJECTS_DIR` | the folder containing the PM tool folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
+| `HARNESS_REPO` | not set | Pins one repository by absolute path (it may lie outside the projects folder). Used while no repository is chosen in the board |
+| `HARNESS_IMAGE` | `paulgauthier/aider-full:latest` | Image of the harness container. Needs `python3`, `git` and `aider` on its PATH. Pulled on first use if missing |
+| `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
+| `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
+| `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
+| `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
+| `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
+| `LLM_URL` | not set | Default for the **Local LLM server** setting, used until one is saved in the board |
+
+The board settings can also be given in `.env` as defaults: `AIDER_MODEL` and
+other `AIDER_*` options, provider variables, `HARNESS_BASE_BRANCH`,
+`HARNESS_READ`, `HARNESS_AIDER_ARGS` and `HARNESS_TIMEOUT_MINUTES`. Whatever
+is saved in the board takes precedence. In `.env`, put values that contain a
+`$` in single quotes, because Docker Compose expands `$NAME` otherwise.
+
+### What runs, and with which rights
+
+`docker compose up` now starts two services:
+
+- `pm-tool`, the board. Unchanged: no Docker socket, read-only, no privileges.
+- `harness-launcher`, a small sidecar that holds the Docker socket. It accepts
+  requests only from `pm-tool` over a private network and can only start, stop
+  and inspect the one `pm-harness` container, plus run a short-lived helper
+  container without network that either creates a new repository
+  (`pm-repo-init`) or merges an approved ticket's branch (`pm-repo-merge`).
+  A new repository is always a new folder inside the projects folder, and a
+  merge only ever takes a ticket's own `pm/` branch into the base branch of
+  its repository. The board can tell it which
+  repository to use, but only by name and only among the git repositories
+  directly inside the projects folder; it refuses any other path. Image, user,
+  command and network come from its own configuration. It publishes no port.
+
+The `pm-harness` container is created by the launcher, not by Compose, so
+`docker compose down` does not remove it. Press **Stop** first, or remove it
+with `docker rm -f pm-harness`.
+
+The harness container gets read-write access to the chosen repository (to
+deliver branches) and your model credentials, and the ticket text and
+repository content are sent to the model provider you configured (with a
+local LLM server, they stay on your machine). API keys
+entered in the board are stored unencrypted in the tool's database (the
+`pm-data` volume). See the security model
+in [docs/TECHNICAL.md](docs/TECHNICAL.md#security-model).
+
+## Connecting your own agent container
+
+Instead of the built-in harness, or next to it, any agent that follows
+[AGENT_API.md](AGENT_API.md) can work the board.
+
+`docker compose up` creates a Docker network named `agent-net`. A container on
+that network reaches the API at `http://pm-tool:8000`; nothing is published to
+the LAN for it.
+
+With `docker run`:
+
+```sh
+docker run --rm -it --network agent-net \
+  -e AGENT_TOKEN=<token> -e PM_URL=http://pm-tool:8000 \
+  your-agent-image
+```
+
+In the agent's own compose file, as an external network:
+
+```yaml
+services:
+  agent:
+    image: your-agent-image
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN}
+    networks:
+      - agent-net
+
+networks:
+  agent-net:
+    external: true
+```
+
+The network exists while PM Tool is up, so start PM Tool first.
+
+Give the agent its instructions, [AGENT_API.md](AGENT_API.md), for example by
+loading them at the start of each run:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://pm-tool:8000/api/agent/instructions
+```
+
+Note: only the `/api/agent` endpoints require the token. The human endpoints
+(`/api/items`) have no auth and are reachable from `agent-net` too; see the
+security model in [docs/TECHNICAL.md](docs/TECHNICAL.md#security-model).
+
+## Importing tickets in bulk
+
+Click **Import CSV** on the board and paste CSV text; every row becomes an item
+in Backlog. The first line names the columns: `title` (required),
+`description`, `acceptance_criteria`, `priority`. Details are in the
+[user guide](docs/USER_GUIDE.md#importing-many-items-at-once).
+
+The same import is available over the API, as text in a JSON body:
+
+```sh
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"csv": "title,priority\nAdd CSV export,1\nFix login redirect,2\n"}' \
+  http://127.0.0.1:8000/api/items/import
+```
+
+## API
+
+- Interactive reference: <http://127.0.0.1:8000/docs>
+- OpenAPI document: <http://127.0.0.1:8000/openapi.json> ([openapi.json](openapi.json))
+- Health check: `GET /healthz`
+
+## Development
+
+```sh
+npm test          # node:test suite
+npm run codemap   # regenerate the generated section of docs/CODEMAP.md
+```
+
+## Documentation
+
+| File | For | Content |
+| --- | --- | --- |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | The human programmer | Using the board, reviewing, troubleshooting |
+| [AGENT_API.md](AGENT_API.md) | The coding agent | The loop to follow, curl examples, what is not allowed |
+| [docs/TECHNICAL.md](docs/TECHNICAL.md) | Developers | Architecture, data model, workflow, security, deployment |
+| [docs/CODEMAP.md](docs/CODEMAP.md) | Developers and agents | What every file does and where each rule is enforced |
+| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Developers and agents | Documentation rules, code style, commands, layout |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Everyone | One entry per completed ticket |

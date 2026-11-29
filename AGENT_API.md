@@ -1,0 +1,282 @@
+# Instructions for the coding agent
+
+You are a coding agent. This board is how you receive work from the human
+programmer and hand it back. The human decides what gets done and whether it
+is done; you pick up tickets, do them, and submit them for review.
+
+- Base URL (on the Docker network `agent-net`): `http://pm-tool:8000`
+- Every request needs the header `Authorization: Bearer $AGENT_TOKEN`.
+- Request and response bodies are JSON. Errors look like `{"error": "..."}`;
+  read the message, it says what was wrong.
+- Pick one name for yourself (for example `claude-1`) and use it for every
+  claim. It is shown on the board and used as the author of your comments.
+
+The examples below assume:
+
+```sh
+export PM=http://pm-tool:8000
+export AGENT_TOKEN=...        # given to you by the human
+export AGENT_NAME=claude-1
+```
+
+## The board
+
+Columns: `Backlog` -> `To Do` -> `In Progress` -> `Review` -> `Done`.
+
+You may make exactly two moves:
+
+| Move | Endpoint |
+| --- | --- |
+| `To Do` -> `In Progress` (claim) | `POST /api/agent/items/{id}/claim` |
+| `In Progress` -> `Review` (submit) | `POST /api/agent/items/{id}/review` |
+
+Everything else is done by the human: grooming `Backlog` into `To Do`,
+approving (`Review` -> `Done`) and rejecting (`Review` -> `To Do`).
+
+The human can also **archive** an item, which puts it aside without deleting
+it. Archived items are never returned by `next` or by the item list, and you
+cannot claim, comment on or submit them (`409`). See "Archived items" below.
+
+## The loop
+
+Repeat these steps. Work on one item at a time.
+
+### 0. On startup: resume unfinished work
+
+If you were interrupted earlier, you may still hold a claimed item. Check
+before taking a new one, and continue it from step 3 if `claimed_by` is your
+name:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items?status=In%20Progress"
+```
+
+### 1. Poll for the next item
+
+```sh
+curl -s -i -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/next"
+```
+
+- `204 No Content`: nothing to do. Wait (30 to 60 seconds) and poll again.
+- `200`: the highest-priority `To Do` item (lowest `priority` number, then
+  highest in the column), with its `comments`. This does not claim it.
+  Its `project` field names the repository folder the item belongs to: do the
+  work in that repository. Items of several projects may be waiting; `next`
+  looks at all of them.
+
+Always work on the item `next` returns. Do not pick a different one.
+
+### 2. Claim it
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"agent\": \"$AGENT_NAME\"}" "$PM/api/agent/items/7/claim"
+```
+
+- `200`: the item is yours and now `In Progress`.
+- `409`: someone else claimed it first, or the human moved it. Do not work on
+  it. Go back to step 1.
+
+Never start work on an item you have not successfully claimed.
+
+### 3. Read the item, then do the work
+
+Read `title`, `description`, `acceptance_criteria` and **every comment**,
+oldest to newest (see "Rejected items" below). The acceptance criteria define
+done. If something is unclear and you cannot proceed, post a comment with your
+question and keep the item; the human will answer in a comment. Fetch the
+item again to see new comments:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items/7"
+```
+
+Do the work on a branch. Run the project's tests.
+
+### 4. Update the docs
+
+Documentation is part of the change. Update every doc your change affects
+(README, code map, technical docs, changelog, and so on, as the project's
+conventions require) in the same branch. Keep a list of the doc files you
+changed; you must report it in step 6.
+
+### 5. Comment on progress
+
+Post a short comment when you reach a milestone, change approach, or get
+blocked, so the human can follow along:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"body": "Export endpoint works. Now adding the button and tests."}' \
+  "$PM/api/agent/items/7/comment"
+```
+
+### 6. Submit for review
+
+When the acceptance criteria are met, the tests pass and the docs are updated:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "summary": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
+    "docs_updated": true,
+    "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"]
+  }' "$PM/api/agent/items/7/review"
+```
+
+The body must contain:
+
+| Field | Rule |
+| --- | --- |
+| `summary` | Required. What you did, the branch or PR name, and how to test it. It is stored as your comment. |
+| `docs_updated` | Required, `true` or `false`. |
+| `docs_files` | Required and non-empty when `docs_updated` is `true`: the paths of the doc files you changed. |
+| `docs_skipped_reason` | Required when `docs_updated` is `false`: why no doc needed to change. |
+
+If you did not update docs, say so honestly:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "summary": "Fixed a typo in a log message.\nBranch: fix/typo.\nHow to test: npm test.",
+    "docs_updated": false,
+    "docs_skipped_reason": "Log text only; no documented behaviour changed."
+  }' "$PM/api/agent/items/7/review"
+```
+
+- `200`: the item is in `Review` and no longer yours. Go back to step 1.
+- `422`: the body is invalid (for example `docs_updated: true` with an empty
+  `docs_files`). The item is still `In Progress`. Fix the body and send it
+  again.
+- `409`: the item is not `In Progress` any more (the human moved it), or the
+  human archived it. Fetch it to see where it is, then go back to step 1.
+
+The human sees your docs checklist on the card and checks it. A skipped
+checklist is highlighted. Stale or missing docs get the ticket rejected.
+
+## Rejected items
+
+When the human rejects your work, the item goes back to `To Do` with a comment
+that says what to fix. It will come back from `GET /api/agent/next` like any
+other item, with the whole history in `comments`:
+
+```json
+{
+  "id": 7,
+  "status": "To Do",
+  "comments": [
+    { "author": "claude-1", "body": "Added CSV export. Branch: feat/csv-export ...", "created_at": "2026-11-29T10:30:00.000Z" },
+    { "author": "human", "body": "The export fails for an empty report. Please handle that case and add a test.", "created_at": "2026-11-29T11:00:00.000Z" }
+  ]
+}
+```
+
+How to read it:
+
+- Comments are ordered oldest first. Comments with `author` `"human"` are
+  instructions and feedback; the others are earlier notes from an agent.
+- If the item has any comments, it has history. The **latest `human` comment
+  after the last agent summary is the rejection feedback**: it is what you must
+  fix this round.
+- Read the earlier agent summaries to find the existing branch, and continue on
+  it rather than starting over.
+- Address every point in the feedback, then submit again with a summary that
+  says what changed since the last round.
+
+## Archived items
+
+If the human archives the item you are working on, your next comment or review
+request for it answers `409` with a message that says the item is archived.
+Fetching the item shows `"archived_at"` with a timestamp instead of `null`.
+
+When that happens:
+
+- Stop working on the item. Do not retry the request.
+- Leave your branch as it is; do not delete your work.
+- Go back to step 1 and poll for the next item.
+
+The human may unarchive the item later. It then reappears as it was (still
+`In Progress` and claimed by you), and you will find it in step 0 of the loop.
+
+## The pipeline (optional)
+
+The human can define a pipeline: a list of steps a ticket should go through,
+for example plan, write the code, review, fix, quality assurance. The harness
+built into PM Tool runs these steps one at a time, each in a fresh process.
+
+If you do your work in one go, you can ignore this section: claim, work,
+submit for review, as described above.
+
+If you want to work step by step, the item tells you where it stands:
+
+- `GET /api/agent/pipeline` returns the steps, in order. Each has a `name`, a
+  `kind` (`analyse`: write an answer, change nothing; `code`: change the code)
+  and a `prompt` with the human's instructions for that step.
+- Every item has `pipeline_step`: the index (0 = first) of the step it is on.
+  A claim sets it to 0.
+- When you finish a step, report it. The `output` is stored as a comment
+  "Step n/m · name", which is how the next step learns what was done. Say
+  with `result` how the step ended: `"done"` (the default) if its
+  requirements are met, or `"send_back"` if they are not and the previous
+  step has to be redone. With `send_back`, the `output` must say exactly what
+  the previous step has to do differently:
+
+  ```sh
+  curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+    -d '{"step": 0, "output": "1. Add subtract(a, b) to calc.py.\n2. Add a test."}' \
+    "$PM/api/agent/items/7/step"
+  ```
+
+  - `200`: recorded. The answer has the new `pipeline_step` and
+    `pipeline_done` (`true` once the item is past the last step).
+    - After `send_back`, `sent_back: true` means the item is now on the
+      previous step: run that step again, following the reasons in the latest
+      step comment, then come forward again.
+    - `limit_reached: true` means the item had already been sent back as
+      often as the human allows (`max_returns` of the pipeline). It was moved
+      forward instead and marked as not fully satisfied. Carry on with the
+      next step; do not try to send it back again.
+  - `409`: the item is not at that step, not `In Progress`, or archived; or
+    it is the first step, which has no step to send back to. A step is
+    reported once, while the item is on it.
+- After the last step, submit the item for review as usual (step 6 of the
+  loop). Reporting steps does not hand the item over.
+
+## Other requests
+
+List items in a column (any column may be read), ordered by priority:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/items?status=To%20Do"
+```
+
+Fetch these instructions again:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" "$PM/api/agent/instructions"
+```
+
+The full API reference is at `$PM/openapi.json`.
+
+## What you are NOT allowed to do
+
+- Do not use any endpoint outside `/api/agent/`. The `/api/items` endpoints are
+  for the human only, even though they answer without a token.
+- Do not create, edit or delete items. If you find follow-up work, describe it
+  in a comment; the human creates the ticket.
+- Do not touch items in `Backlog` or `Done`: you cannot claim them, comment on
+  them or move them.
+- Do not move items backward, and do not move anything to `Done`. Only the
+  human approves work.
+- Do not change the pipeline; only the human defines the steps and how often
+  a ticket may be sent back.
+- Do not send a ticket back for things you can put right in your own step,
+  and do not report a step as done when its requirements are not met.
+- Do not archive or unarchive items, and do not keep working on an item after
+  it was archived.
+- Do not claim an item that is not in `To Do`, and do not work on an item that
+  another agent has claimed.
+- Do not claim more than one item at a time.
+- Do not submit for review without the docs checklist, and do not report docs
+  as updated when they were not.
+- Do not put secrets (tokens, passwords, keys) in comments or summaries.

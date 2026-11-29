@@ -1,0 +1,586 @@
+# Changelog
+
+One entry per completed ticket, newest first. Each entry has the date, the
+ticket id and title, what changed, and the files touched.
+
+## 2026-11-29 · (no ticket id) Tickets belong to a project
+
+Requested directly by the human, not through the board, so there is no ticket
+id: "when I change directory, I should see tickets that are relevant for that
+specific directory only".
+
+What changed:
+
+- Every item has a `project`: the name of a repository folder in the projects
+  folder. The board shows one project at a time; a switcher in the top bar
+  changes it and shows each project's number of open tickets. New and
+  imported tickets go into the project on screen.
+- New endpoint `GET /api/projects`. `GET /api/items` takes `project`;
+  `POST /api/items`, the CSV import and `PATCH /api/items/{id}` take
+  `project` too. A ticket's project cannot be changed while it is In Progress.
+- Card order is kept per project and column.
+- The harness no longer works in one "selected repository". The supervisor
+  takes the most urgent To Do ticket of any project and starts the container
+  in that ticket's project folder, telling it which ticket to do
+  (`HARNESS_TICKET`). Tickets of several projects are worked on one after the
+  other, and the board can show any project meanwhile.
+- `harness_config.repo` now means the current project (what the board
+  shows). The rule that the repository could not be changed while a ticket
+  was in the pipeline is gone, as it is no longer needed. Harness status has
+  `project` instead of `selected_repo`, and `working.project` names the
+  project of the ticket being worked on; the board's status line shows it
+  when that is not the project on screen.
+- UI: "New project" creates a repository folder and switches to it (this was
+  in the harness Settings before); the repository choice left the Settings
+  dialog; a ticket's panel has a Project field.
+- Delivery merges a ticket's branch in the repository of its project.
+- Existing databases are upgraded on startup: existing tickets get the
+  repository their work was done in, else the one selected at that moment.
+- API version is now 1.10.0.
+
+Files touched:
+
+- `db.js` (`project` column and `migrate`, `listItems`, `place`, `insertItem`,
+  `projectCounts`), `server.js` (`nextWork`, `launch`, `projects`,
+  `assertProject`, `projectFor`, item routes, `GET /api/projects`),
+  `harness.py` (`take_ticket`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Done delivers: the ticket's branch is merged
+
+Reported by the human: a ticket was Done, but the project folder still showed
+only the README, because the work was on the ticket's branch.
+
+What changed:
+
+- Moving a ticket to Done now merges its branch (`pm/<id>-...`) into the base
+  branch of the repository it was worked on in. With the base branch checked
+  out, the files appear in the project folder. The ticket gets `merged_at`, a
+  green "merged" badge and a comment by `pm-tool`; the branch is removed.
+- If the merge is refused (it would overwrite uncommitted changes, or it
+  conflicts), nothing is changed and the ticket is not moved to Done (409
+  with the reason).
+- New endpoint `POST /api/items/{id}/merge` and a "Merge the ticket's branch
+  now" button for tickets in Review or Done. New harness setting
+  `merge_on_done` (default on).
+- New item fields `work_repo` (noted at review submission) and `merged_at`.
+- The launcher gained `POST /merge`: a one-off container `pm-repo-merge`
+  (no network, read-only root, only that repository mounted) running a fixed
+  script that finds the branch by ticket number. If the base branch is not
+  checked out, only the branch reference is moved, without a checkout.
+- The review summary mentions that Done merges the branch.
+- API version is now 1.9.0.
+
+Files touched:
+
+- `launcher.js` (`mergeTicket`, `mergeSpec`, `MERGE_SCRIPT`, `runHelper`),
+  `server.js` (move handler, `mergeWork`, `deliver`, `merge_on_done`, the
+  route), `db.js` (`recordWork`, `markMerged`, two columns, `migrate`),
+  `harness.py` (summary text)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Stop looping models; leave sampling to a local server
+
+Reported by the human: a review step looked like it was in a loop. The model
+was repeating the same fifteen lines inside its reasoning, about 131,000
+tokens in one answer, and the harness was waiting for it.
+
+What changed:
+
+- With a local LLM server, Aider no longer forces temperature 0. The harness
+  writes a model settings file with `use_temperature: false`, so the server's
+  own sampling settings apply (`HARNESS_SERVER_SAMPLING`, set by `llmEnv`).
+  Checked against the human's llama.cpp server: the model ran with
+  temperature 0.0 before and 1.0, the server's setting, after.
+- Runaway guard in the harness: a step is stopped when the model keeps
+  printing the same lines (at most 30 different ones among the last 200
+  substantial lines) or when the output exceeds `HARNESS_MAX_OUTPUT_CHARS`
+  (default 600000). It fails like any other step, with that reason.
+- The default "Review the code" step now asks for at most ten findings that
+  can be pointed to in the diff, and report steps are told to be brief and
+  not to speculate.
+
+Files touched:
+
+- `harness.py` (`run_aider`, `aider_command`, `build_prompt`), `server.js`
+  (`llmEnv`, `DEFAULT_PIPELINE`)
+- `.env.example`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Creating a repository selects it
+
+Reported by the human: they created a repository and a ticket from the board
+and nothing happened, because the new repository was only picked in the
+dropdown and still had to be saved.
+
+What changed:
+
+- `POST /api/harness/repos` now also stores the new repository as the one
+  Aider works on, so the harness can start right away. While a ticket is
+  part-way through the pipeline it is only listed, as before, and the board
+  says so.
+
+Files touched:
+
+- `server.js` (`createRepo`), `public/app.js` (`createRepository`)
+- `openapi.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Create repositories from the board
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- A new repository can be created in the harness settings: type a name and
+  press Create. PM Tool makes a new folder in the projects folder, a git
+  repository with a README and a first commit on `main`, lists it and picks
+  it in the dropdown (it is used once the settings are saved).
+- New endpoint `POST /api/harness/repos {name}`. Names: 1 to 64 letters,
+  digits, dots, hyphens or underscores. A name that already exists in the
+  projects folder is refused; nothing existing is ever changed.
+- The launcher does this with a one-off container `pm-repo-init` (its own
+  image, no network, read-only root, no capabilities, the projects folder as
+  the only mount) running a fixed script. The launcher's own mount of the
+  projects folder stays read-only.
+- The image now contains `git`.
+- The repository can no longer be changed while a ticket is part-way through
+  the pipeline (409), since its remaining steps belong to the repository it
+  started in.
+- API version is now 1.8.0.
+
+Files touched:
+
+- `launcher.js` (`createRepo`, `repoInitSpec`, `CREATE_REPO_SCRIPT`,
+  `selfInfo`), `server.js` (`createRepo` and the guard in `setConfig`, the
+  route), `Dockerfile`
+- `public/index.html`, `public/app.js` (`createRepository`), `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Steps can send a ticket back a step
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- Every pipeline step after the first can find its requirements unmet and
+  send the ticket back to the step before it. That step runs again (in a
+  fresh container, with the reasons as its instructions) and the ticket comes
+  forward again, so neighbouring steps loop until the later one is satisfied.
+  Only then does the ticket reach Review.
+- The harness asks each such step to end with `STEP RESULT: DONE` or `STEP
+  RESULT: SEND BACK`; the instructions for that are appended automatically,
+  so custom pipelines need no extra wording. No verdict line means done.
+- A limit ends the loop: `max_returns` of the pipeline, default 3 send-backs
+  per ticket, 0 to 20, 0 switches sending back off. Past the limit a step
+  that is still not satisfied lets the ticket move on, and the ticket is
+  marked `pipeline_unresolved`.
+- New item fields `pipeline_returns` and `pipeline_unresolved`. The step
+  endpoint takes `result` (`done` or `send_back`) and answers with
+  `sent_back` and `limit_reached`. The pipeline endpoints carry
+  `max_returns`.
+- The default steps now state their requirement and when to send back.
+  "Quality assurance" sends the ticket back to "Fix the review findings" when
+  a criterion is not met, instead of only reporting a verdict.
+- UI: the send-back limit in the Pipeline editor, "sent back n×" on the step
+  badge, and a "not all steps satisfied" badge on cards in Review. The
+  review summary says whether the ticket was sent back, and warns if a step
+  was left unsatisfied.
+- Existing databases are upgraded on startup (two new columns). A pipeline
+  saved with 1.6 keeps working and gets the default limit.
+- API version is now 1.7.0.
+
+Files touched:
+
+- `server.js` (step route, `DEFAULT_PIPELINE` prompts, `DEFAULT_MAX_RETURNS`,
+  `validateMaxReturns`, `loadPipeline`), `db.js` (`completeStep`,
+  `claimItem`, `migrate`, two columns), `harness.py` (`wants_send_back`,
+  `build_prompt`, `run_step`, `submit_for_review`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Pipeline of harness steps per ticket
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- A ticket is now worked on in a **pipeline** of steps that the human
+  defines. Default: Plan, Check the plan against the codebase, Write the
+  code, Review the code, Fix the review findings, Quality assurance. A step
+  is of kind `analyse` (the model writes an answer; Aider's ask mode, nothing
+  is changed) or `code` (the model changes the code and the commits are
+  pushed).
+- Every step runs in its own fresh harness container. What a step produced is
+  posted on the ticket as a comment "Step n/m · name"; the comment history
+  and the ticket's branch are all the next step is given.
+- New item field `pipeline_step` (the step an agent-claimed item is on), new
+  endpoints `GET` and `PUT /api/harness/pipeline` (human), `GET
+  /api/agent/pipeline` and `POST /api/agent/items/{id}/step` (agent). Steps
+  are completed in order and once each.
+- The supervisor now also starts the harness for the next step of the ticket
+  it is on (not only for To Do tickets), and no longer repeats a run that
+  ended cleanly without progress or a container that could not be started.
+- The harness reads a report step's answer from Aider's chat history (keeping
+  headings and quotes inside the answer, dropping the model's recorded
+  thinking). A step that fails is retried by Start; completed steps are
+  kept. The first code step must change something; later ones may not.
+- Aider now streams its output, so the Log shows the model writing.
+- UI: **Pipeline** button with an editor (add, remove, reorder steps; name,
+  kind and instructions per step; reset to default), a step badge on cards,
+  and the current step in the harness status. "Time limit per ticket" is now
+  "Time limit per step".
+- Existing databases are upgraded on startup (`items.pipeline_step`).
+- API version is now 1.6.0.
+
+Files touched:
+
+- `harness.py` (rewritten around `run_step`, `submit_for_review`,
+  `answers_in`), `server.js` (`DEFAULT_PIPELINE`, `validatePipeline`,
+  `loadPipeline`, `workKey` and the no-progress guard in
+  `createHarnessControl`, four routes), `db.js` (`completeStep`,
+  `pipeline_step`, `migrate`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Detect and use a local LLM server
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- New harness setting **Local LLM server** (`llm_url`): the address of an LLM
+  server on the human's machine or network. PM Tool detects the kind of
+  server (Ollama, or OpenAI-compatible such as llama.cpp's `llama-server` or
+  LM Studio) and its models, and tells Aider to use it. No model name or API
+  key has to be entered. Optional `llm_model` picks one of several models;
+  the default is the first one reported.
+- The detection result is shown in the settings dialog and in
+  `GET /api/harness` (`llm`). It is refreshed at least every 15 seconds and
+  right before every ticket.
+- If the server does not answer, tickets wait in To Do with the reason shown
+  and work resumes by itself when it is back; no ticket is claimed and failed
+  because the model was off.
+- `localhost` in the address means the human's computer: it is rewritten to
+  `host.docker.internal` for the containers (`LOCALHOST_ALIAS`), and both
+  `pm-tool` and the harness container get that host name.
+- `LLM_URL` in `.env` sets a default address.
+- API version is now 1.5.0.
+
+Files touched:
+
+- `server.js` (`detectLlm`, `llmEnv`, `checkLlm`, `mergeHarnessConfig`,
+  `createHarnessControl`), `launcher.js` (`harnessSpec`: extra host)
+- `public/index.html`, `public/app.js` (`describeLlm`), `public/style.css`
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Harness settings in the board
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- The harness is now set up in the board: a **Settings** button in the Harness
+  box opens a dialog for the repository, model, time limit, base branch,
+  read-only context files, extra Aider arguments, and API keys and provider
+  settings. No `.env` file is needed any more.
+- New endpoints `GET` and `PATCH /api/harness/config`. Settings are stored in
+  the database (`harness_config`) and sent to the launcher at every start, so
+  they apply from the next ticket.
+- The repository is chosen by name from a projects folder
+  (`HARNESS_PROJECTS_DIR`, default: the folder containing the PM tool folder),
+  which is mounted read-only into the launcher. The launcher lists the git
+  repositories directly inside it and refuses to mount anything else: no
+  paths, nested directories or symbolic links. `HARNESS_REPO` in `.env` still
+  works as a pinned default.
+- API keys can be stored and replaced through the API but are never returned.
+- The launcher accepts settings from its caller as environment variables with
+  allowed names only. Image, command, user, network and the projects folder
+  remain host-side settings in `.env`.
+- The state `needs_config` now means "no repository selected, or the launcher
+  refused the last start", and is decided by the server. A refused start is
+  shown and not retried until the settings change.
+- Harness status has new fields `selected_repo`, `default_repo` and
+  `env_names`; `repo` is now the path mounted in the current or last
+  container.
+- API version is now 1.4.0.
+
+Files touched:
+
+- `launcher.js` (`listRepos`, `resolveRepo`, `repos`, `callerEnv`, `Refused`,
+  `harnessSpec`, `start`), `server.js` (`mergeHarnessConfig`, `harnessEnv`,
+  `createHarnessControl`, `launcherClient`, two routes)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Say why waiting tickets are not picked up
+
+Reported by the human: a ticket sat in To Do and nothing happened, because the
+harness was not set up, and the board only said so in small print.
+
+What changed:
+
+- UI: a yellow line under the top bar now states the reason whenever the
+  harness will not pick up waiting tickets by itself (not set up, launcher
+  unreachable, stopped with an error, stopped by the human, Auto-start off,
+  or a start that failed) and what to do about it.
+- The "not set up" message now spells out the steps (create `.env`, set
+  `HARNESS_REPO`, model and key, run `docker compose up -d`).
+
+Files touched:
+
+- `public/index.html`, `public/app.js` (`harnessNotice`), `public/style.css`
+- `launcher.js` (message text)
+- `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) A fresh harness container for every ticket
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- A harness container now does exactly one ticket and exits. The supervisor
+  starts a new container for the next ticket, so every ticket begins with a
+  new filesystem, a new clone and a new Aider process: no files, caches or
+  model conversation from earlier tickets. Before, one container worked
+  through all of To Do.
+- Still one container at a time and tickets in order of urgency. The pause
+  between two tickets is a few seconds; the minimum gap between automatic
+  starts went from 15 to 5 seconds.
+- Pressing Start now does one ticket.
+- The harness log covers one ticket and starts over with the next container.
+- UI: after a finished ticket the status reads "starting the next ticket…"
+  or "idle" instead of "idle (To Do was empty)".
+
+Files touched:
+
+- `harness.py` (`take_ticket`, `main`), `server.js` (`AUTO_START_GAP_MS`)
+- `public/app.js`
+- `openapi.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Aider harness started from the web app
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- PM Tool can run one Aider harness container (`pm-harness`). A supervisor in
+  the server starts it automatically when To Do has tickets; it works them one
+  at a time, most urgent first, and exits when To Do is empty. There is never
+  more than one harness container.
+- New sidecar service `harness-launcher` (`launcher.js`). It alone holds the
+  Docker socket and can only start, stop and inspect that one container, on a
+  private network shared with `pm-tool`. `pm-tool` itself still has no Docker
+  access.
+- New `harness.py`, copied into the Aider container at start: clones the
+  repository from `HARNESS_REPO`, runs Aider per ticket on a branch
+  `pm/<id>-<title>`, pushes the branch into the repository and submits the
+  ticket for review with a summary and a docs checklist derived from the
+  diff. The human's checkout is never touched.
+- Failure policy: if Aider fails, times out, makes no commit or the branch
+  cannot be delivered, the harness comments on the ticket, leaves it In
+  Progress and exits with an error. After an error or a manual stop the
+  harness is held until Start is pressed.
+- New endpoints: `GET /api/harness`, `POST /api/harness/start`, `/stop`,
+  `/auto-start`, `GET /api/harness/logs`.
+- UI: harness box in the top bar (status, Auto-start, Start, Stop, Log) and a
+  log dialog.
+- Configuration through `.env`: `HARNESS_REPO` (required to enable it),
+  `AIDER_*`, provider keys, and optional `HARNESS_*` settings. `pm-tool` gets
+  `LAUNCHER_URL`.
+- Fix: error responses with a 5xx status that the server raises on purpose
+  (launcher unreachable) now carry their message instead of "Internal server
+  error".
+- `npm run codemap` now also lists the functions of Python files.
+- API version is now 1.3.0.
+
+Files touched:
+
+- `launcher.js` (new), `harness.py` (new)
+- `server.js` (`createHarnessControl`, `launcherClient`, the five routes, the
+  error handler)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `scripts/codemap.js`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Board filters
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- New filter bar under the top bar: search text, created from/to, updated
+  from/to, priority up to, and Show (active tickets, archived tickets, or
+  both). Filters combine with AND and apply as you type; "Clear filters"
+  resets them. The bar and the column headers show how many tickets match.
+- The "Show" filter replaces the "Show archived" checkbox added with
+  archiving. Archived tickets are still hidden by default.
+- Filters are a view setting in the browser: no API change, nothing stored,
+  the agent is unaffected. Every page load starts unfiltered.
+- Drag and drop keeps working on a filtered board; the drop position is
+  translated to the full column.
+- Creating or importing tickets that the current filters hide says so in the
+  notice.
+- Layout fix: the open side panel no longer covers the right end of the top
+  bar; the whole page now makes room for it.
+
+Files touched:
+
+- `public/filters.js` (new: `matchesFilters`, `activeFilterCount`,
+  `fullColumnIndex`, `DEFAULT_FILTERS`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `test/server.test.js`
+- `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Archiving tickets
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- Items can be archived and unarchived by the human: new endpoints
+  `POST /api/items/{id}/archive` and `POST /api/items/{id}/unarchive`. Archiving
+  never deletes anything; the item keeps its column, claim, comments and
+  activity. Items have a new field `archived_at` (timestamp or null).
+- Archived items are hidden by default: `GET /api/items` leaves them out unless
+  `?archived=true` (only archived) or `?archived=all` is given.
+- Archived items are frozen: human `move` and `reorder` answer 409. The agent
+  never gets them from `next` or its item list, and its `claim`, `comment` and
+  `review` requests for them answer 409.
+- UI: "Archive" / "Unarchive" button in the side panel; "Show archived"
+  checkbox in the top bar (off on every page load) shows archived cards faded
+  at the bottom of their column, not draggable.
+- Activity log has two new actions, `archived` and `unarchived`.
+- Existing databases are upgraded automatically on startup (`migrate` in
+  `db.js`): the `archived_at` column is added and the `activity` table is
+  rebuilt with its rows to accept the new actions.
+- API version is now 1.2.0.
+
+Files touched:
+
+- `db.js` (`migrate`, `archiveItem`, `unarchiveItem`, `listItems`, `nextItem`,
+  `place`, `claimItem`, `submitReview`), `server.js` (`assertNotArchived`,
+  `archivedFilter`, the two routes)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Bulk import of items from CSV
+
+Requested directly by the human, not through the board, so there is no ticket
+id.
+
+What changed:
+
+- New endpoint `POST /api/items/import` with body `{"csv": "<text>"}`: creates
+  one Backlog item per CSV row. Header row required; columns `title`
+  (required), `description`, `acceptance_criteria`, `priority`; comma,
+  semicolon or tab separated; quoted fields supported; at most 1000 rows.
+- The import is all or nothing: invalid rows answer 422 with every problem and
+  its line number, and nothing is created.
+- UI: "Import CSV" button in the top bar opens a dialog to paste CSV text or
+  cells copied from a spreadsheet. Errors are shown in the dialog and the text
+  is kept for correction. No file upload.
+- Only the human API can import; the agent API is unchanged.
+- API version is now 1.1.0.
+
+Files touched:
+
+- `server.js` (`parseCsv`, `importRows`, the route), `db.js` (`createItems`,
+  `insertItem`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CHANGELOG.md`
+
+## 2026-11-29 · (no ticket id) Initial build
+
+The project predates its own board, so this entry has no ticket id.
+
+What changed:
+
+- Kanban board with five columns (Backlog, To Do, In Progress, Review, Done)
+  and server-enforced workflow: the human may make any move, a rejection
+  (Review -> To Do) requires a comment, the agent may only claim (To Do -> In
+  Progress) and submit for review (In Progress -> Review). Refused moves
+  answer 409.
+- Items with title, description, acceptance criteria, status, priority,
+  position and `claimed_by`; comments; an activity log of every status change,
+  comment, creation and edit.
+- Atomic claim through a single conditional UPDATE. `claimed_by` is cleared
+  whenever an item leaves In Progress.
+- Human API under `/api/items` (CRUD, move, reorder, comments, no auth) and
+  agent API under `/api/agent` (next, items, item, claim, comment, review,
+  instructions) behind a static bearer token from `AGENT_TOKEN`, generated and
+  stored in the database when unset.
+- Review submissions must carry a docs checklist (`docs_updated`, `docs_files`,
+  `docs_skipped_reason`), validated with 422. The checklist is shown on cards
+  in Review, and the review panel has a "Docs checked" reminder checkbox.
+- Browser UI: drag and drop, side panel for editing, comments and activity,
+  rejection dialog, error toasts, polling every 3 seconds, light and dark
+  theme, all text rendered with `textContent`.
+- API documentation: hand-maintained `openapi.json` served at `/openapi.json`
+  and rendered by a self-contained page at `/docs`.
+- `npm run codemap` generates the file tree and symbol table in
+  `docs/CODEMAP.md`.
+- Docker image and Compose setup: non-root, read-only filesystem, loopback-only
+  port, named volume `pm-data`, network `agent-net`, healthcheck on `/healthz`.
+- Tests with `node:test` for transitions per actor, concurrent claims, the
+  rejection comment, next-item order, token enforcement and review payload
+  validation.
+
+Files touched (all new):
+
+- `server.js`, `db.js`, `package.json`, `package-lock.json`
+- `public/index.html`, `public/app.js`, `public/style.css`, `public/docs.html`
+- `openapi.json`, `AGENT_API.md`
+- `scripts/codemap.js`, `test/server.test.js`
+- `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`, `.gitignore`
+- `README.md`, `docs/CODEMAP.md`, `docs/TECHNICAL.md`, `docs/USER_GUIDE.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`

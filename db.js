@@ -1,0 +1,482 @@
+// Storage layer: schema, queries and the atomic state-changing operations.
+// Uses Node's built-in node:sqlite (synchronous), so every function here runs
+// to completion without yielding to another request.
+import { DatabaseSync } from 'node:sqlite';
+
+export const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
+
+const ACTIVITY_TABLE = `
+CREATE TABLE IF NOT EXISTS activity (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id     INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+  actor       TEXT    NOT NULL,
+  action      TEXT    NOT NULL
+              CHECK (action IN ('created', 'edited', 'status', 'comment', 'archived', 'unarchived')),
+  from_status TEXT,
+  to_status   TEXT,
+  detail      TEXT,
+  created_at  TEXT    NOT NULL
+)`;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS items (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  title               TEXT    NOT NULL CHECK (length(title) > 0),
+  description         TEXT    NOT NULL DEFAULT '',
+  acceptance_criteria TEXT    NOT NULL DEFAULT '',
+  status              TEXT    NOT NULL DEFAULT 'Backlog'
+                      CHECK (status IN ('Backlog', 'To Do', 'In Progress', 'Review', 'Done')),
+  priority            INTEGER NOT NULL DEFAULT 3,
+  position            INTEGER NOT NULL DEFAULT 0,
+  claimed_by          TEXT    CHECK (claimed_by IS NULL OR status = 'In Progress'),
+  docs_updated        INTEGER CHECK (docs_updated IN (0, 1)),
+  docs_files          TEXT    NOT NULL DEFAULT '[]',
+  docs_skipped_reason TEXT,
+  created_at          TEXT    NOT NULL,
+  updated_at          TEXT    NOT NULL,
+  archived_at         TEXT,
+  pipeline_step       INTEGER,
+  pipeline_returns    INTEGER NOT NULL DEFAULT 0,
+  pipeline_unresolved INTEGER NOT NULL DEFAULT 0,
+  work_repo           TEXT,
+  merged_at           TEXT,
+  project             TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id    INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+  author     TEXT    NOT NULL,
+  body       TEXT    NOT NULL,
+  created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comments_by_item ON comments (item_id, id);
+
+${ACTIVITY_TABLE};
+CREATE INDEX IF NOT EXISTS activity_by_item ON activity (item_id, id);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project'];
+
+// Upgrades a database created by an earlier version. Every step looks at the
+// actual schema first, so running it on a current database changes nothing.
+function migrate(db) {
+  // 1.2: items.archived_at
+  const itemColumns = db.prepare('PRAGMA table_info(items)').all();
+  if (!itemColumns.some((column) => column.name === 'archived_at')) {
+    db.exec('ALTER TABLE items ADD COLUMN archived_at TEXT');
+  }
+
+  // 1.6: items.pipeline_step
+  if (!itemColumns.some((column) => column.name === 'pipeline_step')) {
+    db.exec('ALTER TABLE items ADD COLUMN pipeline_step INTEGER');
+  }
+  // 1.7: how often the pipeline sent an item back a step, and whether a step was left unsatisfied
+  if (!itemColumns.some((column) => column.name === 'pipeline_returns')) {
+    db.exec('ALTER TABLE items ADD COLUMN pipeline_returns INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE items ADD COLUMN pipeline_unresolved INTEGER NOT NULL DEFAULT 0');
+  }
+  // 1.9: where an item's work was done, and when its branch was merged
+  if (!itemColumns.some((column) => column.name === 'work_repo')) {
+    db.exec('ALTER TABLE items ADD COLUMN work_repo TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN merged_at TEXT');
+  }
+  // 1.10: every item belongs to a project (a repository folder). Items that
+  // exist already go to the repository their work was done in, else to the
+  // repository that was selected when the upgrade happened.
+  if (!itemColumns.some((column) => column.name === 'project')) {
+    db.exec("ALTER TABLE items ADD COLUMN project TEXT NOT NULL DEFAULT ''");
+    let selected = '';
+    try {
+      selected = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'harness_config'").get()?.value ?? '{}').repo ?? '';
+    } catch {
+      // No readable settings: existing items stay without a project.
+    }
+    db.prepare("UPDATE items SET project = COALESCE(NULLIF(work_repo, ''), ?)").run(String(selected));
+  }
+
+  // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
+  // change a CHECK constraint in place, so the table is rebuilt with its rows.
+  const activity = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'activity'").get();
+  if (!activity.sql.includes("'archived'")) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        ALTER TABLE activity RENAME TO activity_old;
+        ${ACTIVITY_TABLE};
+        INSERT INTO activity (id, item_id, actor, action, from_status, to_status, detail, created_at)
+          SELECT id, item_id, actor, action, from_status, to_status, detail, created_at FROM activity_old;
+        DROP TABLE activity_old;
+        CREATE INDEX activity_by_item ON activity (item_id, id);
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+
+/** Opens (and if needed creates) the database and returns the store API. */
+export function openDb(path = './data.db') {
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec(SCHEMA);
+  migrate(db);
+
+  const statements = new Map();
+  function q(sql) {
+    let statement = statements.get(sql);
+    if (!statement) statements.set(sql, (statement = db.prepare(sql)));
+    return statement;
+  }
+
+  function now() {
+    return new Date().toISOString();
+  }
+
+  function tx(fn) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function toItem(row) {
+    if (!row) return undefined;
+    return {
+      ...row,
+      docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
+      docs_files: JSON.parse(row.docs_files),
+      pipeline_unresolved: row.pipeline_unresolved === 1,
+    };
+  }
+
+  function logActivity(itemId, actor, action, { from = null, to = null, detail = null } = {}) {
+    q(`INSERT INTO activity (item_id, actor, action, from_status, to_status, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(itemId, actor, action, from, to, detail, now());
+  }
+
+  function insertComment(itemId, author, body) {
+    const created_at = now();
+    const { lastInsertRowid } = q(
+      'INSERT INTO comments (item_id, author, body, created_at) VALUES (?, ?, ?, ?)',
+    ).run(itemId, author, body, created_at);
+    q('UPDATE items SET updated_at = ? WHERE id = ?').run(created_at, itemId);
+    const excerpt = body.length > 120 ? `${body.slice(0, 117)}...` : body;
+    logActivity(itemId, author, 'comment', { detail: excerpt });
+    return { id: Number(lastInsertRowid), item_id: itemId, author, body, created_at };
+  }
+
+  // Puts the item at `index` among the active (not archived) items of its
+  // column in its project (end of the column when index is not an integer)
+  // and renumbers them 0..n-1. Archived items keep whatever position they had.
+  function place(id, status, index) {
+    const ids = q(
+      `SELECT id FROM items
+        WHERE status = ? AND id != ? AND archived_at IS NULL AND project = (SELECT project FROM items WHERE id = ?)
+        ORDER BY position, id`,
+    )
+      .all(status, id, id)
+      .map((row) => row.id);
+    const at = Number.isInteger(index) ? Math.max(0, Math.min(index, ids.length)) : ids.length;
+    ids.splice(at, 0, id);
+    ids.forEach((itemId, position) => {
+      q('UPDATE items SET position = ? WHERE id = ?').run(position, itemId);
+    });
+  }
+
+  function getItem(id) {
+    return toItem(q('SELECT * FROM items WHERE id = ?').get(id));
+  }
+
+  function getComments(id) {
+    return q('SELECT * FROM comments WHERE item_id = ? ORDER BY id').all(id).map((row) => ({ ...row }));
+  }
+
+  /** Item plus its comment history; `activity: true` also adds the activity log. */
+  function getItemDetail(id, { activity = false } = {}) {
+    const item = getItem(id);
+    if (!item) return undefined;
+    item.comments = getComments(id);
+    if (activity) {
+      item.activity = q('SELECT * FROM activity WHERE item_id = ? ORDER BY id')
+        .all(id)
+        .map((row) => ({ ...row }));
+    }
+    return item;
+  }
+
+  /**
+   * Board order (position) by default; `byPriority` gives the agent's pick
+   * order. `archived` is 'active' (default: archived items are left out),
+   * 'only' or 'all'.
+   */
+  function listItems({ status, byPriority = false, archived = 'active', project } = {}) {
+    const where = [];
+    const params = [];
+    if (status) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    if (project !== undefined) {
+      where.push('project = ?');
+      params.push(project);
+    }
+    if (archived === 'active') where.push('archived_at IS NULL');
+    if (archived === 'only') where.push('archived_at IS NOT NULL');
+    const order = byPriority ? 'priority, position, id' : 'position, id';
+    return q(`SELECT * FROM items ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`)
+      .all(...params)
+      .map(toItem);
+  }
+
+  /** The To Do item the agent should take next: lowest priority number, then top of the column. */
+  function nextItem() {
+    const row = q(
+      "SELECT id FROM items WHERE status = 'To Do' AND archived_at IS NULL ORDER BY priority, position, id LIMIT 1",
+    ).get();
+    return row ? getItemDetail(row.id) : undefined;
+  }
+
+  // New items always go to the bottom of Backlog of their project. Call inside a transaction.
+  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '' }, actor) {
+    const t = now();
+    const { lastInsertRowid } = q(
+      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, position, created_at, updated_at)
+       VALUES (?, ?, ?, 'Backlog', ?, ?,
+               (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Backlog' AND project = ?), ?, ?)`,
+    ).run(title, description, acceptance_criteria, priority, project, project, t, t);
+    const id = Number(lastInsertRowid);
+    logActivity(id, actor, 'created', { to: 'Backlog' });
+    return getItem(id);
+  }
+
+  function createItem(fields, actor = 'human') {
+    return tx(() => insertItem(fields, actor));
+  }
+
+  /** Bulk create in one transaction: either every item is created or none. */
+  function createItems(list, actor = 'human') {
+    return tx(() => list.map((fields) => insertItem(fields, actor)));
+  }
+
+  /** Updates the editable fields that actually differ. Returns the item, or undefined if missing. */
+  function updateItem(id, fields, actor = 'human') {
+    return tx(() => {
+      const item = getItem(id);
+      if (!item) return undefined;
+      const changed = EDITABLE.filter((key) => fields[key] !== undefined && fields[key] !== item[key]);
+      if (changed.length === 0) return item;
+      q(`UPDATE items SET ${changed.map((key) => `${key} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(
+        ...changed.map((key) => fields[key]),
+        now(),
+        id,
+      );
+      // In another project the item joins the bottom of its column there.
+      if (changed.includes('project')) place(id, item.status);
+      logActivity(id, actor, 'edited', { detail: changed.join(', ') });
+      return getItem(id);
+    });
+  }
+
+  function deleteItem(id) {
+    return q('DELETE FROM items WHERE id = ?').run(id).changes > 0;
+  }
+
+  /**
+   * Admin (human) move and/or reorder. No workflow rules are checked here;
+   * server.js decides whether the move is allowed. Any status change clears
+   * claimed_by: only the agent's claim sets it, so it can only be non-null
+   * while the item is In Progress.
+   */
+  function moveItem(id, to, { actor = 'human', index, comment } = {}) {
+    return tx(() => {
+      const item = getItem(id);
+      if (!item) return undefined;
+      if (item.status !== to) {
+        q('UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, updated_at = ? WHERE id = ?').run(to, now(), id);
+        logActivity(id, actor, 'status', { from: item.status, to });
+        place(id, to, index);
+      } else if (Number.isInteger(index)) {
+        place(id, to, index);
+      }
+      if (comment) insertComment(id, actor, comment);
+      return getItem(id);
+    });
+  }
+
+  /**
+   * Atomic claim (To Do -> In Progress). The single conditional UPDATE is the
+   * whole check: whoever changes the row wins, everyone else gets false.
+   */
+  function claimItem(id, agent) {
+    return tx(() => {
+      const { changes } = q(
+        `UPDATE items
+            SET status = 'In Progress', claimed_by = ?, updated_at = ?,
+                pipeline_step = 0, pipeline_returns = 0, pipeline_unresolved = 0,
+                position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
+          WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
+      ).run(agent, now(), id);
+      if (changes === 0) return false;
+      logActivity(id, agent, 'status', { from: 'To Do', to: 'In Progress', detail: `claimed by ${agent}` });
+      return true;
+    });
+  }
+
+  /**
+   * In Progress -> Review, again as one conditional UPDATE. Stores the docs
+   * checklist on the item and the summary as a comment by the claiming agent.
+   */
+  function submitReview(id, { summary, docs_updated, docs_files, docs_skipped_reason }) {
+    return tx(() => {
+      const before = getItem(id);
+      const { changes } = q(
+        `UPDATE items
+            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, updated_at = ?,
+                docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
+                position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
+          WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`,
+      ).run(now(), docs_updated ? 1 : 0, JSON.stringify(docs_files), docs_skipped_reason, id);
+      if (changes === 0) return false;
+      const author = before.claimed_by ?? 'agent';
+      const detail = docs_updated
+        ? `docs updated: ${docs_files.join(', ')}`
+        : `docs NOT updated: ${docs_skipped_reason}`;
+      logActivity(id, author, 'status', { from: 'In Progress', to: 'Review', detail });
+      insertComment(id, author, summary);
+      return true;
+    });
+  }
+
+  /**
+   * Records the outcome of pipeline step `step` of an In Progress item: stores
+   * the step's result as a comment and puts the item on step `next` (the
+   * following step, or the previous one if the step sent the ticket back).
+   * `returned` counts a send-back; `unresolved` marks that a step was not
+   * satisfied but the ticket moved on anyway. One conditional UPDATE, so a
+   * step can be reported only once and only while the item is on it. Returns
+   * false if the item is not at that step.
+   */
+  function completeStep(id, step, author, body, { next = step + 1, returned = false, unresolved = false } = {}) {
+    return tx(() => {
+      const { changes } = q(
+        `UPDATE items
+            SET pipeline_step = ?, pipeline_returns = pipeline_returns + ?,
+                pipeline_unresolved = MAX(pipeline_unresolved, ?), updated_at = ?
+          WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND COALESCE(pipeline_step, 0) = ?`,
+      ).run(next, returned ? 1 : 0, unresolved ? 1 : 0, now(), id, step);
+      if (changes === 0) return false;
+      insertComment(id, author, body);
+      return true;
+    });
+  }
+
+  /**
+   * Notes in which repository an item's work was done ('' = the repository
+   * pinned on the host), when it is submitted for review. New work is not
+   * merged yet.
+   */
+  function recordWork(id, repo) {
+    q('UPDATE items SET work_repo = ?, merged_at = NULL WHERE id = ?').run(repo, id);
+  }
+
+  /** Marks an item's branch as merged into the base branch and says so on the item. */
+  function markMerged(id, author, body) {
+    return tx(() => {
+      q('UPDATE items SET merged_at = ? WHERE id = ?').run(now(), id);
+      insertComment(id, author, body);
+      return getItem(id);
+    });
+  }
+
+  /**
+   * Archiving hides an item from the board and from the agent without
+   * deleting anything: status, claim, comments and activity stay as they are.
+   * Already archived: returns the item unchanged.
+   */
+  function archiveItem(id, actor = 'human') {
+    return tx(() => {
+      const t = now();
+      const { changes } = q('UPDATE items SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL').run(t, t, id);
+      if (changes > 0) logActivity(id, actor, 'archived');
+      return getItem(id);
+    });
+  }
+
+  /** Brings an archived item back, at the bottom of the column it was in. */
+  function unarchiveItem(id, actor = 'human') {
+    return tx(() => {
+      const { changes } = q('UPDATE items SET archived_at = NULL, updated_at = ? WHERE id = ? AND archived_at IS NOT NULL').run(now(), id);
+      if (changes > 0) {
+        place(id, getItem(id).status);
+        logActivity(id, actor, 'unarchived');
+      }
+      return getItem(id);
+    });
+  }
+
+  function addComment(id, author, body) {
+    return tx(() => insertComment(id, author, body));
+  }
+
+  /** How many items each project has: { name: { total, open } }; open = not archived and not Done. */
+  function projectCounts() {
+    const rows = q(
+      `SELECT project, COUNT(*) AS total, SUM(archived_at IS NULL AND status != 'Done') AS open FROM items GROUP BY project`,
+    ).all();
+    return Object.fromEntries(rows.map((row) => [row.project, { total: row.total, open: row.open }]));
+  }
+
+  function getSetting(key) {
+    return q('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  }
+
+  function setSetting(key, value) {
+    q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(
+      key,
+      value,
+    );
+  }
+
+  function close() {
+    statements.clear();
+    db.close();
+  }
+
+  return {
+    getItem,
+    getItemDetail,
+    listItems,
+    nextItem,
+    createItem,
+    createItems,
+    updateItem,
+    deleteItem,
+    moveItem,
+    claimItem,
+    submitReview,
+    completeStep,
+    recordWork,
+    markMerged,
+    archiveItem,
+    unarchiveItem,
+    addComment,
+    projectCounts,
+    getSetting,
+    setSetting,
+    close,
+  };
+}

@@ -1,0 +1,843 @@
+# Technical documentation
+
+## Architecture
+
+The board is one Node.js process with one SQLite file and no build step. Two
+more pieces exist only to run the agent on demand: a launcher sidecar and the
+Aider harness container it starts (see "Aider harness").
+
+```text
+  browser (board UI) ----\                         +---------------------+
+                          >--- HTTP, port 8000 --->| server.js (Express) |
+  coding agent ----------/                         |   routes, rules     |
+                                                   +----------+----------+
+                                                              |
+                                                   +----------v----------+
+                                                   | db.js (node:sqlite) |
+                                                   +----------+----------+
+                                                              |
+                                                       DB_PATH (SQLite, WAL)
+```
+
+- `server.js` owns HTTP: routing, input validation, the agent token check, the
+  workflow rules and error responses. It also serves the static UI.
+- `db.js` owns storage: the schema and every read and write. Each state change
+  is one function that runs in one transaction.
+- `public/` is the UI: static HTML, CSS and vanilla JavaScript. It talks only
+  to `/api/items` and learns about agent activity by polling every 3 seconds.
+  Filtering what the board shows happens in the browser (see "Board
+  filters").
+- The agent is any HTTP client that follows `AGENT_API.md`. The built-in
+  one is `harness.py`, which drives Aider.
+- `launcher.js` is a separate process (the `harness-launcher` service) that
+  holds the Docker socket and starts that agent's container when `server.js`
+  asks for it.
+
+Runtime: Node.js 26.13.1, ES modules, plain JavaScript. The only dependency is
+Express 5.
+
+## Data model
+
+SQLite, created on startup with `CREATE TABLE IF NOT EXISTS`. Foreign keys are
+enabled; journal mode is WAL. Timestamps are ISO 8601 UTC strings.
+
+A database created by an earlier version is upgraded on startup by `migrate`
+in `db.js`. Each step inspects the actual schema and does nothing if the
+database is already current. The steps so far: add `items.archived_at` and
+rebuild `activity` (keeping all rows and ids) so its CHECK constraint accepts
+the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
+(1.6), add `items.pipeline_returns` and `items.pipeline_unresolved` (1.7), and
+add `items.work_repo` and `items.merged_at` (1.9), and add `items.project`
+(1.10), filling it for existing items with the repository their work was done
+in, else the repository selected at the time of the upgrade.
+
+### `items`
+
+| Column | Type | Constraints | Meaning |
+| --- | --- | --- | --- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT | Ticket id |
+| `title` | TEXT | NOT NULL, not empty | At most 200 characters (checked by the API) |
+| `description` | TEXT | NOT NULL, default `''` | Markdown |
+| `acceptance_criteria` | TEXT | NOT NULL, default `''` | Markdown |
+| `status` | TEXT | NOT NULL, default `'Backlog'`, CHECK one of the five columns | Current column |
+| `priority` | INTEGER | NOT NULL, default 3 | Lower = more important |
+| `position` | INTEGER | NOT NULL, default 0 | Order within the column among items that are not archived, 0 = top |
+| `claimed_by` | TEXT | CHECK (`claimed_by IS NULL OR status = 'In Progress'`) | Agent working on the item |
+| `docs_updated` | INTEGER | NULL, 0 or 1 | Docs checklist of the last review submission; NULL if never submitted |
+| `docs_files` | TEXT | NOT NULL, default `'[]'` | JSON array of doc file paths from the last submission |
+| `docs_skipped_reason` | TEXT | nullable | Reason given when `docs_updated` is 0 |
+| `created_at`, `updated_at` | TEXT | NOT NULL | `updated_at` changes on edits, moves, comments, archiving and unarchiving |
+| `archived_at` | TEXT | nullable | When the item was archived; NULL while it is not archived |
+| `pipeline_step` | INTEGER | nullable | Index of the pipeline step an item claimed by an agent is on; NULL otherwise |
+| `pipeline_returns` | INTEGER | NOT NULL, default 0 | How often the pipeline sent the item back a step since its last claim |
+| `pipeline_unresolved` | INTEGER | NOT NULL, default 0 | 1 if a step was not satisfied but the send-back limit was used up, so the item moved on; reset by a claim. A boolean in the API |
+| `work_repo` | TEXT | nullable | Repository the item's work was done in, noted when an agent submits it for review: a name from the projects folder, or `''` for the repository pinned on the host |
+| `merged_at` | TEXT | nullable | When the item's branch was merged into the base branch; reset by a new review submission |
+| `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
+
+Index: `items_by_column (status, position)`.
+
+In the API, `docs_updated` is `true`, `false` or `null` and `docs_files` is an
+array.
+
+### `comments`
+
+| Column | Type | Constraints |
+| --- | --- | --- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
+| `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
+| `author` | TEXT | NOT NULL: `human` or an agent name |
+| `body` | TEXT | NOT NULL |
+| `created_at` | TEXT | NOT NULL |
+
+### `activity`
+
+| Column | Type | Constraints |
+| --- | --- | --- |
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
+| `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
+| `actor` | TEXT | NOT NULL: `human` or an agent name |
+| `action` | TEXT | NOT NULL, CHECK one of `created`, `edited`, `status`, `comment`, `archived`, `unarchived` |
+| `from_status`, `to_status` | TEXT | set for `status`; `to_status` also for `created` |
+| `detail` | TEXT | edited field names, comment excerpt, claiming agent, or docs checklist |
+| `created_at` | TEXT | NOT NULL |
+
+Every status change and every comment writes one row, in the same transaction
+as the change itself. Item creation, field edits, archiving and unarchiving
+are logged too.
+
+### `settings`
+
+Key/value table.
+
+| Key | Value |
+| --- | --- |
+| `agent_token` | The agent token, when it was generated by the app |
+| `harness_auto_start` | `1` or `0`; absent means on |
+| `harness_pipeline` | JSON `{steps, max_returns}`: the pipeline steps (`name`, `kind`, `prompt`) and the send-back limit. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `base_branch`, `read_files`, `aider_args`, `timeout_minutes` and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+
+## API design
+
+Full reference: `openapi.json`, rendered at `/docs`.
+
+- JSON in and out. Errors are always `{"error": "message"}`.
+- Status codes: 400 malformed request (bad id, invalid JSON), 401 missing or
+  wrong agent token, 404 unknown item or route, 409 the workflow does not
+  allow the move, 422 a field is missing or invalid.
+- Two surfaces with different rights:
+  - `/api/items` for the human and the UI: CRUD, `import`, `move`, `reorder`,
+    `merge`, `archive`, `unarchive`, `comments`. No auth. Comments and moves are attributed to `human`.
+  - `/api/agent` for the agent: `next`, `items`, `items/:id`, `claim`,
+    `comment`, `step`, `review`, `pipeline`, `instructions`. Bearer token. There are deliberately
+    no edit, delete or general move routes.
+- `GET /api/items/:id` returns the item with `comments` and `activity`. The
+  agent's single-item responses return the item with `comments`.
+- `GET /api/items` is ordered by position (board order). `GET /api/agent/items`
+  is ordered by priority, then position (the order the agent works in).
+- `GET /api/items` leaves archived items out by default; `?archived=true`
+  returns only archived items and `?archived=all` returns both. The agent's
+  list has no such switch.
+- System routes without auth: `/healthz`, `/openapi.json`, `/docs`.
+
+### CSV import
+
+`POST /api/items/import` takes `{"csv": "<text>"}` and creates one Backlog item
+per row. There is no file upload; the UI sends the text pasted into its import
+dialog.
+
+- Parsing and validation happen on the server (`parseCsv` and `importRows` in
+  `server.js`), so the UI and API clients get identical behaviour.
+- The first record is the header row. Allowed columns: `title` (required),
+  `description`, `acceptance_criteria`, `priority`, in any order. Header names
+  are lower-cased and spaces or hyphens become underscores. Unknown or
+  duplicate columns are refused, so a misspelled header cannot silently drop
+  data.
+- The separator is whichever of comma, semicolon and tab occurs most often in
+  the header row; pasted spreadsheet cells are tab-separated. Quoting follows
+  RFC 4180: double quotes around a field, `""` for a literal quote, separators
+  and line breaks allowed inside quotes. LF and CRLF line ends and a leading
+  byte order mark are accepted. Blank lines are skipped.
+- Each row goes through the same field validation as `POST /api/items`. An
+  empty or missing priority means the default.
+- All or nothing: every row is validated before anything is written, problems
+  are reported together with the line each record starts on (422, at most 20
+  listed), and `db.createItems` inserts all rows in one transaction. Each
+  created item gets its own `created` activity entry.
+- Limits: 1000 rows per request, within the 1 MB body limit.
+- Imported items always start in Backlog; there is no status column and no
+  agent import route.
+
+### Projects
+
+Every item has a `project`: the name of a git repository folder directly
+inside the projects folder, or `''` for none. Projects are not stored in a
+table of their own; `GET /api/projects` lists the folders the launcher sees
+together with the project names that items carry, each with its item counts.
+
+- The current project is the setting `harness_config.repo`, changed with
+  `PATCH /api/harness/config {"repo": name}`. It decides only what the board
+  shows and where new items go (`POST /api/items` and the CSV import default
+  to it). Changing it moves nothing.
+- `GET /api/items?project=name` returns one project's items; the board always
+  passes the current project. Without the parameter, all items are returned.
+- `position` orders items within one column of one project: `place` in
+  `db.js` renumbers only the items that share both.
+- `PATCH /api/items/:id {"project": name}` moves an item to another project,
+  at the bottom of its column there. It is refused (409) while the item is In
+  Progress, because its branch is in the old project's repository. A project
+  named in any request must exist (422).
+- The harness is independent of the current project: the supervisor picks the
+  next piece of work across all projects and starts the container in that
+  item's project folder (see "Supervisor"). An item without a project can only
+  be worked on if a repository is pinned with `HARNESS_REPO` in the host's
+  `.env`.
+- Delivery merges an item's branch in the repository of its project.
+- A project whose folder has disappeared keeps its items and stays in the
+  list with `exists: false`; the launcher refuses to start in it.
+
+### Archiving
+
+Archiving hides an item without deleting it. It is a flag on the item
+(`archived_at`), independent of the workflow status: an archived item keeps
+its column, claim, comments, docs checklist and activity log.
+
+- `POST /api/items/:id/archive` sets `archived_at`; `POST
+  /api/items/:id/unarchive` clears it and puts the item at the bottom of its
+  column. Both are human-only, allowed in every column, take no body, log an
+  activity entry, and are idempotent (repeating them changes and logs
+  nothing).
+- Hidden by default: `GET /api/items` omits archived items unless asked, and
+  the board only requests them when its "Show" filter asks for archived
+  tickets.
+- Frozen while archived: `move` and `reorder` answer 409. The human can still
+  read, edit, comment on and delete the item.
+- Invisible to the agent's workflow: `next` and the agent list skip archived
+  items, and `claim`, `comment` and `review` answer 409 with a message telling
+  the agent to stop. The agent can still read the item by id and sees
+  `archived_at`.
+- Archiving an In Progress item keeps `claimed_by`, so unarchiving restores
+  the item exactly as it was and the agent can resume.
+- Ordering ignores archived items: positions are renumbered among the active
+  items of a column only.
+
+### Board filters
+
+The filter bar narrows down which tickets the board shows. It is a view
+setting in the browser only: no API was added for it, nothing is stored, and
+the agent is unaffected.
+
+- The board fetches the item list as before and filters it in the browser with
+  `matchesFilters` from `public/filters.js`. That module has no DOM access, so
+  the test suite imports and tests it directly.
+- Filters, all combined with AND: text (every word must occur in the id as
+  `#n`, title, description, acceptance criteria or claiming agent,
+  case-insensitive), created from/to, updated from/to, priority up to, and
+  archived state (active, archived, all).
+- Date filters are whole days in the browser's time zone and include both end
+  days: a ticket matches if its timestamp is at or after local midnight of the
+  from day and before local midnight after the to day.
+- The archived filter also selects what is fetched: `GET /api/items` for
+  active, `?archived=true` for archived, `?archived=all` for both. Archived
+  tickets are therefore not transferred unless asked for.
+- Drag and drop on a filtered board: the drop slot among the visible cards is
+  translated into a position in the whole column by `fullColumnIndex`, so the
+  card lands directly beside the visible card it was dropped next to.
+- The "next" badge is computed from all active To Do items, not the filtered
+  ones, so it always matches what the agent will take.
+- Filter state lives in memory. A page load starts with the defaults.
+
+## Aider harness
+
+PM Tool can run the agent itself with Aider: one container at a time, and a
+new container for every ticket. Three parts cooperate.
+
+```text
+  pm-tool (server.js)                harness-launcher (launcher.js)        pm-harness (harness.py + aider)
+  supervisor: every 3 s      HTTP    holds /var/run/docker.sock    Docker  image HARNESS_IMAGE
+  "To Do has tickets and   -------->  start / stop / status / logs ------> /repo = HARNESS_REPO
+   no harness is running?"  control-  of exactly one container     API     network agent-net
+           ^                  net                                                  |
+           +-------------------- agent API, bearer token, http://pm-tool:8000 -----+
+```
+
+### Supervisor (in `server.js`)
+
+`createHarnessControl` asks the launcher for the harness state every 3 seconds
+and decides whether to start it.
+
+- Auto-start condition: auto-start is on (setting `harness_auto_start`,
+  default on), there is work, the harness is `idle` or `exited` with code 0,
+  and the last start was at least 5 seconds ago. "Work" (`nextWork`) is the
+  ticket the harness is in the middle of (an In Progress item claimed by the
+  harness's agent name), else the most urgent To Do item of any project that
+  is not archived and has a folder to be worked on in.
+- The container is started for that one item: the launcher is given the
+  item's project as the repository to mount, and the harness is told the item
+  in `HARNESS_TICKET`. So tickets of different projects are worked on one
+  after the other, each in its own folder.
+- A harness container does one pipeline step and exits with code 0, so this
+  same rule is what walks a ticket through the pipeline and then on to the
+  next ticket: each tick that finds the last container finished and work
+  waiting starts the next one. Between two steps there is a pause of a few
+  seconds (one tick).
+- No-progress guard: every automatic start remembers what it was for
+  (`workKey`: the ticket and its step, or the next To Do ticket and its last
+  change). If the container then ends cleanly, or cannot be started at all,
+  and the work is still exactly the same, nothing is started again; the state
+  becomes `needs_config` with the reason until the human presses Start. A run
+  that achieves nothing can therefore happen once, not in a loop.
+- Hold: a harness that `exited` with a non-zero code (ticket failure,
+  configuration problem, or a manual stop) is never started automatically.
+  Only `POST /api/harness/start` starts it again. This bounds the cost of a
+  ticket that cannot be completed to one attempt.
+- Readiness: if tickets wait in To Do but none of them has a folder (no
+  project, and nothing pinned in `.env`), or after the launcher refused a
+  start, the state is `needs_config` with the reason and nothing is started.
+  Saving settings or pressing Start clears a refusal.
+- New projects: `POST /api/harness/repos {name}` validates the name, asks the
+  launcher to create the repository and makes it the current project.
+- Settings: `GET` and `PATCH /api/harness/config` read and change
+  `harness_config`. Values of variables whose name contains KEY, TOKEN, SECRET
+  or PASSWORD are never returned. A change applies from the next start.
+- Local LLM server: if `llm_url` is set, `detectLlm` asks that server for its
+  models, `GET /api/tags` (Ollama) and otherwise `GET /v1/models`
+  (OpenAI-compatible: llama.cpp, LM Studio, vLLM). The result is reused for
+  15 seconds and refreshed right before a start and whenever the settings are
+  read or saved. The model is `llm_model`, or the first one reported.
+  `llmEnv` turns it into Aider's environment, overriding `model`:
+  `AIDER_MODEL=openai/<id>`, `OPENAI_API_BASE=<address>/v1` and a placeholder
+  `OPENAI_API_KEY` (or a stored one), or `AIDER_MODEL=ollama_chat/<name>` and
+  `OLLAMA_API_BASE=<address>`, plus `HARNESS_SERVER_SAMPLING=1` in both
+  cases. An address on `localhost` is rewritten to
+  `LOCALHOST_ALIAS` (`host.docker.internal` under Compose) for both the probe
+  and the harness, since both run in containers.
+- If that server does not answer, offers no model or lacks the chosen one,
+  the state is `needs_config` with the reason and nothing is started. Unlike a
+  launcher refusal this is re-checked on later ticks, so work resumes by
+  itself when the server is back. A ticket is therefore never claimed, failed
+  and held merely because the model was switched off.
+- At each start the supervisor sends the launcher the agent token, the name
+  of the item's project as the repository, and the settings as environment
+  variables (`harnessEnv`:
+  the stored variables plus `AIDER_MODEL`, `HARNESS_BASE_BRANCH`,
+  `HARNESS_READ`, `HARNESS_AIDER_ARGS`, `HARNESS_TIMEOUT_MINUTES`, then the
+  local LLM variables if one is configured, and `HARNESS_TICKET`).
+- Without `LAUNCHER_URL` there is no supervisor; the status is
+  `not_configured` and the actions answer 409.
+
+### Launcher (`launcher.js`, service `harness-launcher`)
+
+The only component with Docker access. It speaks the Docker Engine API over
+the unix socket with `node:http` and offers eight internal routes: `GET
+/status`, `GET /repos`, `POST /repos`, `POST /merge`, `POST /start`, `POST
+/stop`, `GET /logs`, `GET /healthz`.
+
+- One container: it only ever addresses the container named `pm-harness`.
+  Docker's unique names make "at most one" a guarantee, and `start` is a no-op
+  while that container is running or being started.
+- Fixed shape: `harnessSpec` builds the container from the launcher's own
+  configuration: image `HARNESS_IMAGE`, exactly one bind mount (the
+  repository, at `/repo`), network `agent-net`, all capabilities dropped,
+  `no-new-privileges`, not privileged, no restart policy, an init process so
+  that stop is prompt.
+- What a caller may choose, and nothing more:
+  - The repository, by name. The projects folder (`HARNESS_PROJECTS_DIR` on
+    the host) is mounted read-only into the launcher at `/projects`.
+    `listRepos` offers the entries directly inside it that are real
+    directories (symbolic links and hidden entries are skipped) and contain a
+    `.git` directory. `resolveRepo` accepts only a name from that list and
+    builds the host path as the projects folder's host path plus that name.
+    A path, a nested directory, `..` or a link can therefore never be
+    mounted. The folder's host path is read once from the launcher's own
+    container definition through the Docker API. With no name, a repository
+    pinned with `HARNESS_REPO` in the launcher's configuration is used.
+  - Environment variables for Aider and the harness script (`callerEnv`):
+    names must be `AIDER_*`, `HARNESS_*` or end in `_API_KEY`, `_API_BASE`
+    or `_API_VERSION`. `HARNESS_AIDER_CMD`, the image, the user, the network
+    and the paths the script works in can only come from the launcher's own
+    environment. Caller values override same-named values from `.env`.
+  - A new repository, by name (`createRepo`, `POST /repos`). The name must
+    match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` and must not exist in the
+    projects folder in any form. The launcher's own mount of that folder is
+    read-only, and the new files should belong to the user the harness runs
+    as, so the work is done by a one-off container, `pm-repo-init`
+    (`repoInitSpec`): the launcher's own image (which contains git), the
+    projects folder as its only mount, no network, read-only root filesystem,
+    no capabilities, `HARNESS_USER` if set. It runs the fixed
+    `CREATE_REPO_SCRIPT`: `mkdir` (which fails if the name exists, so nothing
+    existing can be touched), `git init` on branch `main`, a `README.md` and
+    one commit by "PM Tool". The name reaches the script as an environment
+    variable, never as script text. The launcher waits for the container,
+    passes on its output if it failed, and removes it. One creation at a time.
+  - A request that breaks these rules is refused with HTTP 400 before Docker
+    is contacted.
+- Start sequence: remove the previous `pm-harness` (kept until then for its
+  exit code and log), create, copy `harness.py` into it as a tar archive,
+  start. If the image is missing it is pulled first. The start runs in the
+  background; meanwhile the state is `starting`. Since every start removes
+  the previous container, its log is available only until the next ticket
+  starts.
+- Environment handed to the harness: `AIDER_*`, `HARNESS_*`, `*_API_KEY`,
+  `*_API_BASE`, `*_API_VERSION` and names listed in `HARNESS_FORWARD_ENV`
+  from the launcher's environment (which Compose fills from `.env`), overlaid
+  with the caller's settings, plus `PM_URL`, `AGENT_NAME` and `AGENT_TOKEN`.
+- Because the script is copied in at start, the harness always matches the
+  running PM Tool version; there is no separate harness image to rebuild.
+
+### Delivery
+
+The harness leaves a ticket's work on the branch `pm/<id>-<title>`. Approving
+the ticket delivers it.
+
+- `POST /api/agent/items/:id/review` notes the item's project on the item as
+  `work_repo` (which marks that agent work is waiting) and clears `merged_at`.
+- `POST /api/items/:id/move` to Done first merges the item's branch, if
+  `work_repo` is set, `merged_at` is not, a launcher is available and the
+  setting `merge_on_done` (default on) is not switched off. The merge runs
+  before the move: if it is refused the answer is 409 with the reason and the
+  item stays where it is. `POST /api/items/:id/merge` does the same merge
+  without moving the item (for items already in Done, or with the setting
+  off). The repository is always that of the item's project.
+- The launcher's `mergeTicket` takes a repository name (resolved like a
+  start), a ticket number and an optional base branch. It runs the one-off
+  container `pm-repo-merge` (`mergeSpec`: the launcher's own image, that one
+  repository as the only mount, no network, read-only root, no capabilities)
+  with the fixed `MERGE_SCRIPT`:
+  - The branch is found by ticket number (`pm/<id>` or `pm/<id>-*`), so no
+    branch name comes from the caller, and nothing but a ticket branch can be
+    merged. No such branch means there is nothing to deliver.
+  - The base branch is the one given (`base_branch` from the settings), else
+    the branch checked out in the repository.
+  - If the base branch is checked out, `git merge` runs in the working tree,
+    so the files appear in the folder. Git refuses if that would overwrite
+    uncommitted changes; on any failure the merge is aborted.
+  - Otherwise the working tree is left alone: the base branch is fast-forwarded
+    with `git update-ref`, or, if it has diverged, a merge commit is built
+    with `git merge-tree --write-tree` and `git commit-tree`. A conflict is a
+    refusal.
+  - After a merge the ticket's branch is deleted (it is fully contained in the
+    base branch); if it is the branch checked out, it stays.
+- On success `merged_at` is set and a comment by `pm-tool` records what was
+  merged where.
+
+### Pipeline
+
+A ticket is worked on in steps. The pipeline is an ordered list of 1 to 12
+steps, each with a `name`, a `kind` and a `prompt`. It is stored as JSON in
+the setting `harness_pipeline`; while that is empty, `DEFAULT_PIPELINE` in
+`server.js` applies (Plan, Check the plan against the codebase, Write the
+code, Review the code, Fix the review findings, Quality assurance). The human
+edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
+`GET /api/agent/pipeline`.
+
+- Kinds: `analyse` (the model writes an answer; nothing is changed) and `code`
+  (the model changes the code).
+- Position: `items.pipeline_step` is the index of the step the item is on. It
+  is set to 0 by a claim, raised by one by each step that is done, lowered by
+  one by a send-back, and cleared whenever the item leaves In Progress
+  (review, any human move).
+- Reporting a step: `POST /api/agent/items/:id/step {step, output, result}` runs
+  `db.completeStep`, one conditional UPDATE (`WHERE status = 'In Progress' AND
+  archived_at IS NULL AND COALESCE(pipeline_step, 0) = :step`) plus the
+  comment `**Step n/m · name**` with the output. A step can thus be completed
+  once and only in order; anything else is a 409. The item stays In Progress
+  and claimed.
+- Hand-over between steps is the ticket itself. A step is given the ticket
+  text, the whole comment history (which contains the outputs of the earlier
+  steps) and the ticket's branch. Nothing else survives from one step to the
+  next, because each step runs in a new container.
+- Send-backs: a step can report `result: "send_back"` instead of `done`. The
+  step route then puts the item on the previous step (`next = step - 1`) and
+  counts it in `items.pipeline_returns`, as long as that count is below the
+  pipeline's `max_returns` (default 3, 0 to 20; 0 disables sending back). The
+  comment heading says so ("... · sent back to step n (name), send-back k of
+  max"), and the output below it is what the earlier step is told to fix.
+  The earlier step then runs again and the item comes forward step by step,
+  so two neighbouring steps can go back and forth until the later one is
+  satisfied.
+- Termination: every send-back raises `pipeline_returns`, which is only reset
+  by a new claim, so one round of the pipeline has at most `max_returns`
+  send-backs. When the limit is used up, a `send_back` is not carried out:
+  the item moves forward instead, the heading reads "NOT SATISFIED, but the
+  limit ... is used up: moving on", and `items.pipeline_unresolved` is set.
+  The item therefore always reaches Review, where the flag is shown on the
+  card and in the harness's summary. The first step cannot send back (409).
+- A rejected ticket is claimed again, which starts at step 0 with both
+  counters reset and the earlier comments still there.
+- Changing the pipeline mid-ticket: the item continues at the same index in
+  the new list; if the index is past the end, the harness submits the ticket
+  for review.
+
+### Harness (`harness.py`, inside the Aider image)
+
+A Python script (standard library only, since the Aider image has Python and
+no Node.js) that follows `AGENT_API.md` and the pipeline. One container run:
+
+1. Read the pipeline, clone `/repo` into a private working copy. The mounted
+   repository's working tree and current branch are never touched.
+2. Take one ticket. Started by PM Tool, it is told which (`HARNESS_TICKET`):
+   it continues that ticket if it holds it, claims it if it is in To Do, and
+   otherwise does nothing. Run without that variable, it takes an In Progress
+   ticket claimed by its own agent name if there is one, otherwise `GET
+   /next` and claims it. If there is nothing to do, it exits with code 0.
+3. Run the ticket's current step (`pipeline_step`), report it with `POST
+   /items/:id/step`, and, if that was the last step, submit the ticket for
+   review. Exit with code 0. It never runs a second step.
+
+One step per container is what keeps steps and tickets from polluting each
+other: the container's filesystem (working copy, Aider's chat and input
+history, its repository-map cache, anything a command left in `/tmp`) and the
+Aider process with its conversation are discarded with the container. The
+launcher removes the finished container and creates a new one from the image
+for the next step; no volume is attached, so nothing persists. What does carry
+over, by design, is in git and on the board: the ticket's branch and its
+comments.
+
+Per step:
+
+- Branch `pm/<id>-<slug of the title>`. If that branch already exists in the
+  repository (an earlier step or an earlier, rejected round) it is continued;
+  otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
+  branch checked out in the repository at harness start).
+- The prompt holds the step's number, name and instructions, the ticket's
+  title, description and acceptance criteria and the full comment history. An
+  `analyse` step is also given the diff of the ticket's branch against the
+  base branch, cut off after `HARNESS_DIFF_CHARS` characters (default 20000).
+- Aider runs once, non-interactively (`--message-file`, `--yes-always`), with
+  streaming output (so the log shows progress), shell-command suggestions and
+  URL fetching disabled, its own history files kept out of the repository,
+  and the `HARNESS_READ` files as read-only context. An `analyse` step adds
+  `--chat-mode ask`, in which Aider edits nothing.
+- Verdict: when sending back is possible (not the first step, and
+  `max_returns` above 0), the harness appends a fixed section to the prompt
+  that asks the model to end with the line `STEP RESULT: DONE` or `STEP RESULT:
+  SEND BACK`, naming the previous step and telling it to say above that line
+  what must be done differently. `wants_send_back` reads the model's answer
+  from the chat history and takes the last line that starts with such a
+  verdict; no verdict line counts as done, so a model that forgets the line
+  cannot cause a loop. The harness only reports the verdict; whether the
+  ticket really goes back is decided by the server's limit.
+- A step that is being repeated finds, as the latest step comment, the
+  heading "sent back to step n" with the reasons, and the prompt tells it to
+  do exactly what that comment asks.
+- Result of an `analyse` step: the model's answer, read from Aider's chat
+  history file (`answers_in`). In that file the prompt is quoted with `####`
+  and Aider's notes with `>`; an answer runs from the first other line to the
+  `> Tokens:` note Aider writes after each reply, so headings and quotes
+  inside the answer are preserved. A reasoning model's thinking, which Aider
+  records inside a `thinking-content-...` tag, is removed. When an answer
+  names files, Aider adds them and asks the model again, so there can be
+  several answers: the last one is used, unless an earlier one is more than
+  one and a half times as long (a real answer followed by a brief
+  follow-up). No answer at all is a failure.
+- Result of a `code` step: the commits Aider made, pushed into the mounted
+  repository (a local push; nothing goes to a remote), reported as the list
+  of commits and changed files. The first `code` step of the pipeline must
+  produce at least one commit, otherwise it fails (unless it sends the ticket
+  back, in which case what the model wrote is reported as the reason); later `code` steps may
+  find nothing to do ("fix the review findings" after a clean review). "No
+  commit" is treated as failure on purpose: Aider 0.86 exits with code 0 even
+  when the model provider rejects the API key.
+- Runaway guard: while Aider runs, the harness reads its output line by line.
+  If the last 200 substantial lines (20 characters or more) contain at most
+  30 different ones, the model is repeating itself and Aider is stopped; so
+  is a step whose output exceeds `HARNESS_MAX_OUTPUT_CHARS` (default
+  600000). Both are step failures with that reason, minutes instead of the
+  full time limit later.
+- Sampling: when the model comes from a local LLM server
+  (`HARNESS_SERVER_SAMPLING=1`, set by `llmEnv`), the harness writes an Aider
+  model settings file with `use_temperature: false` for that model and
+  passes it with `--model-settings-file`. Aider then sends no temperature
+  and the server's own sampling settings apply.
+- Failure (non-zero exit, timeout, runaway, no answer, no commit where one is
+  required, failed push): the harness comments on the ticket with the step, the reason
+  and Aider's last output, leaves the ticket In Progress at that step and
+  exits with code 1. Starting again retries the same step; completed steps
+  are kept.
+- After the last step: the summary says whether the ticket was sent back on
+  the way and, if `pipeline_unresolved` is set, carries a warning that not
+  every step was satisfied. It names the branch, its commits and changed
+  files (against the base branch) and how to test. The docs checklist is
+  derived from those changed files: paths under `docs/`, Markdown and similar,
+  or OpenAPI files count as documentation; if there are none, `docs_updated`
+  is false with that as the reason.
+- `HARNESS_TIMEOUT_MINUTES` applies to each step.
+
+Exit codes: 0 the step was completed or there was nothing to do, 1 the step
+failed, 2 configuration problem (no token, PM Tool unreachable, no pipeline,
+`/repo` not a git repository, no base branch).
+
+## Workflow state machine
+
+Columns in order: Backlog, To Do, In Progress, Review, Done.
+
+```text
+            human                 agent (claim)          agent (review)           human
+  Backlog --------> To Do ------------------> In Progress -------------> Review --------> Done
+          <--------   ^                                                    |
+            human     |               human, comment required              |
+                      +----------------------------------------------------+
+```
+
+| Actor | Allowed |
+| --- | --- |
+| Agent | To Do -> In Progress (claim), In Progress -> Review (submit). Nothing else. |
+| Human | Every move between any two columns. Review -> To Do (rejection) requires a non-empty comment. |
+
+`checkTransition(actor, from, to, { comment })` in `server.js` is the single
+definition of these rules. A refused move answers 409 with a message that
+names the problem. See `docs/CODEMAP.md` for where each rule is enforced.
+
+Side effects of moves:
+
+- Any move out of In Progress sets `claimed_by` to NULL. A table CHECK
+  constraint guarantees `claimed_by` is only ever set while In Progress.
+- The agent's review submission stores the docs checklist on the item and the
+  summary as a comment by the agent that held the claim.
+- A comment passed with a human move is stored as a comment by `human`.
+- Agent moves place the item at the bottom of the target column. Human moves
+  place it at the given `position`, or at the bottom.
+
+Review payload rules (`reviewPayload`, 422 on failure): `summary` is a
+non-empty string; `docs_updated` is a boolean; if it is `true`, `docs_files`
+must be a non-empty array of path strings; if it is `false`,
+`docs_skipped_reason` must be a non-empty string.
+
+Agents may read items in every column but may comment only on items in To Do,
+In Progress or Review.
+
+## Concurrency and claim logic
+
+`node:sqlite` is synchronous and Node runs one request handler at a time, so a
+handler's database work is never interleaved with another request. The claim
+does not rely on that:
+
+```sql
+UPDATE items
+   SET status = 'In Progress', claimed_by = ?, updated_at = ?, position = (...)
+ WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL
+```
+
+The changed-row count decides: 1 means this caller holds the claim, 0 means
+someone else was first (409). Submitting for review uses the same pattern with
+`WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`. Both stay correct even if a second
+process were to share the database file. Multi-statement changes run inside
+`BEGIN IMMEDIATE` transactions, and `busy_timeout` is 5 seconds.
+
+The handlers also check the current status first, only to produce a precise
+error message.
+
+## Security model
+
+This is a single-user tool for a trusted machine. The protections are:
+
+- **Binding.** Outside Docker the server binds to `127.0.0.1` by default. In
+  Docker it binds to `0.0.0.0` inside the container, and Compose publishes the
+  port on the host's loopback interface only. Nothing is reachable from the
+  LAN in either setup.
+- **Agent token.** `/api/agent/*` requires `Authorization: Bearer <token>`.
+  The token is `AGENT_TOKEN`, or a 256-bit random value generated on first
+  run and stored in the `settings` table. Comparison is constant-time. A
+  stored token is printed in the startup log on every start, because the log
+  is the documented place to find it and container logs do not survive
+  `docker compose down`.
+- **Escaping.** Ticket text can come from an agent, so the UI inserts all text
+  with `textContent` and never with `innerHTML`. Markdown is shown as plain
+  text, not rendered. A Content-Security-Policy (`default-src 'self'`, no
+  inline script) backs this up. `/docs` has its own policy that allows its
+  inline script and style, and it only renders `openapi.json`.
+- **Input limits.** JSON bodies up to 1 MB; titles up to 200 characters; text
+  fields up to 100,000 characters; 1000 rows per CSV import.
+- **Cross-site requests.** Write requests need a JSON body with
+  `Content-Type: application/json` or a non-simple method, and the server sends
+  no CORS headers, so another website cannot make them from the browser.
+- **Container.** Non-root user, read-only root filesystem, all capabilities
+  dropped, `no-new-privileges`, no Docker socket, not privileged.
+
+Aider harness:
+
+- **Docker socket.** Access to the Docker socket is equivalent to root on the
+  host. Only `harness-launcher` has it. That container publishes no port, sits
+  on an internal network (`control-net`) shared only with `pm-tool`, runs with
+  a read-only filesystem and no capabilities, and exposes eight fixed routes.
+  Containers on `agent-net`, including the harness itself, cannot reach the
+  launcher.
+- **What the board can decide.** The harness settings are changed through
+  PM Tool's unauthenticated API, which agent containers can reach too. So
+  the rule is: whatever the board may set, a misbehaving agent may set. The
+  launcher therefore limits callers to (a) a repository chosen by name among
+  the git repositories directly inside the projects folder, (b) environment
+  variables with allowed names, (c) creating a new, empty repository under a
+  new name inside the projects folder and (d) merging the `pm/` branch of a
+  given ticket number into the base branch of such a repository. The image, the command, the
+  user, the network and the mount root are host-side configuration. The
+  worst a fully compromised `pm-tool` can do is start, stop and read the log
+  of the harness, point it at another repository inside the projects folder,
+  add new empty repositories there (never altering an existing folder), and
+  change Aider's options and credentials. It cannot mount an arbitrary
+  host path or run a different image.
+- **Approval now changes code.** Moving a ticket to Done merges its branch
+  into the base branch and, if that branch is checked out, into the working
+  folder. The move is a human endpoint without authentication, so the known
+  limit below carries more weight than before: an agent that ignored its
+  instructions and called the human API could approve its own ticket and
+  thereby put its work on the base branch without review. The merge stays
+  local (nothing is pushed), is refused when it would overwrite uncommitted
+  changes, and can be switched off with `merge_on_done`; with it off, Done is
+  only a label again and merging is a deliberate act.
+- **The projects folder is the boundary.** Every git repository directly
+  inside it can be given to the harness read-write. Keep it to the folder
+  that holds the projects you want Aider to work on; do not point it at your
+  home directory.
+- **Probing the LLM address.** PM Tool itself sends requests to the
+  configured `llm_url`, and that address can be set through the
+  unauthenticated API. The probe is limited to two fixed `GET` paths
+  (`/api/tags`, `/v1/models`), a 4-second timeout, and returns only model
+  names (single-line strings, at most 100) or a short error, so it cannot be
+  used to read arbitrary content from another service. The address must be
+  plain `http` or `https` without credentials. Whoever can change it decides
+  where Aider sends ticket text and code, which matters no more than their
+  ability to change the provider settings already does.
+- **Stored credentials.** API keys entered in the board are stored
+  unencrypted in the SQLite database in the `pm-data` volume. The API lets
+  anyone who can reach it replace or remove them, but never returns them.
+  They are handed to the harness container as environment variables, where
+  code running in that container can read them.
+- **What the harness can reach.** The `pm-harness` container has no Docker
+  socket, no capabilities and no published ports. It has read-write access to
+  the selected repository (it must push branches into it), the model
+  credentials, the agent token, and outbound network access to call the model
+  provider. It can also reach PM Tool's unauthenticated human API, like any
+  container on `agent-net`.
+- **What leaves the machine.** Ticket text and repository content are sent to
+  the model provider configured for Aider.
+- **Unattended execution.** Aider is run with shell-command suggestions and
+  URL fetching disabled. If you add `--test-cmd`, `--lint-cmd` or similar
+  through `HARNESS_AIDER_ARGS`, those commands run inside the harness
+  container against code the model wrote.
+- **Repository write access.** Because `/repo` is writable, code running in
+  the harness container could in principle alter the repository beyond adding
+  branches, including its git hooks. The harness script itself only clones
+  from it and pushes ticket branches.
+
+Known limits, accepted for a local tool:
+
+- **The human endpoints have no auth.** Anything that can reach port 8000 can
+  use `/api/items`, including a container on `agent-net`. The token keeps
+  strangers out of the agent API; it does not stop an agent that ignores its
+  instructions from calling the human API. The agent-side workflow rules are a
+  guarantee for requests made through `/api/agent`.
+- There is no Host header check, so the usual DNS-rebinding caveat for
+  unauthenticated localhost services applies.
+- The token is static and shared by all agents; agent names are self-declared.
+
+## Deployment and network model
+
+`docker compose up -d` builds one image and runs two services from it:
+`pm-tool` (described first) and `harness-launcher`.
+
+- Image: `node:26.13.1-slim`. `npm ci --omit=dev` runs before the source is
+  copied, so the dependency layer is cached. `NODE_ENV=production`,
+  `HOST=0.0.0.0`, `PORT=8000`, `DB_PATH=/data/data.db`. Runs as user `node`.
+- Data: `/data` is a volume owned by `node`; Compose mounts the named volume
+  `pm-data` there. The database (and its WAL files) is the only thing written
+  to disk. The root filesystem is read-only, with a tmpfs at `/tmp`.
+- Health: the image's HEALTHCHECK calls `GET /healthz` with `node` itself.
+- Host access: `127.0.0.1:8000:8000`, loopback only.
+- Agent access: the service joins the user-defined network `agent-net` (fixed
+  name, no project prefix). Containers on it reach `http://pm-tool:8000`
+  through Docker's DNS. Other compose projects attach with `external: true`.
+- Token: `AGENT_TOKEN` is read from `.env` by Compose. Empty means the app
+  generates and stores one in the volume.
+- Shutdown: the process handles SIGTERM and SIGINT, closes the HTTP server and
+  the database, and exits, so `docker compose restart` is fast.
+
+The `harness-launcher` service runs `node launcher.js` from the same image:
+
+- Networks: `pm-tool` is on `agent-net` and `control-net`; the launcher only
+  on `control-net`, which is `internal` (no route outside) and has no fixed
+  name. `pm-tool` reaches it as `http://harness-launcher:8001`
+  (`LAUNCHER_URL`).
+- The image contains `git` (installed in the Dockerfile), which only the
+  one-off `pm-repo-init` container uses.
+- It mounts the projects folder read-only at `/projects`
+  (`${HARNESS_PROJECTS_DIR:-..}`, by default the folder that contains the
+  compose file's folder).
+- It mounts `/var/run/docker.sock` and runs as uid 0 with all capabilities
+  dropped, a read-only root filesystem and `no-new-privileges`. Uid 0 is what
+  lets it open the root-owned socket on both Docker Desktop and Linux without
+  knowing the host's docker group id.
+- Its environment is `.env` (optional) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
+  `HARNESS_NETWORK`, `PM_URL`, `AGENT_NAME` and `PORT=8001`. The image's
+  healthcheck works for it unchanged, because it calls `/healthz` on `PORT`.
+- The `pm-harness` container is created through the Docker API, not by
+  Compose. It joins `agent-net` and reaches PM Tool at `http://pm-tool:8000`.
+  It is given the host name `host.docker.internal` for the Docker host, as is
+  `pm-tool`, so that both can reach an LLM server running on the host.
+  `docker compose down` does not remove it; a running harness keeps
+  `agent-net` in use until it is stopped or removed (`docker rm -f
+  pm-harness`).
+- The projects folder and `HARNESS_REPO` are paths on the Docker host. With
+  Docker Desktop they must be inside a shared directory.
+
+Without Docker, `npm start` runs the same process with the defaults from the
+README.
+
+## Design decisions
+
+| Decision | Reason |
+| --- | --- |
+| `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
+| Express instead of `node:http` | Thirty-five routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
+| Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
+| Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
+| Docs checklist stored on the item | The card in Review shows the latest submission without reading comments. Earlier submissions remain visible in the activity log. |
+| Stored token printed on every start | Otherwise it would be unrecoverable once the first-run log is gone. |
+| CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. A JSON body also keeps the cross-site protection described above. |
+| CSV import is all or nothing | A partial import would leave the human guessing which rows to paste again; fixing the reported lines and re-importing can never create duplicates. |
+| A launcher sidecar holds the Docker socket, not PM Tool | Starting containers needs the socket, and the socket is root on the host. PM Tool has an unauthenticated API that agent containers can reach, so it must not hold it. The launcher offers only start, stop, status and log of one fixed container. |
+| The repository is chosen by name from one projects folder | The board has no login and agents can reach it, so a free path field would let an agent have any host directory mounted read-write. A name checked against a directory listing inside the launcher cannot express a path, and skipping symbolic links closes the indirect route. |
+| Image, command, user and mount root stay in `.env` | They define what the container is and reaches. Keeping them on the host preserves the reason the launcher exists. Model, keys and Aider options only matter inside the sandbox, so the board may set them. |
+| API keys can be written but not read through the API | The human needs to enter them without editing files; nobody needs to read them back. Not returning them keeps a second copy out of browsers, logs and anything else that can call the API. |
+| With a local LLM server, Aider does not set the temperature | Aider's default of temperature 0 is greedy decoding, under which a reasoning model looped for over 130,000 tokens in one review step. The person running the server has chosen sampling settings for that model; those should apply. |
+| A model that repeats itself is stopped by the harness | No sampling setting rules out loops, and waiting for the time limit wastes up to an hour of compute per occurrence. Low diversity among recent output lines is a cheap, model-independent signal. |
+| The local model is detected, not typed | The server knows what it is serving; asking it removes the two things people get wrong (the model id and the API dialect) and follows a model change without a settings change. |
+| An unreachable local LLM makes tickets wait instead of fail | Starting a container that can only fail would put the ticket In Progress, hold the harness and require a manual Start. A model server that is simply off is the normal state on a personal machine. |
+| PM Tool probes the LLM, not the launcher or the harness | The launcher has no route to anything but Docker and pm-tool, and the harness exists only while a ticket runs. The probe is confined to fixed paths and returns names only. |
+| Done merges the ticket's branch | A ticket that is "done" while its files exist only on a branch nobody is looking at is not done from the human's point of view. Approval is the human's decision, so that is the moment the work may enter the base branch. |
+| A failed merge blocks the move to Done | Done has to mean delivered. Refusing the move, with the reason, is clearer than a Done column that contains undelivered work. |
+| The merge finds the branch by ticket number | The caller then supplies only a number; no branch name from outside reaches git, and nothing but a ticket branch can be merged. It also survives a ticket being renamed. |
+| Merge in the working tree only when the base branch is checked out | That is when the human expects files to appear. Otherwise only the branch reference moves, built without a checkout, so whatever the human is doing in their folder is not disturbed. |
+| New repositories are created by a one-off container, not by the launcher itself | The launcher keeps its read-only view of the projects folder, and the files get the same owner as everything the harness writes. On Linux the launcher (uid 0 without capabilities) could not write there anyway. |
+| Creating a project makes it the current one | Someone who creates a project wants to add tickets to it; requiring a separate switch left the board on the old project with no visible reason. |
+| A ticket carries its project, and the harness goes where the ticket says | One global "selected repository" meant every ticket was worked on wherever the board happened to point, and switching mid-ticket had to be forbidden. With the project on the ticket, the board's project is only a view: it can change freely while work continues elsewhere, and tickets of several projects queue up naturally. |
+| Settings are sent with every start, not stored in the launcher | The launcher stays stateless, and a change takes effect at the next ticket without restarting anything. |
+| One harness, enforced by a fixed container name | "At most one" then rests on Docker's unique names, not on bookkeeping that could drift. Sequential work follows: one harness, one ticket at a time. |
+| Projects are folders, not rows | The folders already exist and are what the human thinks in. A project table would have to be kept in step with the disk; listing the folders, plus the names tickets carry, cannot drift. |
+| The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
+| A pipeline of steps, each in its own container | Planning, checking, coding, reviewing, fixing and QA are different jobs. Separate runs give each a focused prompt and a clean context, and a reviewer that has not seen the author's reasoning. One container per step extends the "nothing carries over" guarantee from tickets to steps. |
+| Steps hand over through ticket comments | The human can read exactly what each step was given and produced, it survives restarts, and it needs no extra storage or files in the repository. |
+| Two step kinds, report and code | Aider's ask mode cannot change files and its code mode commits, so the kind is enforced by the tool, not by hoping the model obeys "do not write code". |
+| A step sends the ticket back exactly one step | The step before is the one whose output the unsatisfied step consumed, so it is the one that can put things right; a problem that lies further back travels back one step at a time, each step judging for itself. One rule instead of a routing table per step. |
+| Send-backs are limited, and past the limit the ticket moves on marked unresolved | A loop driven by a model's judgement must end. Stopping the harness at the limit would block every other ticket until a human came by; moving on delivers the ticket to Review, where rejecting with guidance is the natural next move, and the "not all steps satisfied" mark keeps it from being mistaken for finished work. |
+| The verdict is a fixed last line appended by the harness, and no verdict means done | The human's step instructions stay about the job, any custom pipeline gets loops without extra wording, and a model that ignores the convention degrades to the plain linear pipeline instead of looping. |
+| The server, not the harness, decides whether a send-back happens | The count and the limit live with the item; each container is new and could not keep them. One conditional UPDATE moves the step and counts the send-back together. |
+| Step progress is stored on the item and advanced by a conditional UPDATE | Each container is new and knows nothing, so the position must live on the server; the conditional update makes "once and in order" a property of the database. |
+| A run that changes nothing is not repeated | With steps, a clean exit is the normal signal to start the next container. If it could not be told apart from "did nothing", a bug or a moved ticket would become an endless loop of model runs. |
+| One step per harness container | Each step starts from a new container: no files, caches or model conversation from an earlier ticket can influence it, and that follows from the container being new, not from cleanup code that could miss something. The cost is a few seconds of start-up per ticket and that the log covers one ticket. No idle container holds credentials while there is nothing to do. |
+| A failed harness is held until the human presses Start | Retrying a ticket that cannot be completed would spend model credits in a loop. One attempt, then a comment and a stop. |
+| "Aider made no commit" counts as failure | Aider exits with code 0 on provider errors such as a rejected API key. Submitting empty work for review would silently push every ticket to Review. |
+| The harness works in a clone and delivers branches | The human's working tree and current branch are never touched while they keep working; review is `git checkout` of a branch. Pushing to the checked-out branch is refused by git, which protects it as well. |
+| The harness script is Python and is copied into the container at start | The Aider image ships Python and no Node.js. Copying the script avoids a second image that could go stale against the server. |
+| Docs checklist derived from the diff | The harness cannot trust a model's claim about what it documented; the list of changed doc files is a fact. |
+| Polling instead of websockets | Simple, and a few seconds of delay is fine for this use. The board only re-renders when the response changed. |
+| Markdown shown as plain text | Rendering it safely needs a sanitising renderer; plain text with `textContent` is safe by construction. |
+| `position` renumbered per column on every human move | Columns are small; dense positions keep ordering simple and predictable. |
+| Fixed network name `agent-net` | Agent containers and other compose projects can attach by a stable name. |
+| Archive is a timestamp flag, not a sixth column | The item keeps its real status, so unarchiving restores it exactly, and the five-column state machine is untouched. |
+| Archived items are frozen and hidden from the agent | An archive that the agent could still claim from or submit into would not be an archive. Refusing the agent's requests with 409 also gives it a clear signal to stop. |
+| Board filters run in the browser, not in the API | The board already holds every ticket it shows, so filtering locally is instant and adds no API surface. The logic sits in a DOM-free module so it is still covered by tests. |
+| Filters are not remembered | The requirement is that archived tickets are hidden by default; every page load starts unfiltered with archived tickets hidden, so a forgotten filter can never hide work for long. |
+| No migration framework, one `migrate` function | Out of scope as a framework, but existing databases must survive upgrades. `migrate` holds a few idempotent steps that check the real schema, and a test upgrades a database in the old layout. |

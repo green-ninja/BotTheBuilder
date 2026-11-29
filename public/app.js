@@ -1,0 +1,1054 @@
+// Board UI. All ticket text is put on the page with textContent (never
+// innerHTML), because titles, comments and file names may come from an agent.
+
+import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
+
+const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
+const POLL_MS = 3000;
+const FIELDS = ['title', 'priority', 'description', 'acceptance_criteria', 'project'];
+
+const $ = (selector) => document.querySelector(selector);
+const board = $('#board');
+const panel = $('#panel');
+const itemForm = $('#item-form');
+const commentForm = $('#comment-form');
+const moveDialog = $('#move-dialog');
+const moveForm = $('#move-form');
+const importDialog = $('#import-dialog');
+const importForm = $('#import-form');
+const filterForm = $('#filters');
+const docsChecked = $('#docs-checked');
+
+let items = []; // last board snapshot: everything the server sent, before filtering
+let boardText = ''; // raw JSON of that snapshot, for change detection
+let draggingId = null;
+// What the filter bar currently says. Not stored anywhere: every page load
+// starts unfiltered, with archived tickets hidden.
+let filters = { ...DEFAULT_FILTERS };
+let pipelineSteps = []; // names and kinds of the pipeline steps, for the step badge on cards
+let harnessConfigured = false; // whether this server can reach a harness launcher
+// Projects: each is a repository folder with its own tickets. The board shows one at a time.
+let projects = { current: '', projects_dir: null, projects: [] };
+let projectsText = '';
+// The side panel: null when closed, { id: null } for a new item, otherwise
+// { id, detail, loaded } where `loaded` holds the field values last shown.
+let open = null;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error ?? `Request failed (${res.status})`);
+  return data;
+}
+
+function toast(message, kind = 'info') {
+  const node = el('div', { className: `toast ${kind}`, textContent: message });
+  $('#toasts').append(node);
+  setTimeout(() => node.remove(), kind === 'error' ? 7000 : 3000);
+}
+
+function formatTime(iso) {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** The docs checklist the agent submitted with its last review request. */
+function docsChecklist(item) {
+  if (item.docs_updated === true) {
+    const files = el('ul');
+    for (const file of item.docs_files) files.append(el('li', { textContent: file }));
+    return el('div', { className: 'docs ok' }, el('strong', { textContent: 'Docs updated' }), files);
+  }
+  if (item.docs_updated === false) {
+    return el(
+      'div',
+      { className: 'docs skipped' },
+      el('strong', { textContent: 'Docs NOT updated' }),
+      el('p', { textContent: item.docs_skipped_reason ?? '' }),
+    );
+  }
+  return el('div', { className: 'docs none', textContent: 'No docs checklist (not submitted by an agent).' });
+}
+
+// ---------------------------------------------------------------------------
+// Board
+// ---------------------------------------------------------------------------
+
+function buildBoard() {
+  for (const status of STATUSES) {
+    const list = el('ol', { className: 'cards' });
+    const column = el(
+      'section',
+      { className: 'column' },
+      el('header', {}, el('h2', { textContent: status }), el('span', { className: 'count', textContent: '0' })),
+      list,
+    );
+    column.dataset.status = status;
+    column.addEventListener('dragover', onDragOver);
+    column.addEventListener('dragleave', (event) => {
+      if (!column.contains(event.relatedTarget)) clearDropMarker();
+    });
+    column.addEventListener('drop', onDrop);
+    board.append(column);
+  }
+}
+
+function card(item, isNext) {
+  const meta = el(
+    'div',
+    { className: 'card-meta' },
+    el('span', { className: 'badge priority', textContent: `P${item.priority}`, title: 'Priority (lower = sooner)' }),
+    el('span', { className: 'card-id', textContent: `#${item.id}` }),
+  );
+  if (item.claimed_by) {
+    meta.append(el('span', { className: 'badge claimed', textContent: `agent: ${item.claimed_by}`, title: 'Claimed by this agent' }));
+  }
+  if (isNext) {
+    meta.append(el('span', { className: 'badge next', textContent: 'next', title: 'The agent will pick this item next' }));
+  }
+  if (item.status === 'In Progress' && item.claimed_by && item.pipeline_step !== null && pipelineSteps.length > 0) {
+    const step = Math.min(item.pipeline_step, pipelineSteps.length - 1);
+    const again = item.pipeline_returns > 0 ? `, sent back ${item.pipeline_returns}×` : '';
+    meta.append(el('span', { className: 'badge step', textContent: `step ${step + 1}/${pipelineSteps.length}: ${pipelineSteps[step].name}${again}`, title: 'The pipeline step this ticket is on' }));
+  }
+  if (item.merged_at) {
+    meta.append(el('span', { className: 'badge merged', textContent: 'merged', title: "This ticket's branch was merged into the main branch; its files are in the project folder." }));
+  }
+  if (item.status === 'Review' && item.pipeline_unresolved) {
+    meta.append(el('span', { className: 'badge unresolved', textContent: 'not all steps satisfied', title: 'A pipeline step wanted to send this ticket back again, but the limit was used up. See the comments marked NOT SATISFIED.' }));
+  }
+  // Archived cards only appear when the "Show" filter asks for them; they open but do not move.
+  const archived = item.archived_at !== null;
+  if (archived) meta.append(el('span', { className: 'badge archived', textContent: 'archived' }));
+  const node = el(
+    'li',
+    { className: archived ? 'card archived' : 'card', draggable: !archived, tabIndex: 0 },
+    el('div', { className: 'card-title', textContent: item.title }),
+    meta,
+  );
+  node.dataset.id = item.id;
+  if (item.status === 'Review') node.append(docsChecklist(item));
+  if (open?.id === item.id) node.classList.add('selected');
+
+  node.addEventListener('click', () => openItem(item.id));
+  node.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') openItem(item.id);
+  });
+  node.addEventListener('dragstart', (event) => {
+    draggingId = item.id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(item.id));
+    node.classList.add('dragging');
+  });
+  node.addEventListener('dragend', () => {
+    draggingId = null;
+    node.classList.remove('dragging');
+    clearDropMarker();
+    refresh();
+  });
+  return node;
+}
+
+function renderBoard() {
+  // Same order the server uses for GET /api/agent/next: priority, then position.
+  const next = items
+    .filter((item) => item.status === 'To Do' && item.archived_at === null)
+    .sort((a, b) => a.priority - b.priority || a.position - b.position || a.id - b.id)[0];
+  const shown = items.filter((item) => matchesFilters(item, filters));
+  for (const column of board.children) {
+    const total = items.filter((item) => item.status === column.dataset.status).length;
+    const all = shown.filter((item) => item.status === column.dataset.status);
+    // Archived cards go below the active ones, so the active ones keep the server's order.
+    const inColumn = [...all.filter((item) => item.archived_at === null), ...all.filter((item) => item.archived_at !== null)];
+    column.querySelector('.count').textContent = inColumn.length === total ? String(total) : `${inColumn.length} of ${total}`;
+    column.querySelector('.cards').replaceChildren(...inColumn.map((item) => card(item, item.id === next?.id)));
+  }
+  const filtering = activeFilterCount(filters) > 0;
+  $('#clear-filters').disabled = !filtering;
+  $('#filter-summary').textContent = filtering ? `Showing ${shown.length} of ${items.length} tickets` : '';
+}
+
+/** Reads the filter bar and shows the matching tickets. */
+function applyFilters() {
+  const previous = filters.archived;
+  filters = { ...DEFAULT_FILTERS, ...Object.fromEntries(new FormData(filterForm)) };
+  renderBoard();
+  // Archived tickets are only fetched when the "Show" filter asks for them.
+  if (filters.archived !== previous) refresh();
+}
+
+// --- Drag and drop -----------------------------------------------------------
+
+const dropMarker = el('li', { className: 'drop-marker' });
+
+function clearDropMarker() {
+  dropMarker.remove();
+}
+
+/** Index among the column's other active cards where a drop at height `y` lands. */
+function dropIndex(column, y) {
+  const cards = [...column.querySelectorAll('.card:not(.dragging):not(.archived)')];
+  const index = cards.findIndex((node) => {
+    const box = node.getBoundingClientRect();
+    return y < box.top + box.height / 2;
+  });
+  return { cards, index: index === -1 ? cards.length : index };
+}
+
+function onDragOver(event) {
+  if (draggingId === null) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  const column = event.currentTarget;
+  const { cards, index } = dropIndex(column, event.clientY);
+  const before = cards[index] ?? null;
+  if (dropMarker.nextElementSibling !== before || dropMarker.parentNode !== column.querySelector('.cards')) {
+    column.querySelector('.cards').insertBefore(dropMarker, before);
+  }
+}
+
+function onDrop(event) {
+  if (draggingId === null) return;
+  event.preventDefault();
+  const column = event.currentTarget;
+  const status = column.dataset.status;
+  const { cards, index } = dropIndex(column, event.clientY);
+  const item = items.find((candidate) => candidate.id === draggingId);
+  draggingId = null;
+  clearDropMarker();
+  if (!item) return;
+  // Filters may hide cards of this column, so translate the slot among the
+  // visible cards into a position in the whole column.
+  const columnIds = items
+    .filter((other) => other.status === status && other.archived_at === null && other.id !== item.id)
+    .map((other) => other.id);
+  const visibleIds = cards.map((node) => Number(node.dataset.id));
+  requestMove(item, status, fullColumnIndex(columnIds, visibleIds, index));
+}
+
+// --- Moving items --------------------------------------------------------------
+
+/**
+ * Moves an item, asking first where the workflow needs it: a rejection
+ * (Review -> To Do) needs a comment, an approval (Review -> Done) reminds the
+ * human to check the docs. The server enforces the rules either way; its
+ * error message is shown as a toast if it refuses.
+ */
+async function requestMove(item, status, position) {
+  let comment;
+  if (item.status === 'Review' && status === 'To Do') {
+    comment = await ask('reject', item);
+    if (comment === null) return refresh();
+  } else if (item.status === 'Review' && status === 'Done') {
+    const tickedInPanel = open?.id === item.id && docsChecked.checked;
+    if (!tickedInPanel && (await ask('approve', item)) === null) return refresh();
+  }
+  try {
+    const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment });
+    if (moved.merged_at && !item.merged_at) toast(`#${item.id} is done. Its branch was merged, so the files are now in the project folder.`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  return refresh();
+}
+
+/** Opens the reject/approve dialog. Resolves to the comment (or true), or null if cancelled. */
+function ask(mode, item) {
+  const reject = mode === 'reject';
+  moveForm.reset();
+  $('#move-heading').textContent = reject ? `Reject #${item.id} back to To Do` : `Approve #${item.id} and move to Done`;
+  $('#move-docs').replaceChildren(docsChecklist(item));
+  $('#move-comment-field').hidden = !reject;
+  $('#move-check-field').hidden = reject;
+  moveForm.elements.comment.required = reject;
+  moveForm.elements.checked.required = !reject;
+  $('#move-confirm').textContent = reject ? 'Reject' : 'Move to Done';
+  moveDialog.returnValue = '';
+  moveDialog.showModal();
+  return new Promise((resolve) => {
+    moveDialog.addEventListener(
+      'close',
+      () => {
+        if (moveDialog.returnValue !== 'ok') resolve(null);
+        else resolve(reject ? moveForm.elements.comment.value.trim() : true);
+      },
+      { once: true },
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Side panel
+// ---------------------------------------------------------------------------
+
+function fieldValues(source) {
+  return Object.fromEntries(FIELDS.map((name) => [name, String(source[name])]));
+}
+
+function markSelected() {
+  for (const node of board.querySelectorAll('.card')) {
+    node.classList.toggle('selected', Number(node.dataset.id) === open?.id);
+  }
+}
+
+function closePanel() {
+  open = null;
+  panel.hidden = true;
+  document.body.classList.remove('panel-open');
+  markSelected();
+}
+
+function showPanel() {
+  panel.hidden = false;
+  document.body.classList.add('panel-open');
+  markSelected();
+}
+
+function openNewItem() {
+  open = { id: null };
+  itemForm.reset();
+  itemForm.elements.priority.value = '3';
+  itemForm.elements.project.replaceChildren(...projectOptions(projects.current));
+  itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
+  $('#project-field').hidden = !hasProjects();
+  $('#panel-heading').textContent = 'New item';
+  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'comments-box', 'activity-box']) $(`#${id}`).hidden = true;
+  showPanel();
+  itemForm.elements.title.focus();
+}
+
+async function openItem(id) {
+  try {
+    const detail = await api('GET', `/api/items/${id}`);
+    open = { id, detail: null, loaded: null };
+    docsChecked.checked = false;
+    commentForm.reset();
+    renderPanel(detail);
+    showPanel();
+  } catch (err) {
+    toast(err.message, 'error');
+    refresh();
+  }
+}
+
+/**
+ * Shows `detail` in the panel. On a poll refresh, a field the human has
+ * edited but not saved keeps its text; untouched fields follow the server.
+ */
+function renderPanel(detail) {
+  const previous = open.detail;
+  // The ticket's own project must be among the choices before the field is filled in.
+  if (![...itemForm.elements.project.options].some((option) => option.value === detail.project)) itemForm.elements.project.replaceChildren(...projectOptions(detail.project));
+  const fresh = fieldValues(detail);
+  for (const name of FIELDS) {
+    const field = itemForm.elements[name];
+    if (!open.loaded || field.value === open.loaded[name]) field.value = fresh[name];
+  }
+  open.loaded = fresh;
+  open.detail = detail;
+
+  const archived = detail.archived_at !== null;
+  $('#panel-heading').textContent =
+    `#${detail.id} · ${detail.status}${detail.claimed_by ? ` · agent: ${detail.claimed_by}` : ''}${archived ? ' · archived' : ''}`;
+  for (const id of ['status-field', 'archive-item', 'delete-item', 'comments-box', 'activity-box']) $(`#${id}`).hidden = false;
+  $('#project-field').hidden = !hasProjects();
+  const projectField = itemForm.elements.project;
+  if (![...projectField.options].some((option) => option.value === detail.project)) projectField.replaceChildren(...projectOptions(detail.project));
+  $('#archive-item').textContent = archived ? 'Unarchive' : 'Archive';
+  const status = itemForm.elements.status;
+  status.disabled = archived; // an archived item must be unarchived before it can move
+  if (document.activeElement !== status) status.value = detail.status;
+
+  const inReview = detail.status === 'Review' && !archived;
+  $('#review-box').hidden = !inReview;
+  if (!inReview) docsChecked.checked = false;
+  $('#approve').disabled = !docsChecked.checked;
+  $('#review-docs').replaceChildren(docsChecklist(detail));
+
+  // Delivery: whether the work on the ticket's branch has reached the main branch.
+  const deliverable = !archived && (detail.status === 'Review' || detail.status === 'Done') && (detail.merged_at || detail.work_repo !== null || harnessConfigured);
+  $('#delivery-box').hidden = !deliverable;
+  $('#merge-now').hidden = Boolean(detail.merged_at);
+  $('#delivery-status').textContent = detail.merged_at
+    ? `The ticket's branch was merged on ${formatTime(detail.merged_at)}. Its files are in the project folder.`
+    : detail.status === 'Done'
+      ? "This ticket's work has not been merged: it is still only on the ticket's branch."
+      : "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
+
+  if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
+    $('#comments').replaceChildren(
+      ...detail.comments.map((comment) =>
+        el(
+          'li',
+          { className: comment.author === 'human' ? 'comment' : 'comment from-agent' },
+          el('div', { className: 'byline' }, el('strong', { textContent: comment.author }), el('time', { textContent: formatTime(comment.created_at) })),
+          el('div', { className: 'text', textContent: comment.body }),
+        ),
+      ),
+    );
+    if (detail.comments.length === 0) $('#comments').append(el('li', { className: 'empty', textContent: 'No comments yet.' }));
+  }
+  if (JSON.stringify(previous?.activity) !== JSON.stringify(detail.activity)) {
+    $('#activity').replaceChildren(
+      ...detail.activity.toReversed().map((entry) =>
+        el('li', {}, el('time', { textContent: formatTime(entry.created_at) }), el('span', { textContent: describeActivity(entry) })),
+      ),
+    );
+  }
+}
+
+function describeActivity(entry) {
+  const who = entry.actor;
+  if (entry.action === 'created') return `${who} created the item in ${entry.to_status}`;
+  if (entry.action === 'edited') return `${who} edited ${entry.detail}`;
+  if (entry.action === 'comment') return `${who} commented`;
+  if (entry.action === 'archived') return `${who} archived the item`;
+  if (entry.action === 'unarchived') return `${who} unarchived the item`;
+  return `${who} moved ${entry.from_status} → ${entry.to_status}${entry.detail ? ` (${entry.detail})` : ''}`;
+}
+
+async function refreshPanel() {
+  if (open?.id == null) return;
+  const id = open.id;
+  try {
+    const detail = await api('GET', `/api/items/${id}`);
+    if (open?.id === id) renderPanel(detail);
+  } catch {
+    if (open?.id === id && !items.some((item) => item.id === id)) {
+      closePanel();
+      toast(`Item #${id} no longer exists.`, 'error');
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CSV import
+// ---------------------------------------------------------------------------
+
+function openImport() {
+  $('#import-error').hidden = true;
+  importDialog.showModal();
+  importForm.elements.csv.focus();
+}
+
+/** Sends the pasted CSV to the server, which creates all items or none. */
+async function submitImport(event) {
+  event.preventDefault();
+  const error = $('#import-error');
+  const button = $('#import-confirm');
+  button.disabled = true;
+  try {
+    const created = await api('POST', '/api/items/import', { csv: importForm.elements.csv.value, ...(hasProjects() ? { project: projects.current } : {}) });
+    importForm.reset();
+    importDialog.close();
+    const hidden = created.some((item) => !matchesFilters(item, filters)) ? ' (some are hidden by the current filters)' : '';
+    toast(`Imported ${created.length} item${created.length === 1 ? '' : 's'} into Backlog${hidden}`);
+  } catch (err) {
+    // Shown in the dialog, not as a toast: it can list several lines to fix.
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+  button.disabled = false;
+  refresh();
+}
+
+// ---------------------------------------------------------------------------
+// Aider harness
+// ---------------------------------------------------------------------------
+
+const HARNESS_LABELS = {
+  unknown: 'checking…',
+  unreachable: 'launcher unreachable',
+  needs_config: 'not set up',
+  idle: 'idle',
+  starting: 'starting…',
+  running: 'running',
+};
+
+/** One line that says what the harness is doing, plus the detail for the tooltip and log dialog. */
+function describeHarness(harness) {
+  if (harness.state === 'exited') {
+    if (harness.stopped) return { label: 'stopped by you', tone: 'warn' };
+    if (harness.exit_code === 0) {
+      if (!harness.auto_start || !(harness.todo > 0 || harness.working)) return { label: 'idle', tone: '' };
+      return { label: harness.working ? `starting the next step of #${harness.working.id}…` : 'starting the next ticket…', tone: '' };
+    }
+    return { label: `stopped with an error (exit code ${harness.exit_code})`, tone: 'error' };
+  }
+  const tone = { running: 'ok', starting: 'ok', unreachable: 'error', needs_config: 'warn' }[harness.state] ?? '';
+  const work = harness.working;
+  if (harness.state === 'running' && work) {
+    // A ticket of another project than the one on screen is not on this board: say where it is.
+    const elsewhere = work.project && work.project !== harness.project ? ` (in ${work.project})` : '';
+    return { label: `running · #${work.id}${elsewhere} step ${Math.min(work.step + 1, work.steps)}/${work.steps}${work.step_name ? `: ${work.step_name}` : ''}`, tone };
+  }
+  return { label: HARNESS_LABELS[harness.state] ?? harness.state, tone };
+}
+
+/**
+ * Why tickets in To Do are not being picked up right now, in words, or '' if
+ * the harness is working, will start by itself, or has nothing to do.
+ */
+function harnessNotice(harness) {
+  const waiting = `${harness.todo} ticket${harness.todo === 1 ? ' is' : 's are'} waiting in To Do`;
+  if (harness.state === 'needs_config') return `The Aider harness is not ready, so tickets in To Do are not picked up. ${harness.detail ?? ''}`;
+  if (harness.state === 'unreachable') return `The Aider harness cannot be started. ${harness.detail ?? ''}`;
+  if (harness.held && !harness.stopped) {
+    return `The Aider harness stopped with an error (exit code ${harness.exit_code}) and will not start again by itself. Read the last comment on the ticket that is In Progress, or press Log, then press Start.`;
+  }
+  if (harness.todo === 0 && !harness.working) return '';
+  if (harness.todo === 0) {
+    // Nothing in To Do, but a ticket is part-way through the pipeline.
+    const rest = `ticket #${harness.working.id} is part-way through the pipeline`;
+    if (harness.held) return `You stopped the Aider harness; ${rest}. Press Start to continue.`;
+    if (!harness.auto_start && harness.state !== 'running' && harness.state !== 'starting') return `Auto-start is off; ${rest}. Press Start to run its next step.`;
+    return '';
+  }
+  if (harness.held) return `You stopped the Aider harness; ${waiting}. Press Start to continue.`;
+  if (!harness.auto_start && harness.state !== 'running' && harness.state !== 'starting') return `Auto-start is off; ${waiting}. Press Start to work on the next one.`;
+  if (harness.state === 'idle' && harness.detail) return `The Aider harness could not be started: ${harness.detail}`;
+  return '';
+}
+
+function renderHarness(harness) {
+  const box = $('#harness');
+  const notice = $('#harness-notice');
+  // The step badge on cards needs the step names; redraw the board when they change.
+  if (JSON.stringify(harness.pipeline ?? []) !== JSON.stringify(pipelineSteps)) {
+    pipelineSteps = harness.pipeline ?? [];
+    renderBoard();
+  }
+  harnessConfigured = harness.configured;
+  box.hidden = !harness.configured; // servers without a launcher have no harness to show
+  notice.hidden = true;
+  if (!harness.configured) return;
+  notice.textContent = harnessNotice(harness);
+  notice.hidden = notice.textContent === '';
+  const { label, tone } = describeHarness(harness);
+  const state = $('#harness-state');
+  state.textContent = `Harness: ${label}`;
+  state.className = `harness-state ${tone}`;
+  state.title = [
+    harness.detail,
+    harness.held ? 'It will not start by itself again until you press Start.' : '',
+    harness.working?.project ? `Working in the project: ${harness.working.project}` : '',
+    harness.llm?.model ? `Model: ${harness.llm.model} (local server at ${harness.llm.url})` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  $('#harness-auto').checked = harness.auto_start;
+  const busy = harness.state === 'running' || harness.state === 'starting';
+  $('#harness-start').disabled = busy || harness.state === 'needs_config' || harness.state === 'unreachable';
+  $('#harness-stop').disabled = !busy;
+}
+
+async function refreshHarness() {
+  try {
+    renderHarness(await api('GET', '/api/harness'));
+  } catch {
+    // The board's own poll already reports an unreachable server.
+  }
+}
+
+async function harnessAction(path, body) {
+  try {
+    renderHarness(await api('POST', path, body));
+  } catch (err) {
+    toast(err.message, 'error');
+    refreshHarness();
+  }
+}
+
+// --- Pipeline editor -----------------------------------------------------------
+
+const pipelineDialog = $('#pipeline-dialog');
+let pipelineDraft = []; // the steps as currently shown in the editor
+let pipelineMaxReturns = 0; // and the send-back limit shown there
+
+function pipelineError(message) {
+  const box = $('#pipeline-error');
+  box.textContent = message ?? '';
+  box.hidden = !message;
+}
+
+/** Copies what is typed in the editor back into pipelineDraft. */
+function readPipelineDraft() {
+  pipelineMaxReturns = Number($('#pipeline-form').elements.max_returns.value);
+  pipelineDraft = [...$('#pipeline-steps').children].map((row) => ({
+    name: row.querySelector('[name=name]').value,
+    kind: row.querySelector('[name=kind]').value,
+    prompt: row.querySelector('[name=prompt]').value,
+  }));
+}
+
+function renderPipelineDraft() {
+  const rows = pipelineDraft.map((step, index) => {
+    const name = el('input', { name: 'name', value: step.name, required: true, maxLength: 80, autocomplete: 'off' });
+    const kind = el(
+      'select',
+      { name: 'kind' },
+      el('option', { value: 'analyse', textContent: 'Report: reads and writes an answer' }),
+      el('option', { value: 'code', textContent: 'Code: changes the code' }),
+    );
+    kind.value = step.kind;
+    const prompt = el('textarea', { name: 'prompt', value: step.prompt, rows: 5, required: true, maxLength: 8000 });
+    const button = (text, title, action, disabled = false) => {
+      const node = el('button', { type: 'button', textContent: text, title, disabled });
+      node.addEventListener('click', () => {
+        readPipelineDraft();
+        action();
+        renderPipelineDraft();
+      });
+      return node;
+    };
+    const swap = (a, b) => {
+      [pipelineDraft[a], pipelineDraft[b]] = [pipelineDraft[b], pipelineDraft[a]];
+    };
+    return el(
+      'li',
+      {},
+      el(
+        'div',
+        { className: 'step-head' },
+        el('strong', { textContent: `Step ${index + 1}` }),
+        button('↑', 'Move this step up', () => swap(index, index - 1), index === 0),
+        button('↓', 'Move this step down', () => swap(index, index + 1), index === pipelineDraft.length - 1),
+        button('Remove', 'Remove this step', () => pipelineDraft.splice(index, 1), pipelineDraft.length === 1),
+      ),
+      el('div', { className: 'row' }, el('label', { textContent: 'Name' }, name), el('label', { textContent: 'Kind' }, kind)),
+      el('label', { textContent: 'Instructions for this step' }, prompt),
+    );
+  });
+  $('#pipeline-steps').replaceChildren(...rows);
+  $('#pipeline-form').elements.max_returns.value = pipelineMaxReturns;
+}
+
+async function openPipeline() {
+  pipelineError(null);
+  try {
+    const pipeline = await api('GET', '/api/harness/pipeline');
+    pipelineDraft = pipeline.steps;
+    pipelineMaxReturns = pipeline.max_returns;
+    renderPipelineDraft();
+    pipelineDialog.showModal();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function savePipeline(steps) {
+  pipelineError(null);
+  try {
+    const pipeline = await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns });
+    pipelineDraft = pipeline.steps;
+    pipelineMaxReturns = pipeline.max_returns;
+    renderPipelineDraft();
+    refreshHarness();
+    return true;
+  } catch (err) {
+    pipelineError(err.message);
+    return false;
+  }
+}
+
+// --- Harness settings ----------------------------------------------------------
+
+const settingsDialog = $('#settings-dialog');
+let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
+const settingsForm = $('#settings-form');
+const variableForm = $('#variable-form');
+const SETTINGS_FIELDS = ['llm_url', 'model', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args'];
+
+
+/** One sentence on what was found at the local LLM address in the saved settings. */
+function describeLlm(config) {
+  const llm = config.llm;
+  if (!llm) return { text: 'Leave empty to use a hosted model: fill in Model and add its API key below. Enter the address of a server on this computer (llama.cpp, Ollama, LM Studio…) and press Save settings to have its model detected.', tone: '' };
+  if (llm.error) return { text: llm.error, tone: 'error' };
+  const kind = llm.kind === 'ollama' ? 'an Ollama server' : 'an OpenAI-compatible server (llama.cpp, LM Studio or similar)';
+  return { text: `Detected ${kind} offering ${llm.models.length} model${llm.models.length === 1 ? '' : 's'}. Aider will use: ${llm.model}`, tone: 'ok' };
+}
+
+function settingsError(message) {
+  const box = $('#settings-error');
+  box.textContent = message ?? '';
+  box.hidden = !message;
+}
+
+/** Fills the settings dialog. `full` also resets the text fields (not wanted after a key change). */
+function renderSettings(config, { full }) {
+  $('#settings-repo-hint').textContent = config.projects_dir
+    ? `These settings apply to every project. Each ticket is worked on in its own project's folder; projects are the git repositories directly inside ${config.projects_dir}, and you switch between them with "Project" in the top bar.`
+    : 'No projects folder is available to the launcher, so tickets have no folder to be worked on in. See the README.';
+  if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
+  if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
+
+  savedLlmUrl = config.llm_url;
+  const llmStatus = describeLlm(config);
+  $('#settings-llm-status').textContent = llmStatus.text;
+  $('#settings-llm-status').className = `hint ${llmStatus.tone}`;
+  const models = config.llm?.models ?? [];
+  const modelSelect = settingsForm.elements.llm_model;
+  const modelChoice = full ? config.llm_model : modelSelect.value;
+  const modelOptions = [el('option', { value: '', textContent: models.length ? `Automatic (${models[0]})` : 'Automatic (the first model the server reports)' })];
+  modelOptions.push(...models.map((name) => el('option', { value: name, textContent: name })));
+  if (config.llm_model && !models.includes(config.llm_model)) modelOptions.push(el('option', { value: config.llm_model, textContent: `${config.llm_model} (not offered right now)` }));
+  modelSelect.replaceChildren(...modelOptions);
+  modelSelect.value = modelChoice;
+  $('#settings-llm-model-field').hidden = !config.llm_url;
+
+  const list = $('#settings-variables');
+  list.replaceChildren(
+    ...config.variables.map((variable) => {
+      const remove = el('button', { type: 'button', textContent: 'Remove' });
+      remove.addEventListener('click', () => saveSettings({ variables: { [variable.name]: null } }, { full: false }));
+      return el('li', {}, el('code', { textContent: variable.name }), el('span', { textContent: variable.secret ? 'set (hidden)' : variable.value }), remove);
+    }),
+  );
+  if (config.variables.length === 0) list.append(el('li', { className: 'empty', textContent: 'None stored here yet.' }));
+  $('#settings-env-hint').textContent = config.env_names.length ? `Also provided by the .env file on this machine: ${config.env_names.join(', ')}. Values stored here take precedence.` : '';
+}
+
+async function openSettings() {
+  settingsError(null);
+  variableForm.reset();
+  try {
+    renderSettings(await api('GET', '/api/harness/config'), { full: true });
+    settingsDialog.showModal();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/** Creates a new project (a repository folder). The server makes it the current project. */
+async function createProject(event) {
+  event.preventDefault();
+  const form = $('#project-form');
+  const name = form.elements.name.value.trim();
+  const error = $('#project-error');
+  error.hidden = true;
+  try {
+    await api('POST', '/api/harness/repos', { name });
+    $('#project-dialog').close();
+    if (open) closePanel();
+    boardText = '';
+    projectsText = '';
+    toast(`Created the project "${name}". New tickets now go there.`);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+  refresh();
+}
+
+async function saveSettings(changes, { full }) {
+  settingsError(null);
+  try {
+    renderSettings(await api('PATCH', '/api/harness/config', changes), { full });
+    refreshHarness();
+    return true;
+  } catch (err) {
+    settingsError(err.message);
+    return false;
+  }
+}
+
+async function showHarnessLog() {
+  const dialog = $('#logs-dialog');
+  if (!dialog.open) dialog.showModal();
+  try {
+    const [harness, res] = await Promise.all([api('GET', '/api/harness'), fetch('/api/harness/logs?tail=500')]);
+    const text = await res.text();
+    if (!res.ok) throw new Error(JSON.parse(text).error);
+    $('#logs-status').textContent = [`Harness: ${describeHarness(harness).label}.`, harness.detail].filter(Boolean).join(' ');
+    const log = $('#logs-text');
+    log.textContent = text || 'No output yet. The harness has not been started, or its container was removed.';
+    log.scrollTop = log.scrollHeight;
+  } catch (err) {
+    $('#logs-status').textContent = `Could not load the log: ${err.message}`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Polling
+// ---------------------------------------------------------------------------
+
+/** Whether tickets are divided into projects here at all (there is at least one project folder, or tickets that carry a project). */
+function hasProjects() {
+  return projects.projects.some((project) => project.name !== '');
+}
+
+function projectLabel(project) {
+  const name = project.name === '' ? '(no project)' : project.name;
+  return `${name}${project.exists || project.name === '' ? '' : ' (folder missing)'} · ${project.open} open`;
+}
+
+/** The names a ticket's project can be chosen from, as <option> elements. `always` is included even if unknown. */
+function projectOptions(always) {
+  const names = projects.projects.map((project) => project.name);
+  for (const name of [always, '']) if (name !== undefined && !names.includes(name)) names.push(name);
+  return names.map((name) => el('option', { value: name, textContent: name === '' ? '(no project)' : name }));
+}
+
+async function refreshProjects() {
+  const res = await fetch('/api/projects');
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  const text = await res.text();
+  if (text === projectsText) return;
+  projectsText = text;
+  projects = JSON.parse(text);
+  $('#project-box').hidden = !hasProjects() && !harnessConfigured;
+  const select = $('#project');
+  const listed = projects.projects.filter((project) => project.name !== '' || project.tickets > 0 || projects.current === '');
+  if (!listed.some((project) => project.name === projects.current)) listed.push({ name: projects.current, exists: true, tickets: 0, open: 0 });
+  select.replaceChildren(...listed.map((project) => el('option', { value: project.name, textContent: projectLabel(project) })));
+  select.value = projects.current;
+  // The project field of the open ticket offers the same names.
+  const field = itemForm.elements.project;
+  const chosen = field.value;
+  field.replaceChildren(...projectOptions(open?.detail?.project ?? projects.current));
+  field.value = chosen;
+}
+
+/** Makes another project the current one: the board then shows its tickets, and new tickets go there. */
+async function switchProject(name) {
+  try {
+    await api('PATCH', '/api/harness/config', { repo: name });
+    if (open) closePanel(); // the open ticket belongs to the project being left
+    boardText = '';
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  return refresh();
+}
+
+async function refresh() {
+  try {
+    await refreshProjects();
+    const params = new URLSearchParams();
+    if (filters.archived !== 'active') params.set('archived', filters.archived === 'archived' ? 'true' : 'all');
+    // With projects, the board shows the tickets of the current one only.
+    if (hasProjects()) params.set('project', projects.current);
+    const res = await fetch(`/api/items${params.size ? `?${params}` : ''}`);
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    const text = await res.text();
+    $('#offline').hidden = true;
+    // Never rebuild the cards under an ongoing drag; dragend refreshes again.
+    if (text !== boardText && draggingId === null) {
+      boardText = text;
+      items = JSON.parse(text);
+      renderBoard();
+    }
+    await refreshPanel();
+  } catch {
+    $('#offline').hidden = false;
+  }
+  refreshHarness();
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+$('#new-item').addEventListener('click', openNewItem);
+$('#import-items').addEventListener('click', openImport);
+$('#import-cancel').addEventListener('click', () => importDialog.close());
+importForm.addEventListener('submit', submitImport);
+$('#panel-close').addEventListener('click', closePanel);
+document.addEventListener('keydown', (event) => {
+  // Escape closes an open dialog first; only otherwise the panel.
+  if (event.key === 'Escape' && open && !document.querySelector('dialog[open]')) closePanel();
+});
+
+itemForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const fields = {
+    title: itemForm.elements.title.value,
+    priority: Number(itemForm.elements.priority.value),
+    description: itemForm.elements.description.value,
+    acceptance_criteria: itemForm.elements.acceptance_criteria.value,
+  };
+  try {
+    if (hasProjects()) fields.project = itemForm.elements.project.value;
+    if (open.id === null) {
+      const created = await api('POST', '/api/items', fields);
+      await refresh();
+      await openItem(created.id);
+      toast(matchesFilters(created, filters) ? `Created #${created.id} in Backlog` : `Created #${created.id} in Backlog (hidden by the current filters)`);
+    } else {
+      await api('PATCH', `/api/items/${open.id}`, fields);
+      open.loaded = null; // take every field from the server again
+      await refresh();
+      toast('Saved');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+});
+
+itemForm.elements.status.append(...STATUSES.map((status) => el('option', { value: status, textContent: status })));
+itemForm.elements.status.addEventListener('change', async (event) => {
+  const select = event.target;
+  select.blur();
+  if (open?.detail && select.value !== open.detail.status) await requestMove(open.detail, select.value);
+  if (open?.detail) select.value = open.detail.status;
+});
+
+$('#harness-start').addEventListener('click', () => harnessAction('/api/harness/start'));
+$('#harness-stop').addEventListener('click', () => harnessAction('/api/harness/stop'));
+$('#harness-auto').addEventListener('change', (event) => harnessAction('/api/harness/auto-start', { enabled: event.target.checked }));
+$('#harness-logs').addEventListener('click', showHarnessLog);
+$('#harness-settings').addEventListener('click', openSettings);
+$('#harness-pipeline').addEventListener('click', openPipeline);
+$('#pipeline-close').addEventListener('click', () => pipelineDialog.close());
+$('#pipeline-add').addEventListener('click', () => {
+  readPipelineDraft();
+  pipelineDraft.push({ name: '', kind: 'analyse', prompt: '' });
+  renderPipelineDraft();
+  $('#pipeline-steps').lastElementChild.querySelector('[name=name]').focus();
+});
+$('#pipeline-reset').addEventListener('click', async () => {
+  if (confirm('Replace your steps with the default six-step pipeline?') && (await savePipeline(null))) toast('Pipeline reset to the default steps.');
+});
+$('#pipeline-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  readPipelineDraft();
+  if (await savePipeline(pipelineDraft)) toast('Pipeline saved. It applies from the next step that starts.');
+});
+$('#settings-close').addEventListener('click', () => settingsDialog.close());
+$('#project').addEventListener('change', (event) => switchProject(event.target.value));
+$('#new-project').addEventListener('click', () => {
+  $('#project-form').reset();
+  $('#project-error').hidden = true;
+  $('#project-hint').textContent = `Creates a new folder${projects.projects_dir ? ` in ${projects.projects_dir}` : ''}: a git repository with a README and a first commit. The board switches to it, and its tickets are worked on there.`;
+  $('#project-dialog').showModal();
+});
+$('#project-cancel').addEventListener('click', () => $('#project-dialog').close());
+$('#project-form').addEventListener('submit', createProject);
+settingsForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const fields = settingsForm.elements;
+  const saved = await saveSettings(
+    {
+      llm_url: fields.llm_url.value,
+      // A different server has different models: fall back to automatic when the address changes.
+      llm_model: fields.llm_url.value.trim() === (savedLlmUrl ?? '') ? fields.llm_model.value : '',
+      model: fields.model.value,
+      timeout_minutes: Number(fields.timeout_minutes.value),
+      base_branch: fields.base_branch.value,
+      read_files: fields.read_files.value,
+      aider_args: fields.aider_args.value,
+      merge_on_done: fields.merge_on_done.checked,
+    },
+    { full: true },
+  );
+  if (saved) toast('Harness settings saved. They apply from the next ticket.');
+});
+variableForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const { name, value } = variableForm.elements;
+  if (await saveSettings({ variables: { [name.value.trim()]: value.value } }, { full: false })) variableForm.reset();
+});
+$('#logs-refresh').addEventListener('click', showHarnessLog);
+$('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
+
+filterForm.addEventListener('input', applyFilters);
+filterForm.addEventListener('submit', (event) => event.preventDefault());
+$('#clear-filters').addEventListener('click', () => {
+  filterForm.reset();
+  applyFilters();
+});
+
+$('#archive-item').addEventListener('click', async () => {
+  if (!open?.detail) return;
+  const { id, archived_at } = open.detail;
+  try {
+    if (archived_at === null) {
+      await api('POST', `/api/items/${id}/archive`);
+      const stillShown = filters.archived !== 'active';
+      if (!stillShown) closePanel(); // its card is about to disappear from the board
+      toast(stillShown ? `Archived #${id}` : `Archived #${id}. Set "Show" to "Archived tickets" to see it again.`);
+    } else {
+      await api('POST', `/api/items/${id}/unarchive`);
+      toast(`Unarchived #${id}; it is back in ${open.detail.status}`);
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
+
+$('#delete-item').addEventListener('click', async () => {
+  if (open?.id == null || !confirm(`Delete item #${open.id}? Its comments and activity are deleted too.`)) return;
+  try {
+    await api('DELETE', `/api/items/${open.id}`);
+    closePanel();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
+
+docsChecked.addEventListener('change', () => {
+  $('#approve').disabled = !docsChecked.checked;
+});
+$('#approve').addEventListener('click', () => requestMove(open.detail, 'Done'));
+$('#merge-now').addEventListener('click', async () => {
+  if (!open?.detail) return;
+  const button = $('#merge-now');
+  button.disabled = true;
+  try {
+    await api('POST', `/api/items/${open.detail.id}/merge`);
+    toast(`Merged the branch of #${open.detail.id}. Its files are now in the project folder.`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  button.disabled = false;
+  refresh();
+});
+$('#reject').addEventListener('click', () => requestMove(open.detail, 'To Do'));
+
+commentForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await api('POST', `/api/items/${open.id}/comments`, { body: commentForm.elements.body.value });
+    commentForm.reset();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
+
+$('#move-cancel').addEventListener('click', () => moveDialog.close('cancel'));
+moveForm.addEventListener('submit', (event) => {
+  // A whitespace-only rejection comment passes `required`; stop it here.
+  const comment = moveForm.elements.comment;
+  if (comment.required && !comment.value.trim()) {
+    event.preventDefault();
+    comment.value = '';
+    comment.reportValidity();
+  }
+});
+
+buildBoard();
+refresh();
+setInterval(() => {
+  if (!document.hidden) refresh();
+}, POLL_MS);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refresh();
+});

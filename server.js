@@ -1,0 +1,1279 @@
+// HTTP layer: routes, validation, agent auth and the workflow rules.
+// Storage and the atomic state changes live in db.js.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import express from 'express';
+import { STATUSES, openDb } from './db.js';
+
+const ROOT = import.meta.dirname;
+const MAX_TITLE = 200;
+const MAX_TEXT = 100_000;
+const MAX_AGENT_NAME = 64;
+const MAX_IMPORT_ROWS = 1000;
+const HARNESS_TICK_MS = 3000; // how often the harness is checked and, if needed, started
+const AUTO_START_GAP_MS = 5_000; // never auto-start more often than this
+const LLM_CHECK_MS = 15_000; // how long a detected local LLM is trusted before it is probed again
+const LLM_PROBE_TIMEOUT_MS = 4_000;
+const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority'];
+
+// Everything the page needs comes from this origin; nothing inline is allowed
+// on the board, so ticket text can never turn into running script.
+const CSP = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+// /docs is a single self-contained file, so it needs its inline script and style.
+const DOCS_CSP = "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'";
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Workflow rules
+// ---------------------------------------------------------------------------
+
+/** The only two moves an agent may make. */
+export const AGENT_TRANSITIONS = { 'To Do': 'In Progress', 'In Progress': 'Review' };
+
+/**
+ * Decides whether `actor` ('human' or 'agent') may move an item from `from`
+ * to `to`. Returns null when allowed, otherwise the error message for a 409.
+ */
+export function checkTransition(actor, from, to, { comment } = {}) {
+  if (actor === 'agent') {
+    if (AGENT_TRANSITIONS[from] === to) return null;
+    return `Agents may not move an item from "${from}" to "${to}". Agents may only claim ("To Do" -> "In Progress") and submit for review ("In Progress" -> "Review").`;
+  }
+  if (from === 'Review' && to === 'To Do' && !comment) {
+    return 'Rejecting an item ("Review" -> "To Do") requires a comment explaining what to fix.';
+  }
+  return null; // the human is the admin: every other move is allowed
+}
+
+function assertTransition(...args) {
+  const problem = checkTransition(...args);
+  if (problem) throw new HttpError(409, problem);
+}
+
+/** Archived items are frozen: they cannot be moved, claimed or submitted. */
+function assertNotArchived(item, hint) {
+  if (item.archived_at) throw new HttpError(409, `Item #${item.id} is archived. ${hint}`);
+}
+
+const HUMAN_ARCHIVED_HINT = 'Unarchive it before moving it.';
+const AGENT_ARCHIVED_HINT = 'The human has put it aside: stop working on it and poll for the next item.';
+
+// ---------------------------------------------------------------------------
+// Agent token
+// ---------------------------------------------------------------------------
+
+/**
+ * AGENT_TOKEN from the environment wins. Otherwise use the token stored in
+ * the database, generating and persisting one on first run.
+ */
+export function resolveToken(db, envToken) {
+  if (envToken) return { token: envToken, source: 'env' };
+  const stored = db.getSetting('agent_token');
+  if (stored) return { token: stored, source: 'db' };
+  const token = randomBytes(32).toString('hex');
+  db.setSetting('agent_token', token);
+  return { token, source: 'generated' };
+}
+
+function sha256(text) {
+  return createHash('sha256').update(text).digest();
+}
+
+// ---------------------------------------------------------------------------
+// Request helpers and validation
+// ---------------------------------------------------------------------------
+
+function bodyOf(req) {
+  const body = req.body;
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+}
+
+function requiredText(value, name, max = MAX_TEXT) {
+  if (typeof value !== 'string' || !value.trim()) throw new HttpError(422, `${name} is required and must be a non-empty string`);
+  if (value.length > max) throw new HttpError(422, `${name} must be at most ${max} characters`);
+  return value.trim();
+}
+
+function optionalText(value, name, max = MAX_TEXT) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new HttpError(422, `${name} must be a string`);
+  if (value.length > max) throw new HttpError(422, `${name} must be at most ${max} characters`);
+  return value;
+}
+
+function optionalIndex(value) {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(value) || value < 0) throw new HttpError(422, 'position must be a non-negative integer (0 = top of the column)');
+  return value;
+}
+
+function itemFields(body, { partial }) {
+  const fields = {};
+  if (!partial || body.title !== undefined) fields.title = requiredText(body.title, 'title', MAX_TITLE);
+  fields.description = optionalText(body.description, 'description');
+  fields.acceptance_criteria = optionalText(body.acceptance_criteria, 'acceptance_criteria');
+  if (body.priority !== undefined) {
+    if (!Number.isInteger(body.priority) || body.priority < 0) throw new HttpError(422, 'priority must be a non-negative integer (lower = more important)');
+    fields.priority = body.priority;
+  }
+  if (body.project !== undefined) {
+    if (typeof body.project !== 'string' || !/^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$/.test(body.project)) throw new HttpError(422, 'project must be the name of a project folder (or empty for none)');
+    fields.project = body.project;
+  }
+  return fields;
+}
+
+function agentName(value) {
+  const name = requiredText(value, 'agent', MAX_AGENT_NAME);
+  if (name.toLowerCase() === 'human') throw new HttpError(422, 'agent must not be "human"');
+  return name;
+}
+
+// ?archived= on the human item list: false (default) hides archived items,
+// true returns only archived items, all returns both.
+function archivedFilter(value) {
+  const modes = { false: 'active', true: 'only', all: 'all' };
+  if (value === undefined) return 'active';
+  if (!Object.hasOwn(modes, value)) throw new HttpError(422, 'archived must be one of: false, true, all');
+  return modes[value];
+}
+
+function statusFilter(value) {
+  if (value === undefined) return undefined;
+  if (!STATUSES.includes(value)) throw new HttpError(422, `status must be one of: ${STATUSES.join(', ')}`);
+  return value;
+}
+
+/** Validates the review payload, including the mandatory docs checklist. */
+export function reviewPayload(body) {
+  const summary = requiredText(body.summary, 'summary');
+  if (typeof body.docs_updated !== 'boolean') throw new HttpError(422, 'docs_updated is required and must be true or false');
+  const files = body.docs_files ?? [];
+  if (!Array.isArray(files) || files.some((file) => typeof file !== 'string' || !file.trim() || file.length > 500)) {
+    throw new HttpError(422, 'docs_files must be an array of non-empty path strings');
+  }
+  const docs_files = files.map((file) => file.trim());
+  if (body.docs_updated && docs_files.length === 0) {
+    throw new HttpError(422, 'docs_updated is true, so docs_files must list at least one updated doc file');
+  }
+  let docs_skipped_reason = null;
+  if (!body.docs_updated) {
+    if (typeof body.docs_skipped_reason !== 'string' || !body.docs_skipped_reason.trim()) {
+      throw new HttpError(422, 'docs_updated is false, so docs_skipped_reason is required');
+    }
+    docs_skipped_reason = requiredText(body.docs_skipped_reason, 'docs_skipped_reason', 2000);
+  }
+  return { summary, docs_updated: body.docs_updated, docs_files, docs_skipped_reason };
+}
+
+// ---------------------------------------------------------------------------
+// CSV import
+// ---------------------------------------------------------------------------
+
+// Comma, semicolon or tab: whichever the first non-blank line uses most.
+// Cells copied from a spreadsheet arrive tab-separated.
+function detectDelimiter(text) {
+  const header = text.split(/\r?\n/).find((line) => line.trim()) ?? '';
+  const count = (delimiter) => header.split(delimiter).length - 1;
+  return [',', ';', '\t'].reduce((best, delimiter) => (count(delimiter) > count(best) ? delimiter : best));
+}
+
+/**
+ * Parses CSV text into records `{ line, fields }`, where `line` is the
+ * 1-based line the record starts on. Handles quoted fields ("" is a literal
+ * quote; separators and line breaks may appear inside quotes), LF and CRLF
+ * line ends and a leading byte order mark. Blank lines are skipped.
+ */
+export function parseCsv(text) {
+  const input = text.replace(/^﻿/, '');
+  const delimiter = detectDelimiter(input);
+  const records = [];
+  let fields = [];
+  let field = '';
+  let quoted = false;
+  let line = 1;
+  let recordLine = 1;
+  let quoteLine = 1;
+
+  function endRecord() {
+    fields.push(field);
+    field = '';
+    const blank = fields.length === 1 && fields[0].trim() === '';
+    if (!blank) records.push({ line: recordLine, fields });
+    fields = [];
+  }
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch !== '"') {
+        if (ch === '\n') line++;
+        field += ch;
+      } else if (input[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = false;
+      }
+    } else if (ch === '"' && field === '') {
+      quoted = true;
+      quoteLine = line;
+    } else if (ch === delimiter) {
+      fields.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && input[i + 1] === '\n') i++;
+      endRecord();
+      line++;
+      recordLine = line;
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw new HttpError(422, `Line ${quoteLine}: a quoted field is opened with " but never closed`);
+  if (field !== '' || fields.length > 0) endRecord();
+  return records;
+}
+
+/**
+ * Turns pasted CSV into a list of validated item fields. The first record is
+ * the header row. Collects the problems of every row and throws one 422 that
+ * lists them, so nothing is imported unless the whole paste is valid.
+ */
+export function importRows(csv) {
+  const allowed = `Allowed columns: ${IMPORT_COLUMNS.join(', ')}`;
+  if (typeof csv !== 'string' || !csv.trim()) throw new HttpError(422, `csv is required: CSV text with a header row. ${allowed}.`);
+
+  const [header, ...records] = parseCsv(csv);
+  if (!header) throw new HttpError(422, `The CSV is empty. ${allowed}.`);
+  const columns = header.fields.map((name) => name.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+  const unknown = columns.filter((name) => !IMPORT_COLUMNS.includes(name));
+  if (unknown.length > 0) {
+    throw new HttpError(422, `The first line must be a header row naming the columns. Unknown column(s): ${unknown.map((name) => `"${name}"`).join(', ')}. ${allowed}.`);
+  }
+  if (new Set(columns).size !== columns.length) throw new HttpError(422, 'The header row names a column more than once.');
+  if (!columns.includes('title')) throw new HttpError(422, `The header row must contain a "title" column. ${allowed}.`);
+  if (records.length === 0) throw new HttpError(422, 'The CSV has a header row but no items below it.');
+  if (records.length > MAX_IMPORT_ROWS) throw new HttpError(422, `The CSV has ${records.length} items; at most ${MAX_IMPORT_ROWS} can be imported at once.`);
+
+  const problems = [];
+  const items = records.map(({ line, fields }) => {
+    try {
+      if (fields.length > columns.length) {
+        throw new HttpError(422, `has ${fields.length} fields but the header has ${columns.length} (put quotes around a field that contains the separator)`);
+      }
+      const row = Object.fromEntries(columns.map((name, i) => [name, fields[i] ?? '']));
+      const priority = row.priority?.trim();
+      delete row.priority; // empty or absent: the default applies
+      if (priority) {
+        if (!/^\d{1,9}$/.test(priority)) throw new HttpError(422, 'priority must be a non-negative integer (lower = more important)');
+        row.priority = Number(priority);
+      }
+      return itemFields(row, { partial: false });
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      problems.push(`Line ${line}: ${err.message}`);
+      return null;
+    }
+  });
+  if (problems.length > 0) {
+    const shown = problems.slice(0, 20);
+    if (problems.length > shown.length) shown.push(`... and ${problems.length - shown.length} more`);
+    throw new HttpError(422, `Nothing was imported. ${problems.length} line(s) need fixing:\n${shown.join('\n')}`);
+  }
+  return items;
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+const MAX_PIPELINE_STEPS = 12;
+const STEP_KINDS = ['analyse', 'code']; // analyse: reads and writes a report. code: changes the code.
+
+/**
+ * The steps every ticket goes through, used until the human defines their
+ * own. Each step runs in its own fresh harness container; what a step
+ * produces is posted on the ticket, which is how later steps learn of it.
+ */
+export const DEFAULT_PIPELINE = [
+  {
+    name: 'Plan',
+    kind: 'analyse',
+    prompt:
+      'Read the ticket and write an implementation plan. Do not write code.\n' +
+      'Cover: what will change and why; which existing files and functions are affected; new files with their paths; data or API changes; tests to add; documentation to update; risks and open questions together with the answer you will assume.\n' +
+      'Be concrete and name real files from this repository.',
+  },
+  {
+    name: 'Check the plan against the codebase',
+    kind: 'analyse',
+    prompt:
+      'The previous step wrote an implementation plan (see the conversation). Check it against the actual codebase.\n' +
+      'Do the files, functions and patterns it relies on really exist? Does every change sit in the right place for this project\'s structure and conventions? Would it duplicate something that already exists? Is anything missing?\n' +
+      'Correct the plan where needed, then output the complete final plan that the next step will implement. Do not write code.\n' +
+      'Requirement of this step: a final plan that fits the codebase. If the plan is so wrong or incomplete that it has to be written again from scratch, send the ticket back and say what the new plan must cover.',
+  },
+  {
+    name: 'Write the code',
+    kind: 'code',
+    prompt:
+      'Implement the ticket by following the final plan from the previous steps. Meet every acceptance criterion.\n' +
+      'Add or update tests where the project has tests, and update every documentation file the change affects.\n' +
+      'Requirement of this step: the plan can be implemented as written. If it cannot (it contradicts the codebase or the ticket, or leaves out something essential), do not guess: change nothing, send the ticket back and say what the plan must settle.',
+  },
+  {
+    name: 'Review the code',
+    kind: 'analyse',
+    prompt:
+      'Review the changes on this ticket\'s branch (the diff is included below) as a strict senior reviewer. Do not change any code.\n' +
+      'Check: correctness; each acceptance criterion; edge cases and error handling; security; tests; documentation; the project\'s conventions; leftover debug code.\n' +
+      'Output a numbered list of concrete findings, the most important first and at most ten. For each: the file, what is wrong, how to fix it, and a severity (must fix, should fix, or nit). Report only real problems you can point to in the diff; do not list what is fine, and do not speculate about things that might be missing. If there is nothing to fix, say "No findings."\n' +
+      'Requirement of this step: there is an implementation worth reviewing. Findings that can be fixed are work for the next step, so list them and finish. Send the ticket back only if the implementation is missing or misses the point of the ticket so badly that it must be written again.',
+  },
+  {
+    name: 'Fix the review findings',
+    kind: 'code',
+    prompt:
+      'Fix what is still open: every "must fix" and "should fix" finding of the code review and, if quality assurance sent the ticket back to this step, everything its report says is not satisfied. Do not make unrelated changes.\n' +
+      'If there is nothing to fix, change nothing.\n' +
+      'Requirement of this step: the findings can be acted on. If one is too unclear or plainly wrong to act on, send the ticket back and say which and why.',
+  },
+  {
+    name: 'Quality assurance',
+    kind: 'analyse',
+    prompt:
+      'Do the final quality check of the changes on this ticket\'s branch (the diff is included below). Do not change any code.\n' +
+      'Go through the acceptance criteria one by one and state for each whether the code satisfies it, with the evidence. Check that new behaviour is covered by tests and that the documentation was updated.\n' +
+      'Requirement of this step: every acceptance criterion is satisfied, with tests and documentation in place. If anything is not, send the ticket back and list exactly what has to be fixed.',
+  },
+];
+
+// How often a ticket may be sent back a step before the pipeline moves on regardless.
+export const DEFAULT_MAX_RETURNS = 3;
+const MAX_RETURNS_LIMIT = 20;
+
+/** Checks the send-back limit the human submitted. */
+export function validateMaxReturns(value) {
+  if (value === undefined) return DEFAULT_MAX_RETURNS;
+  if (!Number.isInteger(value) || value < 0 || value > MAX_RETURNS_LIMIT) {
+    throw new HttpError(422, `max_returns must be a whole number from 0 (never send back) to ${MAX_RETURNS_LIMIT}`);
+  }
+  return value;
+}
+
+/** Checks a pipeline the human submitted and returns it in stored form. */
+export function validatePipeline(steps) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_PIPELINE_STEPS) {
+    throw new HttpError(422, `steps must be a list of 1 to ${MAX_PIPELINE_STEPS} steps`);
+  }
+  return steps.map((step, i) => {
+    const where = `step ${i + 1}`;
+    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt`);
+    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report) or "code" (changes the code)`);
+    return {
+      name: singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80),
+      kind: step.kind,
+      prompt: requiredText(step.prompt, `${where}: prompt`, 8000),
+    };
+  });
+}
+
+/** The pipeline in force: the one the human saved, else the default. */
+export function loadPipeline(db) {
+  try {
+    const stored = JSON.parse(db.getSetting('harness_pipeline') || 'null');
+    // Version 1.6 stored just the list of steps.
+    const steps = Array.isArray(stored) ? stored : stored?.steps;
+    if (Array.isArray(steps) && steps.length > 0) {
+      return { steps, max_returns: stored.max_returns ?? DEFAULT_MAX_RETURNS, is_default: false };
+    }
+  } catch {
+    // Unreadable setting: fall back to the default.
+  }
+  return { steps: DEFAULT_PIPELINE, max_returns: DEFAULT_MAX_RETURNS, is_default: true };
+}
+
+// ---------------------------------------------------------------------------
+// Harness control
+// ---------------------------------------------------------------------------
+
+/** HTTP client for the launcher sidecar (launcher.js), which owns Docker access. */
+export function launcherClient(baseUrl) {
+  async function call(method, path, body) {
+    const res = await fetch(baseUrl + path, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.ok && path.startsWith('/logs')) return res.text();
+    const data = await res.json();
+    if (!res.ok) {
+      // 400: the launcher answered and refuses the request (bad repository, name or setting).
+      throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { refused: res.status === 400 });
+    }
+    return data;
+  }
+  return {
+    status: () => call('GET', '/status'),
+    repos: () => call('GET', '/repos'),
+    createRepo: (name) => call('POST', '/repos', { name }),
+    mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
+    start: ({ agentToken, repo, env }) => call('POST', '/start', { agent_token: agentToken, repo, env }),
+    stop: () => call('POST', '/stop'),
+    logs: (tail) => call('GET', `/logs?tail=${tail}`),
+  };
+}
+
+// Both "http://host:port" and "http://host:port/v1" are accepted as the address of an LLM server.
+function llmBase(url) {
+  return url.replace(/\/+$/, '').replace(/\/v1$/, '');
+}
+
+/**
+ * Asks an LLM server what it is and which models it offers. Understands
+ * Ollama (GET /api/tags) and everything OpenAI-compatible (GET /v1/models):
+ * llama.cpp's llama-server, LM Studio, vLLM and others. Never throws; an
+ * unreachable or unrecognised server gives { ok: false, error }.
+ */
+export async function detectLlm(url) {
+  const base = llmBase(url);
+  async function get(path) {
+    const res = await fetch(base + path, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(LLM_PROBE_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+  // Model names end up in an environment variable: keep only sane single-line strings.
+  const names = (list, key) =>
+    Array.isArray(list)
+      ? list.map((entry) => entry?.[key]).filter((name) => typeof name === 'string' && /^[^\0-\x1f]{1,300}$/.test(name)).slice(0, 100)
+      : null;
+  try {
+    const models = names((await get('/api/tags')).models, 'name');
+    if (models) return { ok: true, kind: 'ollama', models, error: null };
+  } catch {
+    // Not Ollama; try the OpenAI-compatible route.
+  }
+  try {
+    const models = names((await get('/v1/models')).data, 'id');
+    if (!models) throw new Error('the answer is not a list of models');
+    return { ok: true, kind: 'openai', models, error: null };
+  } catch (err) {
+    const reason = err.name === 'TimeoutError' ? 'no answer in time' : (err.cause?.code ?? err.cause?.message ?? err.message);
+    return { ok: false, kind: null, models: [], error: reason };
+  }
+}
+
+/** What Aider needs in its environment to use a detected local LLM server. */
+export function llmEnv(llm, address, variables = {}) {
+  if (!llm?.model) return {};
+  // A local server has its own sampling settings, chosen for the model it serves.
+  // Aider would override them with temperature 0, which sends some reasoning
+  // models into endless repetition; this tells the harness to leave them alone.
+  const sampling = { HARNESS_SERVER_SAMPLING: '1' };
+  if (llm.kind === 'ollama') return { OLLAMA_API_BASE: llmBase(address), AIDER_MODEL: `ollama_chat/${llm.model}`, ...sampling };
+  // OpenAI-compatible servers usually ignore the key, but Aider insists on one being set.
+  return { OPENAI_API_BASE: `${llmBase(address)}/v1`, OPENAI_API_KEY: variables.OPENAI_API_KEY ?? 'local', AIDER_MODEL: `openai/${llm.model}`, ...sampling };
+}
+
+// The harness settings the human edits in the board. Stored as JSON in the
+// settings table under `harness_config`.
+const HARNESS_DEFAULTS = {
+  repo: '', // name of a repository in the launcher's projects folder
+  llm_url: '', // address of a local LLM server; when set, its model is used and `model` is ignored
+  llm_model: '', // a model of that server; empty = the first one it reports
+  model: '',
+  base_branch: '',
+  read_files: 'docs/CONVENTIONS.md',
+  aider_args: '',
+  timeout_minutes: 60,
+  merge_on_done: true, // moving a ticket to Done merges its branch into the base branch
+  variables: {}, // provider keys and endpoints, and any other AIDER_* option
+};
+const VARIABLE_NAME = /^(?:AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(?:KEY|BASE|VERSION))$/;
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/;
+const MAX_VARIABLES = 30;
+
+function singleLine(value, name, max, pattern) {
+  if (typeof value !== 'string' || value.length > max || /[\0\r\n]/.test(value)) throw new HttpError(422, `${name} must be a single line of at most ${max} characters`);
+  const text = value.trim();
+  if (pattern && !pattern.test(text)) throw new HttpError(422, `${name} contains characters that are not allowed`);
+  return text;
+}
+
+/** Applies a PATCH body to the stored harness settings and returns the new settings. */
+export function mergeHarnessConfig(current, body, { repos }) {
+  const next = { ...current, variables: { ...current.variables } };
+  if (body.repo !== undefined) {
+    if (body.repo !== '' && !repos.includes(body.repo)) {
+      throw new HttpError(422, 'repo must be the name of a project: one of the git repositories in the projects folder (or empty)');
+    }
+    next.repo = body.repo;
+  }
+  if (body.llm_url !== undefined) {
+    const address = singleLine(body.llm_url, 'llm_url', 500);
+    const parsed = address ? URL.parse(address) : null;
+    if (address && (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)) {
+      throw new HttpError(422, 'llm_url must be an http or https address without user name or password, for example http://localhost:8080');
+    }
+    next.llm_url = address;
+  }
+  if (body.llm_model !== undefined) next.llm_model = singleLine(body.llm_model, 'llm_model', 300);
+  if (body.model !== undefined) next.model = singleLine(body.model, 'model', 200, /^[\w.:/@-]*$/);
+  if (body.base_branch !== undefined) next.base_branch = singleLine(body.base_branch, 'base_branch', 200, /^[\w./-]*$/);
+  if (body.read_files !== undefined) next.read_files = singleLine(body.read_files, 'read_files', 1000);
+  if (body.aider_args !== undefined) next.aider_args = singleLine(body.aider_args, 'aider_args', 2000);
+  if (body.timeout_minutes !== undefined) {
+    if (!Number.isInteger(body.timeout_minutes) || body.timeout_minutes < 1 || body.timeout_minutes > 1440) {
+      throw new HttpError(422, 'timeout_minutes must be a whole number between 1 and 1440');
+    }
+    next.timeout_minutes = body.timeout_minutes;
+  }
+  if (body.merge_on_done !== undefined) {
+    if (typeof body.merge_on_done !== 'boolean') throw new HttpError(422, 'merge_on_done must be true or false');
+    next.merge_on_done = body.merge_on_done;
+  }
+  if (body.variables !== undefined) {
+    if (!body.variables || typeof body.variables !== 'object' || Array.isArray(body.variables)) {
+      throw new HttpError(422, 'variables must be an object of NAME: value (null removes a variable)');
+    }
+    for (const [name, value] of Object.entries(body.variables)) {
+      if (!VARIABLE_NAME.test(name)) {
+        throw new HttpError(422, `${name.slice(0, 80)} is not an allowed variable name. Allowed: AIDER_... and names ending in _API_KEY, _API_BASE or _API_VERSION`);
+      }
+      if (value === null) delete next.variables[name];
+      else if (typeof value !== 'string' || value === '') throw new HttpError(422, `${name} needs a value (or null to remove it)`);
+      else next.variables[name] = singleLine(value, name, 10_000);
+    }
+    if (Object.keys(next.variables).length > MAX_VARIABLES) throw new HttpError(422, `at most ${MAX_VARIABLES} variables`);
+  }
+  return next;
+}
+
+/** The environment the stored settings add to the harness container. */
+export function harnessEnv(config) {
+  return {
+    ...config.variables,
+    ...(config.model ? { AIDER_MODEL: config.model } : {}),
+    ...(config.base_branch ? { HARNESS_BASE_BRANCH: config.base_branch } : {}),
+    ...(config.read_files ? { HARNESS_READ: config.read_files } : {}),
+    ...(config.aider_args ? { HARNESS_AIDER_ARGS: config.aider_args } : {}),
+    HARNESS_TIMEOUT_MINUTES: String(config.timeout_minutes),
+  };
+}
+
+/**
+ * Supervises the single Aider harness container through the launcher.
+ * `tick()` refreshes its state and, with auto-start on, starts it when To Do
+ * has tickets and no harness is running. A harness container does one ticket
+ * and exits, so working through To Do is this loop starting a fresh container
+ * per ticket, one after the other. It also keeps the harness settings the
+ * human edits in the board and hands them to the launcher at each start.
+ * Without a launcher (`launcher` is undefined) the feature is off and the
+ * actions answer 409.
+ */
+export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '' }) {
+  let last = { state: 'unknown' }; // until the first tick has asked the launcher
+  let lastAutoStart = -Infinity;
+  let refusal = null; // why the launcher refused the last start; cleared by new settings or a manual start
+  let llm = null; // the local LLM server as last detected, or null if none is configured
+  let llmCheckedAt = -Infinity;
+
+  // "localhost" in an address the human typed means this computer. Inside a
+  // container that is a different name (host.docker.internal with Docker).
+  const fromContainer = (url) => (localhostAlias ? url.replace(/^(https?:\/\/)(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)/i, `$1${localhostAlias}`) : url);
+
+  let lastLaunchKey = null; // what the last automatic start was meant to work on (see workKey)
+  let stalled = null; // set when a harness run ended cleanly but nothing moved forward
+
+  const autoStart = () => db.getSetting('harness_auto_start') !== '0';
+  const waiting = () => db.listItems({ status: 'To Do' }).length;
+  // The ticket the harness is in the middle of: In Progress and claimed by the
+  // harness's agent name. Between two pipeline steps no container runs, and
+  // this is what tells the supervisor that there is still work to continue.
+  const working = () => (last.agent ? db.listItems({ status: 'In Progress' }).find((item) => item.claimed_by === last.agent) : undefined);
+  // A ticket is worked on in its own project's folder. It can be worked on if
+  // it has a project, or if a repository is pinned on the host for tickets
+  // that have none.
+  const runnable = (item) => item.project !== '' || Boolean(last.default_repo);
+  /**
+   * The next piece of work, across all projects: the ticket the harness is in
+   * the middle of, else the most urgent To Do ticket that has a folder.
+   */
+  function nextWork() {
+    return working() ?? db.listItems({ status: 'To Do', byPriority: true }).find(runnable);
+  }
+  // Identifies the next piece of work. If a harness run ends cleanly and this
+  // has not changed, that run achieved nothing and must not be repeated blindly.
+  function workKey() {
+    const item = nextWork();
+    if (!item) return null;
+    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}` : `todo:${item.id}:${item.updated_at}`;
+  }
+
+  function loadConfig() {
+    try {
+      const stored = JSON.parse(db.getSetting('harness_config') ?? '{}');
+      return { ...HARNESS_DEFAULTS, llm_url: defaultLlmUrl, ...stored, variables: { ...stored.variables } };
+    } catch {
+      return { ...HARNESS_DEFAULTS, llm_url: defaultLlmUrl, variables: {} };
+    }
+  }
+
+  /**
+   * Detects the local LLM server from the settings: is it up, what kind is it,
+   * which model will be used. The result is reused for a few seconds unless
+   * `force` is set. `llm.problem` says why it cannot be used, if so.
+   */
+  async function checkLlm({ force = false } = {}) {
+    const { llm_url: url, llm_model: wanted } = loadConfig();
+    if (!url) {
+      llm = null;
+      return;
+    }
+    if (!force && llm?.url === url && llm.wanted === wanted && now() - llmCheckedAt < LLM_CHECK_MS) return;
+    const found = await detect(fromContainer(url));
+    llmCheckedAt = now();
+    let problem = null;
+    if (!found.ok) problem = `The local LLM server at ${url} does not answer (${found.error}). Start it, or change the address in Settings.`;
+    else if (found.models.length === 0) problem = `The local LLM server at ${url} is running but offers no model.`;
+    else if (wanted && !found.models.includes(wanted)) problem = `The local LLM server at ${url} does not offer the model "${wanted}". Choose another one in Settings.`;
+    llm = { url, wanted, ok: found.ok, kind: found.kind, models: found.models, model: problem ? null : wanted || found.models[0], problem };
+  }
+
+  // The harness can be started when none is running and the last one, if any, ended cleanly.
+  const free = () => last.state === 'idle' || (last.state === 'exited' && last.exit_code === 0);
+  // A harness that stopped with an error, or that the human stopped, stays
+  // stopped until the human presses Start. This keeps a failing ticket from
+  // being retried (and paid for) in a loop.
+  const held = () => last.state === 'exited' && last.exit_code !== 0;
+  // The project the board shows and new tickets go to: a repository name, or '' for none.
+  const currentProject = () => loadConfig().repo;
+  // Tickets are waiting, but none of them has a folder to be worked on in.
+  const homeless = () =>
+    waiting() > 0 && !nextWork() ? 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.' : null;
+  // What keeps a free harness from being started: a start the launcher refused,
+  // a run that got nowhere, tickets without a project, or a local LLM server
+  // that cannot be used right now.
+  const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? null;
+
+  /** The ticket and pipeline step the harness is on, for display. */
+  function workingView() {
+    const current = working();
+    if (!current) return null;
+    const { steps } = loadPipeline(db);
+    const step = current.pipeline_step ?? 0;
+    return { id: current.id, title: current.title, project: current.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: current.pipeline_returns };
+  }
+  const pipelineView = () => loadPipeline(db).steps.map((step) => ({ name: step.name, kind: step.kind }));
+  // The local LLM as the outside world may see it.
+  const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, error: llm.problem } : null);
+
+  function view() {
+    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView() };
+    const blocked = free() ? missing() : null;
+    return {
+      configured: true,
+      auto_start: autoStart(),
+      held: held(),
+      todo: waiting(),
+      ...last,
+      ...(blocked ? { state: 'needs_config', detail: blocked } : {}),
+      project: currentProject(),
+      llm: llmView(),
+      working: workingView(),
+      pipeline: pipelineView(),
+    };
+  }
+
+  function assertConfigured() {
+    if (!launcher) throw new HttpError(409, 'The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start PM Tool with docker compose to use it.');
+  }
+
+  async function refresh() {
+    try {
+      last = await launcher.status();
+    } catch (err) {
+      last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+    }
+  }
+
+  /** Starts a harness container for one ticket, in that ticket's project folder. */
+  async function launch(item) {
+    const config = loadConfig();
+    lastAutoStart = now();
+    try {
+      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), HARNESS_TICKET: String(item.id) };
+      last = await launcher.start({ agentToken: token, repo: item.project || undefined, env });
+      refusal = null;
+    } catch (err) {
+      if (err.refused) refusal = err.message;
+      else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+    }
+  }
+
+  async function tick() {
+    if (!launcher) return view();
+    await refresh();
+    await checkLlm();
+    // Work to do: a ticket in To Do (of any project), or the next pipeline step of the ticket the harness is on.
+    const key = workKey();
+    if (free() && !missing() && autoStart() && key && now() - lastAutoStart >= AUTO_START_GAP_MS) {
+      if (key === lastLaunchKey && (last.state === 'exited' || last.detail)) {
+        // The previous start was for exactly this work and nothing advanced:
+        // either the run ended without an error but did nothing, or the
+        // container could not be started at all. Repeating it would loop.
+        stalled =
+          last.state === 'exited'
+            ? 'The last harness run ended without making progress on its ticket. Check the Log, then press Start to try again.'
+            : `The harness could not be started: ${last.detail} Fix the cause, then press Start.`;
+        return view();
+      }
+      // About to spend a model run on it: make sure the local LLM is really there right now.
+      await checkLlm({ force: true });
+      const item = nextWork();
+      if (!missing() && item) {
+        lastLaunchKey = key;
+        await launch(item);
+      }
+    }
+    return view();
+  }
+
+  async function start() {
+    assertConfigured();
+    refusal = null;
+    stalled = null;
+    lastLaunchKey = null;
+    await refresh();
+    if (last.state !== 'unreachable') {
+      await checkLlm({ force: true });
+      if (llm?.problem) throw new HttpError(409, llm.problem);
+      if (free() && missing()) throw new HttpError(409, missing());
+      const item = nextWork();
+      if (!item) throw new HttpError(409, 'There is no ticket to work on: nothing is in To Do, and no ticket is part-way through the pipeline.');
+      // A harness that is already running is left alone by the launcher; otherwise this starts one.
+      await launch(item);
+    }
+    if (last.state === 'unreachable') throw new HttpError(502, last.detail);
+    if (refusal) throw new HttpError(409, refusal);
+    return view();
+  }
+
+  async function stop() {
+    assertConfigured();
+    try {
+      last = await launcher.stop();
+    } catch (err) {
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+    return view();
+  }
+
+  async function logs(tail) {
+    assertConfigured();
+    try {
+      return await launcher.logs(tail);
+    } catch (err) {
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+  }
+
+  function setAutoStart(enabled) {
+    if (typeof enabled !== 'boolean') throw new HttpError(422, 'enabled is required and must be true or false');
+    db.setSetting('harness_auto_start', enabled ? '1' : '0');
+    return view();
+  }
+
+  async function available() {
+    try {
+      return await launcher.repos();
+    } catch (err) {
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+  }
+
+  /** The settings as shown to the human. Secret values are never included, only that they are set. */
+  async function getConfig() {
+    assertConfigured();
+    const config = loadConfig();
+    const { repos, projects_dir, default_repo } = await available();
+    await checkLlm({ force: true });
+    return {
+      repo: config.repo,
+      llm_url: config.llm_url,
+      llm_model: config.llm_model,
+      llm: llmView(),
+      model: config.model,
+      base_branch: config.base_branch,
+      read_files: config.read_files,
+      aider_args: config.aider_args,
+      timeout_minutes: config.timeout_minutes,
+      merge_on_done: config.merge_on_done,
+      variables: Object.keys(config.variables)
+        .sort()
+        .map((name) => (SECRET_NAME.test(name) ? { name, secret: true, value: null } : { name, secret: false, value: config.variables[name] })),
+      repos,
+      projects_dir,
+      default_repo,
+      env_names: last.env_names ?? [], // names the host's .env already provides
+    };
+  }
+
+  /** Every project there is: the repository folders, plus names that tickets still carry although the folder is gone. */
+  async function projects() {
+    let folders = [];
+    let dir = null;
+    if (launcher) {
+      try {
+        ({ repos: folders, projects_dir: dir } = await launcher.repos());
+      } catch {
+        // Without the launcher the projects known from tickets are still listed.
+      }
+    }
+    const counts = db.projectCounts();
+    const names = [...new Set([...folders, ...Object.keys(counts)])].filter((name) => name !== '' || counts['']).sort((a, b) => a.localeCompare(b, 'en'));
+    return {
+      current: currentProject(),
+      projects_dir: dir,
+      projects: names.map((name) => ({ name, exists: folders.includes(name), tickets: counts[name]?.total ?? 0, open: counts[name]?.open ?? 0 })),
+    };
+  }
+
+  /** Throws a 422 unless `name` is '' or a project that exists. */
+  async function assertProject(name) {
+    if (name === '' || (await projects()).projects.some((project) => project.name === name)) return;
+    throw new HttpError(422, `"${name}" is not a project. Projects are the git repositories in the projects folder.`);
+  }
+
+  async function setConfig(body) {
+    assertConfigured();
+    await available(); // 502 if the launcher cannot be reached
+    const known = (await projects()).projects.map((project) => project.name);
+    db.setSetting('harness_config', JSON.stringify(mergeHarnessConfig(loadConfig(), body, { repos: known })));
+    refusal = null;
+    return getConfig();
+  }
+
+  /**
+   * Has the launcher create a new git repository in the projects folder and
+   * makes it the current project, since that is why the human created it.
+   * Returns the settings.
+   */
+  async function createRepo(body) {
+    assertConfigured();
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      throw new HttpError(422, 'name is required: 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit');
+    }
+    try {
+      await launcher.createRepo(name);
+    } catch (err) {
+      if (err.refused) throw new HttpError(409, err.message);
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+    db.setSetting('harness_config', JSON.stringify({ ...loadConfig(), repo: name }));
+    refusal = null;
+    return getConfig();
+  }
+
+  /** Whether moving a ticket to Done should merge its branch (needs a launcher, and the setting on). */
+  const mergesOnDone = () => Boolean(launcher) && loadConfig().merge_on_done;
+
+  /**
+   * Delivers a ticket's work: has the launcher merge the ticket's branch into
+   * the base branch of the repository it was worked on in. Returns
+   * { merged, branch, base, repo }. If it cannot be merged, throws a 409 that
+   * says why; nothing in the repository has changed then.
+   */
+  async function deliver(item) {
+    assertConfigured();
+    const config = loadConfig();
+    const repo = item.project; // a ticket's branch is in its own project's repository
+    try {
+      const result = await launcher.mergeTicket({ repo: repo || undefined, ticket: item.id, base: config.base_branch });
+      return { ...result, repo: repo || last.default_repo || '' };
+    } catch (err) {
+      if (err.refused) throw new HttpError(409, `The branch of ticket #${item.id} could not be merged: ${err.message}`);
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+  }
+
+  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, mergesOnDone, deliver };
+}
+
+// ---------------------------------------------------------------------------
+// App
+// ---------------------------------------------------------------------------
+
+export function createApp({ db, token, harness = createHarnessControl({ db, token }) }) {
+  const app = express();
+  const expectedToken = sha256(token);
+  app.disable('x-powered-by');
+
+  /** Merges a ticket's branch and records it on the ticket. `consequence` completes the error message if it fails. */
+  async function mergeWork(item, consequence) {
+    let result;
+    try {
+      result = await harness.deliver(item);
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 409) throw new HttpError(409, `${err.message.replace(/\s*$/, '')} (${consequence}).`);
+      throw err;
+    }
+    if (result.merged) {
+      const where = result.repo ? ` in the repository "${result.repo}"` : '';
+      db.markMerged(item.id, 'pm-tool', `Merged the branch \`${result.branch}\` into \`${result.base}\`${where}. The work is now on \`${result.base}\`.`);
+    }
+    return result;
+  }
+
+  function existingItem(req) {
+    if (!/^[1-9]\d{0,14}$/.test(req.params.id)) throw new HttpError(400, 'Item id must be a positive integer');
+    const item = db.getItem(Number(req.params.id));
+    if (!item) throw new HttpError(404, `Item #${req.params.id} not found`);
+    return item;
+  }
+
+  app.use((req, res, next) => {
+    res.set({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+    next();
+  });
+  app.use(express.json({ limit: '1mb' }));
+
+  // --- System -------------------------------------------------------------
+
+  app.get('/healthz', (req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get('/openapi.json', (req, res) => {
+    res.sendFile('openapi.json', { root: ROOT });
+  });
+
+  app.get('/docs', (req, res) => {
+    res.set('Content-Security-Policy', DOCS_CSP).sendFile('public/docs.html', { root: ROOT });
+  });
+
+  // --- Human / UI endpoints (no auth) ---------------------------------------
+
+  app.get('/api/projects', async (req, res) => {
+    res.json(await harness.projects());
+  });
+
+  app.get('/api/items', (req, res) => {
+    const project = typeof req.query.project === 'string' ? req.query.project : undefined;
+    res.json(db.listItems({ status: statusFilter(req.query.status), archived: archivedFilter(req.query.archived), project }));
+  });
+
+  // A new ticket belongs to the project named in the request, else to the current project.
+  async function projectFor(body) {
+    const { project } = itemFields({ project: body.project }, { partial: true });
+    if (project === undefined) return harness.currentProject();
+    await harness.assertProject(project);
+    return project;
+  }
+
+  app.post('/api/items', async (req, res) => {
+    const body = bodyOf(req);
+    const fields = itemFields(body, { partial: false });
+    res.status(201).json(db.createItem({ ...fields, project: await projectFor(body) }));
+  });
+
+  app.post('/api/items/import', async (req, res) => {
+    const body = bodyOf(req);
+    const rows = importRows(body.csv);
+    const project = await projectFor(body);
+    res.status(201).json(db.createItems(rows.map((row) => ({ ...row, project }))));
+  });
+
+  app.get('/api/items/:id', (req, res) => {
+    res.json(db.getItemDetail(existingItem(req).id, { activity: true }));
+  });
+
+  app.patch('/api/items/:id', async (req, res) => {
+    const item = existingItem(req);
+    const fields = itemFields(bodyOf(req), { partial: true });
+    if (fields.project !== undefined && fields.project !== item.project) {
+      // The work of a ticket in progress is on a branch in its project's repository.
+      if (item.status === 'In Progress') throw new HttpError(409, `Item #${item.id} is In Progress in the project "${item.project}". Move it out of In Progress before changing its project.`);
+      await harness.assertProject(fields.project);
+    }
+    res.json(db.updateItem(item.id, fields));
+  });
+
+  app.delete('/api/items/:id', (req, res) => {
+    db.deleteItem(existingItem(req).id);
+    res.status(204).end();
+  });
+
+  app.post('/api/items/:id/move', async (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    if (!STATUSES.includes(body.status)) throw new HttpError(422, `status must be one of: ${STATUSES.join(', ')}`);
+    const index = optionalIndex(body.position);
+    const comment = optionalText(body.comment, 'comment')?.trim() || undefined;
+    assertNotArchived(item, HUMAN_ARCHIVED_HINT);
+    assertTransition('human', item.status, body.status, { comment });
+    // Done means delivered: the work the harness did on the ticket's branch is
+    // merged into the base branch first. If that fails the ticket stays where
+    // it is, and the error says why.
+    if (body.status === 'Done' && item.status !== 'Done' && item.work_repo !== null && !item.merged_at && harness.mergesOnDone()) {
+      await mergeWork(item, 'so the ticket was not moved to Done');
+    }
+    res.json(db.moveItem(item.id, body.status, { index, comment }));
+  });
+
+  app.post('/api/items/:id/merge', async (req, res) => {
+    const item = existingItem(req);
+    if (!['Review', 'Done'].includes(item.status)) throw new HttpError(409, `Item #${item.id} is in "${item.status}". Its branch can be merged once it is in "Review" or "Done".`);
+    const result = await mergeWork(item, 'nothing was changed');
+    if (!result.merged) throw new HttpError(409, `No branch of ticket #${item.id} was found in the repository${result.repo ? ` "${result.repo}"` : ''}. There is nothing to merge.`);
+    res.json(db.getItemDetail(item.id, { activity: true }));
+  });
+
+  app.post('/api/items/:id/reorder', (req, res) => {
+    const item = existingItem(req);
+    const index = optionalIndex(bodyOf(req).position);
+    if (index === undefined) throw new HttpError(422, 'position is required (0 = top of the column)');
+    assertNotArchived(item, HUMAN_ARCHIVED_HINT);
+    res.json(db.moveItem(item.id, item.status, { index }));
+  });
+
+  app.post('/api/items/:id/archive', (req, res) => {
+    res.json(db.archiveItem(existingItem(req).id));
+  });
+
+  app.post('/api/items/:id/unarchive', (req, res) => {
+    res.json(db.unarchiveItem(existingItem(req).id));
+  });
+
+  app.post('/api/items/:id/comments', (req, res) => {
+    const item = existingItem(req);
+    res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body')));
+  });
+
+  // --- Harness control (human, no auth) ---------------------------------------
+
+  app.get('/api/harness', (req, res) => {
+    res.json(harness.view());
+  });
+
+  app.post('/api/harness/start', async (req, res) => {
+    res.json(await harness.start());
+  });
+
+  app.post('/api/harness/stop', async (req, res) => {
+    res.json(await harness.stop());
+  });
+
+  app.post('/api/harness/auto-start', (req, res) => {
+    res.json(harness.setAutoStart(bodyOf(req).enabled));
+  });
+
+  app.get('/api/harness/config', async (req, res) => {
+    res.json(await harness.getConfig());
+  });
+
+  app.patch('/api/harness/config', async (req, res) => {
+    res.json(await harness.setConfig(bodyOf(req)));
+  });
+
+  app.post('/api/harness/repos', async (req, res) => {
+    res.status(201).json(await harness.createRepo(bodyOf(req)));
+  });
+
+  app.get('/api/harness/pipeline', (req, res) => {
+    res.json(loadPipeline(db));
+  });
+
+  app.put('/api/harness/pipeline', (req, res) => {
+    const { steps, max_returns } = bodyOf(req);
+    // steps: null puts the built-in default pipeline (and its send-back limit) back.
+    const stored = steps === null ? '' : JSON.stringify({ steps: validatePipeline(steps), max_returns: validateMaxReturns(max_returns) });
+    db.setSetting('harness_pipeline', stored);
+    res.json(loadPipeline(db));
+  });
+
+  app.get('/api/harness/logs', async (req, res) => {
+    const tail = req.query.tail === undefined ? 200 : Number(req.query.tail);
+    if (!Number.isInteger(tail) || tail < 1 || tail > 5000) throw new HttpError(422, 'tail must be an integer between 1 and 5000');
+    res.type('text/plain').send(await harness.logs(tail));
+  });
+
+  // --- Agent endpoints (bearer token) -----------------------------------------
+
+  app.use('/api/agent', (req, res, next) => {
+    const [scheme, presented] = (req.get('authorization') ?? '').split(' ');
+    if (scheme?.toLowerCase() !== 'bearer' || !presented || !timingSafeEqual(sha256(presented), expectedToken)) {
+      res.set('WWW-Authenticate', 'Bearer');
+      throw new HttpError(401, 'Missing or invalid agent token. Send "Authorization: Bearer <AGENT_TOKEN>".');
+    }
+    next();
+  });
+
+  app.get('/api/agent/instructions', (req, res) => {
+    res.type('text/plain').send(readFileSync(join(ROOT, 'AGENT_API.md'), 'utf8'));
+  });
+
+  app.get('/api/agent/next', (req, res) => {
+    const item = db.nextItem();
+    if (!item) return res.status(204).end();
+    res.json(item);
+  });
+
+  app.get('/api/agent/items', (req, res) => {
+    res.json(db.listItems({ status: statusFilter(req.query.status), byPriority: true }));
+  });
+
+  app.get('/api/agent/items/:id', (req, res) => {
+    res.json(db.getItemDetail(existingItem(req).id));
+  });
+
+  app.post('/api/agent/items/:id/claim', (req, res) => {
+    const item = existingItem(req);
+    const agent = agentName(bodyOf(req).agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (checkTransition('agent', item.status, 'In Progress') || !db.claimItem(item.id, agent)) {
+      const holder = item.claimed_by ? ` and claimed by "${item.claimed_by}"` : '';
+      throw new HttpError(409, `Item #${item.id} cannot be claimed: it is in "${item.status}"${holder}. Agents can only claim unclaimed items in "To Do".`);
+    }
+    res.json(db.getItemDetail(item.id));
+  });
+
+  app.post('/api/agent/items/:id/comment', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const text = requiredText(body.body, 'body');
+    const author = body.agent === undefined ? (item.claimed_by ?? 'agent') : agentName(body.agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status === 'Backlog' || item.status === 'Done') {
+      throw new HttpError(409, `Agents may not comment on items in "${item.status}".`);
+    }
+    res.status(201).json(db.addComment(item.id, author, text));
+  });
+
+  app.get('/api/agent/pipeline', (req, res) => {
+    const { steps, max_returns } = loadPipeline(db);
+    res.json({ steps, max_returns });
+  });
+
+  app.post('/api/agent/items/:id/step', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    if (!Number.isInteger(body.step) || body.step < 0) throw new HttpError(422, 'step is required: the index (0 = first) of the pipeline step that was run');
+    const result = body.result ?? 'done';
+    if (!['done', 'send_back'].includes(result)) throw new HttpError(422, 'result must be "done" or "send_back"');
+    const output = requiredText(body.output, 'output');
+    const author = body.agent === undefined ? (item.claimed_by ?? 'agent') : agentName(body.agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') {
+      throw new HttpError(409, `Item #${item.id} is in "${item.status}". Pipeline steps can only be reported while it is "In Progress".`);
+    }
+    const { steps, max_returns } = loadPipeline(db);
+    const current = item.pipeline_step ?? 0;
+    const step = body.step;
+    if (step !== current || step >= steps.length) {
+      throw new HttpError(409, `Item #${item.id} is at pipeline step ${current + 1} of ${steps.length}; step ${step + 1} cannot be reported now.`);
+    }
+    if (result === 'send_back' && step === 0) {
+      throw new HttpError(409, 'The first step of the pipeline has no step before it to send the ticket back to.');
+    }
+
+    // A step that is not satisfied sends the ticket back one step, as long as
+    // the limit allows. Past the limit the ticket moves on, marked unresolved,
+    // so that it reaches the human instead of looping forever.
+    const sentBack = result === 'send_back' && item.pipeline_returns < max_returns;
+    const limitReached = result === 'send_back' && !sentBack;
+    const next = sentBack ? step - 1 : step + 1;
+    let heading = `Step ${step + 1}/${steps.length} · ${steps[step].name}`;
+    if (sentBack) heading += ` · sent back to step ${step} (${steps[step - 1].name}), send-back ${item.pipeline_returns + 1} of ${max_returns}`;
+    if (limitReached) heading += ` · NOT SATISFIED, but the limit of ${max_returns} send-backs is used up: moving on`;
+    const done = db.completeStep(item.id, step, author, `**${heading}**\n\n${output}`, { next, returned: sentBack, unresolved: limitReached });
+    if (!done) throw new HttpError(409, `Item #${item.id} is no longer at pipeline step ${step + 1}.`);
+    res.json({ ...db.getItemDetail(item.id), pipeline_done: next >= steps.length, sent_back: sentBack, limit_reached: limitReached });
+  });
+
+  app.post('/api/agent/items/:id/review', (req, res) => {
+    const item = existingItem(req);
+    const review = reviewPayload(bodyOf(req));
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (checkTransition('agent', item.status, 'Review') || !db.submitReview(item.id, review)) {
+      throw new HttpError(409, `Item #${item.id} cannot be submitted for review: it is in "${item.status}". Agents can only submit items that are "In Progress".`);
+    }
+    // Note that an agent's work is waiting on this ticket's branch, in its project's repository.
+    db.recordWork(item.id, item.project);
+    res.json(db.getItemDetail(item.id));
+  });
+
+  // --- Static UI, 404 and errors ----------------------------------------------
+
+  app.use(express.static(join(ROOT, 'public')));
+
+  app.use((req, res) => {
+    res.status(404).json({ error: `Not found: ${req.method} ${req.path}` });
+  });
+
+  // Express recognises error handlers by their four parameters.
+  app.use((err, req, res, next) => {
+    const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+    // Errors raised on purpose carry a message meant for the caller. Anything
+    // else that ends up as a 5xx is a bug: log it and say nothing specific.
+    const unexpected = status >= 500 && !(err instanceof HttpError);
+    if (unexpected) console.error(err);
+    let message = err.message;
+    if (unexpected) message = 'Internal server error';
+    else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
+    res.status(status).json({ error: message });
+  });
+
+  return app;
+}
+
+// ---------------------------------------------------------------------------
+// Startup (only when run directly: `node server.js` / `npm start`)
+// ---------------------------------------------------------------------------
+
+if (import.meta.main) {
+  const host = process.env.HOST || '127.0.0.1';
+  const port = Number(process.env.PORT || 8000);
+  const dbPath = process.env.DB_PATH || './data.db';
+  const db = openDb(dbPath);
+  const { token, source } = resolveToken(db, process.env.AGENT_TOKEN);
+  const launcherUrl = process.env.LAUNCHER_URL;
+  const harness = createHarnessControl({
+    db,
+    token,
+    launcher: launcherUrl ? launcherClient(launcherUrl) : undefined,
+    localhostAlias: process.env.LOCALHOST_ALIAS || '',
+    defaultLlmUrl: process.env.LLM_URL || '',
+  });
+  if (launcherUrl) {
+    setInterval(() => harness.tick().catch((err) => console.error(err)), HARNESS_TICK_MS).unref();
+  }
+
+  const server = createApp({ db, token, harness }).listen(port, host, (err) => {
+    if (err) throw err;
+    console.log(`pm-tool listening on http://${host}:${port} (database: ${dbPath})`);
+    if (source === 'env') console.log('Agent token: using AGENT_TOKEN from the environment');
+    else console.log(`Agent token (${source === 'generated' ? 'newly generated and ' : ''}stored in the database): ${token}`);
+    console.log(launcherUrl ? `Harness launcher: ${launcherUrl}` : 'Harness launcher: not configured (LAUNCHER_URL is not set)');
+  });
+
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      server.close(() => {
+        db.close();
+        process.exit(0);
+      });
+      server.closeAllConnections();
+    });
+  }
+}

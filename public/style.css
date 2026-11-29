@@ -1,0 +1,824 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --column: #e9ebef;
+  --text: #1c2026;
+  --muted: #5d6673;
+  --border: #d3d7de;
+  --accent: #2459d6;
+  --accent-text: #ffffff;
+  --danger: #b3261e;
+  --ok-bg: #e2f3e6;
+  --ok-text: #17592b;
+  --warn-bg: #ffe9c2;
+  --warn-text: #6b3d00;
+  --warn-border: #d98a00;
+  --agent-bg: #e6e4fb;
+  --agent-text: #3a2e9c;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  --panel-width: 460px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b;
+    --surface: #22262d;
+    --column: #1b1e24;
+    --text: #e7e9ee;
+    --muted: #9aa3b1;
+    --border: #363c47;
+    --accent: #7ea2ff;
+    --accent-text: #0d1320;
+    --danger: #ff8a80;
+    --ok-bg: #173323;
+    --ok-text: #9fe0b3;
+    --warn-bg: #4a3200;
+    --warn-text: #ffd589;
+    --warn-border: #e0a030;
+    --agent-bg: #2c2a55;
+    --agent-text: #c3bdff;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+}
+
+a {
+  color: var(--accent);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+button.icon {
+  padding: 0 8px;
+  border: none;
+  background: none;
+  font-size: 22px;
+  line-height: 1;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+input[type='checkbox'] {
+  width: auto;
+}
+
+textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* --- Top bar --------------------------------------------------------------- */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.topbar h1 {
+  font-size: 16px;
+}
+
+.topbar nav {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: auto;
+}
+
+
+.offline {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+/* --- Project switcher (top bar) ---------------------------------------------- */
+
+.project-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-box label {
+  margin: 0;
+  font-size: 13px;
+}
+
+.project-box select {
+  width: auto;
+  max-width: 260px;
+  padding: 3px 6px;
+  font-weight: 600;
+}
+
+.project-box button {
+  padding: 3px 10px;
+}
+
+/* --- Harness status (top bar) and log dialog -------------------------------- */
+
+.harness {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.harness label.check {
+  margin: 0;
+}
+
+.harness button {
+  padding: 3px 10px;
+}
+
+.harness-state {
+  font-weight: 600;
+}
+
+.harness-state.ok {
+  color: var(--ok-text);
+}
+
+.harness-state.warn {
+  color: var(--warn-text);
+}
+
+.harness-state.error {
+  color: var(--danger);
+}
+
+#logs-dialog {
+  width: min(900px, calc(100vw - 32px));
+}
+
+#settings-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+
+#pipeline-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.pipeline-steps {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.pipeline-steps li {
+  margin-bottom: 12px;
+  padding: 10px 12px 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.step-head strong {
+  margin-right: auto;
+}
+
+.step-head button {
+  padding: 2px 9px;
+}
+
+.actions.spread {
+  justify-content: space-between;
+  margin-top: 0;
+}
+
+.settings-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section h3 {
+  margin-bottom: 8px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.variables {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.variables li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.variables code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.variables button {
+  padding: 2px 10px;
+}
+
+.variable-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.variable-form label {
+  margin: 0;
+}
+
+.logs {
+  height: min(60vh, 520px);
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--column);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+
+/* Says why waiting tickets are not being picked up by the harness. */
+.notice {
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  overflow-wrap: anywhere;
+}
+
+/* --- Filter bar ------------------------------------------------------------ */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.filters label {
+  margin: 0;
+}
+
+.filters input,
+.filters select {
+  display: block;
+  width: auto;
+  padding: 4px 6px;
+  font-size: 13px;
+}
+
+.filters input[type='search'] {
+  width: 180px;
+}
+
+.filters input[type='number'] {
+  width: 90px;
+}
+
+.filter-summary {
+  padding-bottom: 6px;
+  color: var(--muted);
+}
+
+/* --- Board ----------------------------------------------------------------- */
+
+.board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(210px, 1fr));
+  gap: 12px;
+  padding: 12px 16px 16px;
+  overflow-x: auto;
+}
+
+/* Keep the top bar, filters and board clear of the side panel. */
+body.panel-open {
+  padding-right: min(var(--panel-width), 100vw);
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 8px;
+  background: var(--column);
+}
+
+.column > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+}
+
+.column h2 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cards {
+  flex: 1;
+  margin: 0;
+  padding: 4px 8px 12px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.card {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  cursor: grab;
+}
+
+.card:hover,
+.card.selected {
+  border-color: var(--accent);
+}
+
+.card.selected {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.card.dragging {
+  opacity: 0.4;
+}
+
+.card.archived {
+  border-style: dashed;
+  box-shadow: none;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.card-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.card-id {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.badge.claimed {
+  border-color: transparent;
+  background: var(--agent-bg);
+  color: var(--agent-text);
+}
+
+.badge.archived {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.badge.step {
+  border-color: transparent;
+  background: var(--agent-bg);
+  color: var(--agent-text);
+}
+
+.badge.merged {
+  border-color: transparent;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.badge.unresolved {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.badge.next {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.drop-marker {
+  height: 3px;
+  margin: 0 0 8px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* --- Docs checklist (cards in Review, panel, dialog) ------------------------ */
+
+.docs {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.docs ul,
+.docs p {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.docs p {
+  padding-left: 0;
+}
+
+.docs.ok {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.docs.skipped {
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.docs.none {
+  border: 1px dashed var(--border);
+  color: var(--muted);
+}
+
+/* --- Side panel ------------------------------------------------------------- */
+
+.panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(var(--panel-width), 100vw);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: -4px 0 16px rgb(0 0 0 / 0.15);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-head h2 {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.panel-body {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.panel section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.panel h3 {
+  margin-bottom: 8px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+label {
+  display: block;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+label > input,
+label > select,
+label > textarea {
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+label > textarea {
+  font-size: 13px;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--text);
+  font-size: 14px;
+}
+
+label.check > input {
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.comments,
+.activity {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.comment {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.comment.from-agent {
+  border-color: transparent;
+  background: var(--agent-bg);
+}
+
+.byline {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.byline time,
+.activity time,
+.empty {
+  color: var(--muted);
+}
+
+.comment .text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity li {
+  display: grid;
+  grid-template-columns: 9.5em 1fr;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#comment-form textarea {
+  margin-bottom: 8px;
+}
+
+/* --- Dialog and toasts ------------------------------------------------------- */
+
+dialog {
+  width: min(480px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+dialog h2 {
+  margin-bottom: 12px;
+  font-size: 16px;
+}
+
+dialog .docs {
+  margin: 0 0 12px;
+}
+
+dialog .actions {
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+#import-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+
+#import-dialog textarea {
+  white-space: pre;
+}
+
+.hint {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+
+.hint.ok {
+  color: var(--ok-text);
+}
+
+.hint.error {
+  color: var(--danger);
+}
+
+.hint code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--column);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.form-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.toasts {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 32px));
+}
+
+.toast {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+}
+
+.toast.error {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+@media (max-width: 700px) {
+  body.panel-open {
+    padding-right: 0;
+  }
+}

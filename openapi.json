@@ -1,0 +1,1803 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PM Tool API",
+    "version": "1.10.0",
+    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
+  },
+  "servers": [
+    { "url": "http://127.0.0.1:8000", "description": "From the host (the UI and API are published on loopback only)" },
+    { "url": "http://pm-tool:8000", "description": "From a container attached to the agent-net Docker network" }
+  ],
+  "tags": [
+    { "name": "System", "description": "Health check and API documentation. No auth." },
+    { "name": "Items (human)", "description": "Used by the board UI. No auth. The human is the admin of the board." },
+    { "name": "Harness", "description": "Used by the board UI to watch and control the single Aider harness container. No auth. PM Tool does not touch Docker itself: it asks the launcher sidecar. Available when PM Tool runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
+    { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["System"],
+        "summary": "Health check",
+        "description": "Returns 200 as soon as the server accepts requests. Used by the container HEALTHCHECK.",
+        "responses": {
+          "200": {
+            "description": "The server is up",
+            "content": { "application/json": { "example": { "ok": true } } }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": ["System"],
+        "summary": "This API description",
+        "description": "The hand-maintained OpenAPI 3.1 document for this server.",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document",
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.10.0" }, "paths": {} } } }
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "tags": ["System"],
+        "summary": "API documentation page",
+        "description": "A self-contained HTML page that renders /openapi.json in the browser. Works offline.",
+        "responses": {
+          "200": {
+            "description": "The documentation page",
+            "content": { "text/html": { "example": "<!doctype html> ..." } }
+          }
+        }
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "List the projects",
+        "description": "The projects items can belong to, and which one is current. A project is a git repository directly inside the projects folder; each has its own items. Projects that still have items although their folder is gone are listed too, with `exists: false`. An entry with an empty name stands for items without a project and appears only if there are any.\n\nThe current project is the one the board shows and new items are created in. Change it with PATCH /api/harness/config `{\"repo\": \"<name>\"}`; create a new project with POST /api/harness/repos.",
+        "responses": {
+          "200": {
+            "description": "The projects and the current one",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Projects" },
+                "example": { "current": "my-project", "projects_dir": "/Users/me/code", "projects": [{ "name": "my-project", "exists": true, "tickets": 12, "open": 4 }, { "name": "other-project", "exists": true, "tickets": 0, "open": 0 }] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/items": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "List items",
+        "description": "Items ordered by position (the order of the cards within each column of a project). With `project`, only the items of that project; the board always asks for the current project. Without it, the items of all projects. Archived items are left out unless `archived` says otherwise. The board polls this every few seconds.",
+        "parameters": [{ "$ref": "#/components/parameters/ProjectFilter" }, { "$ref": "#/components/parameters/StatusFilter" }, { "$ref": "#/components/parameters/ArchivedFilter" }],
+        "responses": {
+          "200": {
+            "description": "Array of items",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+                "examples": { "items": { "$ref": "#/components/examples/ItemList" } }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      },
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Create an item",
+        "description": "Creates an item at the bottom of Backlog of a project: the one named with `project`, else the current project. New items always start in Backlog; a status in the body is ignored.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewItem" },
+              "example": {
+                "title": "Add CSV export",
+                "description": "Users need to export the report table as CSV.",
+                "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+                "priority": 1
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created item",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "created": { "$ref": "#/components/examples/ItemBacklog" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/import": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Bulk import items from CSV text",
+        "description": "Creates one Backlog item per CSV row, in the order given, at the bottom of Backlog. `csv` is the CSV as text; there is no file upload.\n\nThe first line is a header row. Allowed columns, in any order: title (required), description, acceptance_criteria, priority. Header names are case-insensitive and may use spaces (\"Acceptance Criteria\"). An empty or missing priority means the default, 3.\n\nThe separator is detected from the header row: comma, semicolon or tab (cells copied from a spreadsheet are tab-separated). Put double quotes around a field that contains the separator or a line break; write a literal quote as two quotes. Blank lines are skipped. At most 1000 rows per request.\n\nThe import is all or nothing: if any row is invalid the answer is 422, the error lists every problem with its line number, and no item is created.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ImportRequest" },
+              "example": {
+                "csv": "title,description,acceptance_criteria,priority\nAdd CSV export,Users need to export the report table as CSV.,\"- Button on the report page\n- File opens in Excel\",1\nFix login redirect,\"After login, the user lands on /undefined.\",,2\n"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created items, in CSV order",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+                "examples": { "imported": { "$ref": "#/components/examples/ImportedItems" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "422": {
+            "description": "The CSV is missing, has a bad header row or has invalid rows. Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "examples": {
+                  "rows": { "summary": "Invalid rows", "value": { "error": "Nothing was imported. 2 line(s) need fixing:\nLine 3: title is required and must be a non-empty string\nLine 5: priority must be a non-negative integer (lower = more important)" } },
+                  "header": { "summary": "No header row", "value": { "error": "The first line must be a header row naming the columns. Unknown column(s): \"fix_login\", \"2\". Allowed columns: title, description, acceptance_criteria, priority." } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/items/{id}": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "Get one item with comments and activity",
+        "description": "The item, its full comment history (oldest first) and its activity log (oldest first).",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": {
+            "description": "The item with comments and activity",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemDetail" },
+                "examples": { "detail": { "$ref": "#/components/examples/ItemDetail" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "patch": {
+        "tags": ["Items (human)"],
+        "summary": "Edit an item",
+        "description": "Updates any of title, description, acceptance_criteria, priority and project. Fields that are left out stay as they are. The project of an item that is In Progress cannot be changed (409), because its work is on a branch in that project's repository. The status cannot be changed here; use the move endpoint. Changed fields are recorded in the activity log.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ItemPatch" },
+              "example": { "priority": 0, "acceptance_criteria": "- Button on the report page\n- File opens in Excel\n- Empty report gives a header-only file" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated item",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "updated": { "$ref": "#/components/examples/ItemBacklog" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      },
+      "delete": {
+        "tags": ["Items (human)"],
+        "summary": "Delete an item",
+        "description": "Deletes the item together with its comments and activity log. This cannot be undone.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "204": { "description": "Deleted (no body)" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/items/{id}/move": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Move an item to a column",
+        "description": "Moves the item to `status`, at `position` in that column (bottom if omitted). The human may make any move. Rejecting (Review -> To Do) requires a non-empty `comment`, otherwise the answer is 409. A comment given with any move is stored as a comment by \"human\". Moving an item out of In Progress clears claimed_by. If `status` is the item's current column this only reorders. Archived items cannot be moved (409); unarchive them first.\n\nMoving to Done delivers the work: if an agent submitted the item, its branch has not been merged yet, a harness launcher is available and `merge_on_done` is on in the harness settings, the item's branch (pm/<id>-...) is first merged into the base branch of its project's repository, so the files appear there. If that merge fails (a conflict, or uncommitted changes that would be overwritten) the answer is 409, nothing is changed and the item stays where it is.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MoveRequest" },
+              "examples": {
+                "groom": { "summary": "Backlog -> To Do, at the top", "value": { "status": "To Do", "position": 0 } },
+                "approve": { "summary": "Review -> Done", "value": { "status": "Done" } },
+                "reject": { "summary": "Review -> To Do (comment required)", "value": { "status": "To Do", "comment": "The export fails for an empty report. Please handle that case and add a test." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The item after the move",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "moved": { "$ref": "#/components/examples/ItemToDo" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The move is not allowed: a rejection without a comment, the item is archived, or its branch could not be merged on the way to Done",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "Rejecting an item (\"Review\" -> \"To Do\") requires a comment explaining what to fix." }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/merge": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Merge the item's branch now",
+        "description": "Merges the branch the harness made for this item (pm/<id>-...) into the base branch of its repository, without moving the item. This is what moving to Done does by itself; use it for an item that is already in Done, or when `merge_on_done` is switched off. Only for items in Review or Done. No request body.\n\nThe repository is the item's project. The base branch is the one from the harness settings, or the branch checked out in the repository. If the base branch is checked out, the merge happens in the working folder, so the files appear there; git refuses if that would overwrite uncommitted changes. Afterwards the item's branch is removed and `merged_at` is set.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": {
+            "description": "Merged. The item with comments and activity; the last comment, by pm-tool, says what was merged where",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemDetail" },
+                "examples": { "detail": { "$ref": "#/components/examples/ItemDetail" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Not in Review or Done, no harness launcher, no branch of this item found, or the merge was refused",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "examples": {
+                  "conflict": { "summary": "The merge was refused", "value": { "error": "The branch of ticket #7 could not be merged: error: Your local changes to the following files would be overwritten by merge: game.js\nThe branch pm/7-add-export could not be merged into main (see above). Nothing was changed. (nothing was changed)." } },
+                  "nothing": { "summary": "Nothing to merge", "value": { "error": "No branch of ticket #7 was found in the repository \"my-project\". There is nothing to merge." } }
+                }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/items/{id}/reorder": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Reorder an item within its column",
+        "description": "Puts the item at `position` in its current column (0 = top; a value past the end means bottom) and renumbers the column. Among To Do items with the same priority, the agent takes the top one first. Archived items cannot be reordered (409).",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReorderRequest" },
+              "example": { "position": 0 }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The item at its new position",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "reordered": { "$ref": "#/components/examples/ItemToDo" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Archived" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/archive": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Archive an item",
+        "description": "Hides the item without deleting it. Its column, claim, comments and activity log are kept, and `archived_at` is set. While archived, the item is left out of GET /api/items by default, is never offered to the agent, and cannot be moved, claimed or submitted for review; it can still be read, edited, commented on by the human, and deleted. Allowed in every column. No request body. Archiving an item that is already archived changes nothing and returns it as it is.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": {
+            "description": "The archived item",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "archived": { "$ref": "#/components/examples/ItemArchived" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/items/{id}/unarchive": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Unarchive an item",
+        "description": "Brings an archived item back to the board, in the column it was archived from, at the bottom. `archived_at` becomes null and everything else is as it was. No request body. Unarchiving an item that is not archived changes nothing and returns it as it is.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": {
+            "description": "The item, no longer archived",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Item" },
+                "examples": { "restored": { "$ref": "#/components/examples/ItemToDo" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/items/{id}/comments": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Add a comment as the human",
+        "description": "Adds a comment with author \"human\". Allowed in every column. The agent sees all comments when it fetches the item.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommentRequest" },
+              "example": { "body": "Use the existing ReportTable component, do not add a new one." }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The stored comment",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Comment" },
+                "example": { "id": 12, "item_id": 7, "author": "human", "body": "Use the existing ReportTable component, do not add a new one.", "created_at": "2026-11-29T09:05:00.000Z" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/harness": {
+      "get": {
+        "tags": ["Harness"],
+        "summary": "Harness status",
+        "description": "What the Aider harness is doing, as last seen by the supervisor (refreshed every 3 seconds).\n\nWith auto_start on, the supervisor starts the harness by itself when To Do holds at least one ticket that is not archived, in any project, and no harness is running. It takes the most urgent such ticket and starts the harness in that ticket's project folder. There is never more than one harness container. Each container does one pipeline step of one ticket and exits (state exited, exit_code 0); the supervisor then starts a brand-new container for the ticket's next step, or for the next ticket, so no files or model conversation carry over from one step to the next. A ticket that is part-way through the pipeline (`working`) counts as work to continue even when To Do is empty.\n\nThe model and credentials are set with PATCH /api/harness/config. Tickets without a project have no folder to be worked on in (unless a repository is pinned in the host's .env); if only such tickets wait, the state is needs_config.\n\nIf the harness ends with an error, or is stopped with POST /api/harness/stop, `held` is true and it is not started automatically again until POST /api/harness/start.",
+        "responses": {
+          "200": {
+            "description": "The harness status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessStatus" },
+                "examples": {
+                  "running": { "$ref": "#/components/examples/HarnessRunning" },
+                  "failed": { "$ref": "#/components/examples/HarnessFailed" },
+                  "notConfigured": { "summary": "Server started without a launcher", "value": { "configured": false, "state": "not_configured", "auto_start": true, "held": false, "todo": 2 } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/harness/start": {
+      "post": {
+        "tags": ["Harness"],
+        "summary": "Start the harness",
+        "description": "Starts a harness container now, for one pipeline step, and clears `held`. Does nothing if one is already running or starting, so there is never a second harness. The container first takes a ticket an earlier harness left In Progress, otherwise the next To Do ticket; if there is none it exits again at once. No request body. The start happens in the background: the answer usually says `starting` (which can last minutes the first time, while the image is pulled).",
+        "responses": {
+          "200": {
+            "description": "The harness status after the request",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessStatus" },
+                "examples": { "running": { "$ref": "#/components/examples/HarnessRunning" } }
+              }
+            }
+          },
+          "409": {
+            "description": "There is no launcher, there is no ticket to work on, the waiting tickets have no project, or the launcher refused the start",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project." }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/harness/stop": {
+      "post": {
+        "tags": ["Harness"],
+        "summary": "Stop the harness",
+        "description": "Stops the harness container. A ticket it was working on stays In Progress and claimed; it is resumed at the next start. After a stop the harness is `held`: it does not start by itself again until POST /api/harness/start. No request body.",
+        "responses": {
+          "200": {
+            "description": "The harness status after the stop",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessStatus" },
+                "example": { "configured": true, "auto_start": true, "held": true, "todo": 0, "state": "exited", "image": "paulgauthier/aider-full:latest", "agent": "aider", "default_repo": null, "env_names": [], "repo": "/Users/me/code/my-project", "project": "my-project", "exit_code": 143, "started_at": "2026-11-29T13:10:00.000000000Z", "finished_at": "2026-11-29T13:12:30.000000000Z", "stopped": true, "detail": null }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/HarnessUnavailable" },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/harness/auto-start": {
+      "post": {
+        "tags": ["Harness"],
+        "summary": "Switch automatic starting on or off",
+        "description": "With auto-start on (the default), the harness is started whenever To Do has tickets. With it off, tickets wait in To Do until POST /api/harness/start. The setting is stored in the database. Switching it off does not stop a running harness.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AutoStartRequest" },
+              "example": { "enabled": false }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The harness status with the new setting",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessStatus" },
+                "example": { "configured": true, "auto_start": false, "held": false, "todo": 2, "state": "idle", "image": "paulgauthier/aider-full:latest", "agent": "aider", "default_repo": null, "env_names": [], "repo": null, "project": "my-project", "exit_code": null, "started_at": null, "finished_at": null, "stopped": false, "detail": null }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/harness/config": {
+      "get": {
+        "tags": ["Harness"],
+        "summary": "Harness settings",
+        "description": "The settings the human edits in the board, plus what there is to choose from. `repos` lists the git repositories that sit directly inside the launcher's projects folder (`projects_dir`); the harness can only be pointed at one of those. Values of variables whose name contains KEY, TOKEN, SECRET or PASSWORD are never returned: such a variable is reported with `secret: true` and `value: null`.",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessConfig" },
+                "examples": { "config": { "$ref": "#/components/examples/HarnessConfig" } }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/HarnessUnavailable" },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      },
+      "patch": {
+        "tags": ["Harness"],
+        "summary": "Change harness settings",
+        "description": "Changes any of the settings; fields that are left out stay as they are. The settings are stored in the database and apply from the next harness start (the next ticket).\n\n`repo` is the current project: the one the board shows and new items go into. It must be the name of a project from GET /api/projects (or empty for none). Changing it only changes what the board shows; it does not move any item, and it does not change where items are worked on, since every item is worked on in its own project's folder. A project that does not exist yet is created with POST /api/harness/repos.\n\n`llm_url` points Aider at an LLM server on your own computer or network. PM Tool detects what kind of server it is and which models it has, and tells Aider; no model name or key needs to be entered. The answer's `llm` field shows what was detected.\n\n`variables` adds, replaces or (with null) removes environment variables for Aider. Allowed names: AIDER_... (any Aider option) and names ending in _API_KEY, _API_BASE or _API_VERSION. Keys can be written but not read back.\n\nNot changeable here, by design: the projects folder, the image, the user and the command of the harness container. Those are set in the .env file on the host.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HarnessConfigPatch" },
+              "examples": {
+                "firstSetup": { "summary": "First set-up with a hosted model: repository, model and key", "value": { "repo": "my-project", "model": "sonnet", "variables": { "ANTHROPIC_API_KEY": "sk-ant-..." } } },
+                "localLlm": { "summary": "First set-up with a model on this computer", "value": { "repo": "my-project", "llm_url": "http://localhost:8080" } },
+                "tuning": { "summary": "Run the tests after each change, shorter time limit", "value": { "aider_args": "--test-cmd \"npm test\" --auto-test", "timeout_minutes": 30 } },
+                "removeKey": { "summary": "Remove a stored key", "value": { "variables": { "OPENAI_API_KEY": null } } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settings after the change",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessConfig" },
+                "examples": { "config": { "$ref": "#/components/examples/HarnessConfig" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/HarnessUnavailable" },
+          "422": {
+            "description": "A setting is invalid. Nothing was changed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "examples": {
+                  "repo": { "summary": "Not a repository in the projects folder", "value": { "error": "repo must be one of the git repositories in the projects folder (or empty)" } },
+                  "variable": { "summary": "Variable name not allowed", "value": { "error": "HARNESS_AIDER_CMD is not an allowed variable name. Allowed: AIDER_... and names ending in _API_KEY, _API_BASE or _API_VERSION" } }
+                }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/harness/repos": {
+      "post": {
+        "tags": ["Harness"],
+        "summary": "Create a new project (a repository)",
+        "description": "Creates a new git repository directly inside the projects folder: a folder with that name, a README.md and one commit (\"Initial commit\") on the branch `main`. This is how a new project is created. It becomes the current project (`repo`) straight away, so the board shows it, empty, and new items go into it.\n\nThe name has 1 to 64 letters, digits, dots, hyphens or underscores and starts with a letter or digit. A name that already exists in the projects folder, whether as a repository, a plain folder or a file, is refused, and nothing that exists is ever changed.\n\nThe work is done by a short-lived container without network access that the launcher starts for this purpose.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewRepoRequest" },
+              "example": { "name": "my-new-project" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created. The harness settings, with the new repository listed and normally selected",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HarnessConfig" },
+                "examples": { "config": { "$ref": "#/components/examples/HarnessConfig" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": {
+            "description": "There is no launcher, the name already exists, or the repository could not be created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "examples": {
+                  "exists": { "summary": "The name is taken", "value": { "error": "\"my-project\" already exists in the projects folder." } },
+                  "failed": { "summary": "The folder could not be written", "value": { "error": "The repository could not be created: mkdir: cannot create directory 'my-new-project': Permission denied. If this is a permission problem, set HARNESS_USER to the uid:gid that owns the projects folder." } }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is missing or not allowed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "name is required: 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit" }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/harness/pipeline": {
+      "get": {
+        "tags": ["Harness"],
+        "summary": "The pipeline",
+        "description": "The steps every ticket goes through when the harness works on it, in order. Each step is run by its own fresh harness container. A step of kind `analyse` asks the model for a written answer (a plan, a review, a QA report) and changes nothing; a step of kind `code` lets the model change the code. What a step produces is posted on the ticket as a comment, and that comment history plus the ticket's branch is all the next step is given.\n\nAny step after the first can find its requirements unmet and send the ticket back to the step before it, which then runs again; `max_returns` is how often that may happen per ticket. When it is used up the ticket moves on anyway and arrives in Review marked `pipeline_unresolved`.\n\nUntil a pipeline is saved, the built-in default applies (`is_default: true`): Plan, Check the plan against the codebase, Write the code, Review the code, Fix the review findings, Quality assurance.",
+        "responses": {
+          "200": {
+            "description": "The pipeline in force",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Pipeline" },
+                "examples": { "pipeline": { "$ref": "#/components/examples/Pipeline" } }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Harness"],
+        "summary": "Define the pipeline",
+        "description": "Replaces the whole pipeline with the given steps (1 to 12) and the send-back limit `max_returns` (0 to 20; 3 if left out). `{\"steps\": null}` puts the built-in default back. The new pipeline applies from the next step that starts; a ticket that is part-way through continues at the same position in the new list, and is handed over for review if the new list is shorter than where it stands.\n\nThe first `code` step of a pipeline must produce a change or it fails; later `code` steps may find nothing to do. An `analyse` step fails if the model writes no answer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PipelineUpdate" },
+              "examples": {
+                "short": { "summary": "Plan, then code", "value": { "steps": [{ "name": "Plan", "kind": "analyse", "prompt": "Write an implementation plan for the ticket. Do not write code." }, { "name": "Write the code", "kind": "code", "prompt": "Implement the ticket by following the plan from the previous step." }] } },
+                "single": { "summary": "One step: just write the code", "value": { "steps": [{ "name": "Write the code", "kind": "code", "prompt": "Implement the ticket. Meet every acceptance criterion." }] } },
+                "reset": { "summary": "Back to the default six steps", "value": { "steps": null } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pipeline now in force",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Pipeline" },
+                "examples": { "pipeline": { "$ref": "#/components/examples/Pipeline" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "422": {
+            "description": "The steps are invalid. Nothing was changed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "step 2: kind must be \"analyse\" (writes a report) or \"code\" (changes the code)" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/harness/logs": {
+      "get": {
+        "tags": ["Harness"],
+        "summary": "Harness log",
+        "description": "The last lines the current or most recent harness container printed: the harness's own progress lines and Aider's output for its one pipeline step. Empty if no harness container exists. The log of a finished container stays available until the next one starts.",
+        "parameters": [
+          { "name": "tail", "in": "query", "required": false, "description": "How many lines from the end, 1 to 5000. Default 200.", "schema": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 200 }, "example": 200 }
+        ],
+        "responses": {
+          "200": {
+            "description": "Log text",
+            "content": { "text/plain": { "example": "[harness] working copy ready, base branch: main\n[harness] ticket #7: Add CSV export (branch pm/7-add-csv-export)\n...\n[harness] ticket #7 submitted for review\n[harness] Done with ticket #7. Exiting so that the next ticket gets a fresh container.\n" } }
+          },
+          "409": { "$ref": "#/components/responses/HarnessUnavailable" },
+          "422": { "$ref": "#/components/responses/Invalid" },
+          "502": { "$ref": "#/components/responses/LauncherUnreachable" }
+        }
+      }
+    },
+    "/api/agent/instructions": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "Instructions for the agent",
+        "description": "AGENT_API.md as plain text: the loop the agent must follow, how to read rejection comments, curl examples and what the agent is not allowed to do.",
+        "security": [{ "agentToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The instructions",
+            "content": { "text/plain": { "example": "# Instructions for the coding agent\n..." } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/agent/next": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "Next item to work on",
+        "description": "The To Do item with the lowest priority number, across all projects; ties are broken by position (top of the column first). Its `project` names the repository folder it belongs to. Includes the full comment history, so rejection feedback from earlier rounds is visible. This does not claim the item. Archived items are skipped. Returns 204 with no body when To Do is empty.",
+        "security": [{ "agentToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The next item with its comments",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemWithComments" },
+                "examples": { "rejectedBefore": { "$ref": "#/components/examples/ItemRejected" } }
+              }
+            }
+          },
+          "204": { "description": "Nothing in To Do (no body)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/agent/items": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "List items",
+        "description": "Items ordered by priority, then position. Use ?status=In%20Progress to find items you claimed earlier (check claimed_by). Reading is allowed for every column. Archived items are never listed.",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/StatusFilter" }],
+        "responses": {
+          "200": {
+            "description": "Array of items (without comments)",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+                "examples": { "items": { "$ref": "#/components/examples/ItemList" } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/agent/items/{id}": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "Get one item with comments",
+        "description": "The item and its full comment history, oldest first. Works for archived items too; `archived_at` is then set, which means the human has put the item aside.",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": {
+            "description": "The item with its comments",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemWithComments" },
+                "examples": { "item": { "$ref": "#/components/examples/ItemRejected" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/agent/items/{id}/claim": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Claim an item (To Do -> In Progress)",
+        "description": "Atomically moves an unclaimed To Do item to In Progress and sets claimed_by to the agent's name. If several agents try at once exactly one gets 200; the others get 409. Items in any other column, and archived items, cannot be claimed.",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ClaimRequest" },
+              "example": { "agent": "claude-1" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claimed. The item (now In Progress) with its comments",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemWithComments" },
+                "examples": { "claimed": { "$ref": "#/components/examples/ItemClaimed" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The item is not an unclaimed To Do item, or it is archived",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "Item #7 cannot be claimed: it is in \"In Progress\" and claimed by \"claude-2\". Agents can only claim unclaimed items in \"To Do\"." }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/agent/items/{id}/comment": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Add a comment as the agent",
+        "description": "Adds a progress note or question. The author is `agent` if given, otherwise the name that claimed the item, otherwise \"agent\". Not allowed on items in Backlog or Done, or on archived items (409).",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AgentCommentRequest" },
+              "example": { "body": "Export endpoint works. Now adding the button and tests." }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The stored comment",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Comment" },
+                "example": { "id": 13, "item_id": 7, "author": "claude-1", "body": "Export endpoint works. Now adding the button and tests.", "created_at": "2026-11-29T09:40:00.000Z" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The item is in Backlog or Done, or it is archived",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "Agents may not comment on items in \"Done\"." }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/agent/pipeline": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "The pipeline steps",
+        "description": "The steps a ticket goes through, as defined by the human. The built-in harness runs the step at index `pipeline_step` of the ticket it holds, reports its outcome (done, or send back) with POST /api/agent/items/{id}/step, and submits the ticket for review once it is past the last step. An agent that does its work in one go can ignore the pipeline.",
+        "security": [{ "agentToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The steps, in order",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "required": ["steps", "max_returns"], "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "description": "How often one ticket may be sent back a step; 0 means never" } } },
+                "example": { "steps": [{ "name": "Plan", "kind": "analyse", "prompt": "Write an implementation plan for the ticket. Do not write code." }, { "name": "Write the code", "kind": "code", "prompt": "Implement the ticket by following the plan from the previous step." }], "max_returns": 3 }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/agent/items/{id}/step": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Report the outcome of a pipeline step",
+        "description": "Records the outcome of pipeline step `step` of an In Progress item. `output` is stored as a comment by the agent under the heading \"Step n/m · name\". `step` must equal the item's current `pipeline_step`, otherwise the answer is 409 and nothing changes, so a step is reported once and only while the item is on it. The item stays In Progress and claimed.\n\nWith `result: \"done\"` (the default) the item moves to the next step; after the last step (`pipeline_done: true`) the agent submits it with POST /api/agent/items/{id}/review.\n\nWith `result: \"send_back\"` the step says its requirements are not met and the previous step must be redone. If the item has been sent back fewer than `max_returns` times since it was claimed, it returns to the previous step (`sent_back: true`), which then runs again, with the output as its instructions. If that limit is used up, the item moves forward instead (`limit_reached: true`) and is marked `pipeline_unresolved`, so that it reaches the human rather than looping forever. The first step cannot send back (409).",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StepRequest" },
+              "examples": {
+                "done": { "summary": "The step is done", "value": { "step": 0, "output": "1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions." } },
+                "sendBack": { "summary": "The step is not satisfied: back to the previous step", "value": { "step": 5, "result": "send_back", "output": "- test_calc.py has a test for subtract: not satisfied.\n\nTo fix: add a unit test for subtract in test_calc.py." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The item with its comments, now on the next step",
+            "content": {
+              "application/json": {
+                "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to the previous step" }, "limit_reached": { "type": "boolean", "description": "true if the step asked to send back but the limit was used up, so the item moved on marked unresolved" } } }] },
+                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The item is not In Progress, is archived, is not at this step, or it is the first step asking to send back",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "Item #7 is at pipeline step 2 of 6; step 1 cannot be completed now." }
+              }
+            }
+          },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/agent/items/{id}/review": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Submit an item for review (In Progress -> Review)",
+        "description": "Moves an In Progress item to Review, clears claimed_by, stores the docs checklist on the item, stores `summary` as a comment by the agent that claimed it, and notes the item's project as its `work_repo`, which marks that agent work is waiting on its branch. The docs checklist is mandatory: with docs_updated true, docs_files must list at least one file; with docs_updated false, docs_skipped_reason is required. A payload that breaks these rules gets 422 and the item stays In Progress. If the human archived the item in the meantime the answer is 409: stop working on it.",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReviewRequest" },
+              "examples": {
+                "docsUpdated": {
+                  "summary": "Docs were updated",
+                  "value": {
+                    "summary": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
+                    "docs_updated": true,
+                    "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"]
+                  }
+                },
+                "docsSkipped": {
+                  "summary": "Docs were not updated (reason required)",
+                  "value": {
+                    "summary": "Fixed a typo in a log message.\nBranch: fix/typo.\nHow to test: npm test.",
+                    "docs_updated": false,
+                    "docs_skipped_reason": "Log text only; no documented behaviour changed."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Submitted. The item (now in Review) with its comments",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ItemWithComments" },
+                "examples": { "inReview": { "$ref": "#/components/examples/ItemInReview" } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The item is not In Progress, or it is archived",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "Item #7 cannot be submitted for review: it is in \"To Do\". Agents can only submit items that are \"In Progress\"." }
+              }
+            }
+          },
+          "422": {
+            "description": "The payload is invalid, for example the docs checklist is incomplete",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "examples": {
+                  "noFiles": { "summary": "docs_updated true without files", "value": { "error": "docs_updated is true, so docs_files must list at least one updated doc file" } },
+                  "noReason": { "summary": "docs_updated false without a reason", "value": { "error": "docs_updated is false, so docs_skipped_reason is required" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "agentToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The static agent token: AGENT_TOKEN from the environment, or the token the server generated on first run (printed in the server log and stored in the database)."
+      }
+    },
+    "parameters": {
+      "ItemId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Item id (positive integer)",
+        "schema": { "type": "integer", "minimum": 1 },
+        "example": 7
+      },
+      "ProjectFilter": {
+        "name": "project",
+        "in": "query",
+        "required": false,
+        "description": "Only return items of this project (a name from GET /api/projects; empty for items without a project).",
+        "schema": { "type": "string" },
+        "example": "my-project"
+      },
+      "ArchivedFilter": {
+        "name": "archived",
+        "in": "query",
+        "required": false,
+        "description": "Which items to return: false (default) leaves archived items out, true returns only archived items, all returns both.",
+        "schema": { "type": "string", "enum": ["false", "true", "all"], "default": "false" },
+        "example": "true"
+      },
+      "StatusFilter": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "description": "Only return items in this column. URL-encode the space: To%20Do, In%20Progress.",
+        "schema": { "$ref": "#/components/schemas/Status" },
+        "example": "To Do"
+      }
+    },
+    "schemas": {
+      "Status": {
+        "type": "string",
+        "description": "A board column.",
+        "enum": ["Backlog", "To Do", "In Progress", "Review", "Done"]
+      },
+      "Item": {
+        "type": "object",
+        "description": "A ticket on the board.",
+        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project"],
+        "properties": {
+          "id": { "type": "integer", "description": "Unique id" },
+          "title": { "type": "string", "description": "Short title, at most 200 characters" },
+          "description": { "type": "string", "description": "What to do, as markdown" },
+          "acceptance_criteria": { "type": "string", "description": "When the item counts as done, as markdown" },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "priority": { "type": "integer", "minimum": 0, "description": "Lower number = worked on sooner. Default 3" },
+          "position": { "type": "integer", "minimum": 0, "description": "Order within the column among the items that are not archived, 0 = top" },
+          "claimed_by": { "type": ["string", "null"], "description": "Name of the agent working on the item. Only set while the item is In Progress" },
+          "docs_updated": { "type": ["boolean", "null"], "description": "Docs checklist from the last review submission; null if the item was never submitted by an agent" },
+          "docs_files": { "type": "array", "items": { "type": "string" }, "description": "Doc files the agent reported as updated in the last review submission" },
+          "docs_skipped_reason": { "type": ["string", "null"], "description": "Why docs were not updated, when docs_updated is false" },
+          "created_at": { "type": "string", "format": "date-time", "description": "Creation time, ISO 8601 UTC" },
+          "updated_at": { "type": "string", "format": "date-time", "description": "Time of the last edit, move, comment, archive or unarchive, ISO 8601 UTC" },
+          "archived_at": { "type": ["string", "null"], "format": "date-time", "description": "When the item was archived, ISO 8601 UTC; null while it is not archived" },
+          "pipeline_step": { "type": ["integer", "null"], "description": "Index (0 = first) of the pipeline step the item is on. Set to 0 when an agent claims it, raised by each completed step, null whenever the item is not In Progress through a claim" },
+          "pipeline_returns": { "type": "integer", "minimum": 0, "description": "How often the pipeline sent this item back a step since it was last claimed" },
+          "pipeline_unresolved": { "type": "boolean", "description": "true if a step was not satisfied but could not send the item back because the limit was used up, so the item moved on anyway. Reset when the item is claimed again" },
+          "work_repo": { "type": ["string", "null"], "description": "Set to the item's project when an agent submits it for review; null if no agent has submitted it. It marks that there is agent work to deliver when the item is moved to Done" },
+          "merged_at": { "type": ["string", "null"], "format": "date-time", "description": "When the item's branch was merged into the base branch; null if it has not been. Reset when the item is submitted for review again" },
+          "project": { "type": "string", "description": "The project the item belongs to: the name of a repository folder in the projects folder, or an empty string for none. The board shows one project at a time, and the harness works on an item in its project's folder" }
+        }
+      },
+      "ItemWithComments": {
+        "description": "An item plus its comment history. This is what the agent endpoints return for a single item.",
+        "allOf": [
+          { "$ref": "#/components/schemas/Item" },
+          {
+            "type": "object",
+            "required": ["comments"],
+            "properties": {
+              "comments": { "type": "array", "items": { "$ref": "#/components/schemas/Comment" }, "description": "All comments, oldest first" }
+            }
+          }
+        ]
+      },
+      "ItemDetail": {
+        "description": "An item plus its comment history and activity log. Returned by GET /api/items/{id}.",
+        "allOf": [
+          { "$ref": "#/components/schemas/ItemWithComments" },
+          {
+            "type": "object",
+            "required": ["activity"],
+            "properties": {
+              "activity": { "type": "array", "items": { "$ref": "#/components/schemas/Activity" }, "description": "Activity log, oldest first" }
+            }
+          }
+        ]
+      },
+      "Comment": {
+        "type": "object",
+        "description": "A comment on an item.",
+        "required": ["id", "item_id", "author", "body", "created_at"],
+        "properties": {
+          "id": { "type": "integer", "description": "Unique id" },
+          "item_id": { "type": "integer", "description": "The item the comment belongs to" },
+          "author": { "type": "string", "description": "\"human\" or the agent's name" },
+          "body": { "type": "string", "description": "Comment text (markdown)" },
+          "created_at": { "type": "string", "format": "date-time", "description": "ISO 8601 UTC" }
+        }
+      },
+      "Activity": {
+        "type": "object",
+        "description": "One entry of an item's activity log.",
+        "required": ["id", "item_id", "actor", "action", "from_status", "to_status", "detail", "created_at"],
+        "properties": {
+          "id": { "type": "integer", "description": "Unique id" },
+          "item_id": { "type": "integer", "description": "The item the entry belongs to" },
+          "actor": { "type": "string", "description": "\"human\" or the agent's name" },
+          "action": { "type": "string", "enum": ["created", "edited", "status", "comment", "archived", "unarchived"], "description": "What happened" },
+          "from_status": { "type": ["string", "null"], "description": "Column before a status change" },
+          "to_status": { "type": ["string", "null"], "description": "Column after a status change (or the column an item was created in)" },
+          "detail": { "type": ["string", "null"], "description": "Edited field names, a comment excerpt, the claiming agent or the docs checklist" },
+          "created_at": { "type": "string", "format": "date-time", "description": "ISO 8601 UTC" }
+        }
+      },
+      "NewItem": {
+        "type": "object",
+        "description": "Body of POST /api/items.",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "maxLength": 200, "description": "Short title" },
+          "description": { "type": "string", "description": "Markdown. Default empty" },
+          "acceptance_criteria": { "type": "string", "description": "Markdown. Default empty" },
+          "priority": { "type": "integer", "minimum": 0, "description": "Lower = sooner. Default 3" },
+          "project": { "type": "string", "description": "Project to create the item in; must exist. Default: the current project" }
+        }
+      },
+      "HarnessStatus": {
+        "type": "object",
+        "description": "State of the Aider harness. The fields after `todo` come from the launcher and are absent when `configured` is false.",
+        "required": ["configured", "state", "auto_start", "held", "todo", "pipeline"],
+        "properties": {
+          "configured": { "type": "boolean", "description": "false if this server runs without a launcher (LAUNCHER_URL is not set)" },
+          "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, or the configured local LLM server cannot be used right now (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
+          "auto_start": { "type": "boolean", "description": "Whether the harness is started automatically when To Do has tickets" },
+          "held": { "type": "boolean", "description": "true after an error or a manual stop: no automatic start until POST /api/harness/start" },
+          "todo": { "type": "integer", "description": "Tickets waiting in To Do (not archived)" },
+          "exit_code": { "type": ["integer", "null"], "description": "For state exited. 0: its pipeline step was completed, or there was nothing to do. 1: the step failed (the ticket stays In Progress at that step, with a comment). 2: configuration problem. 137 or 143: stopped" },
+          "stopped": { "type": "boolean", "description": "true if the harness was stopped with POST /api/harness/stop" },
+          "detail": { "type": ["string", "null"], "description": "More about the state: what a start is doing, why it failed, or what is missing" },
+          "started_at": { "type": ["string", "null"], "description": "When the current or last harness container started" },
+          "finished_at": { "type": ["string", "null"], "description": "When the last harness container ended" },
+          "image": { "type": "string", "description": "Docker image of the harness" },
+          "repo": { "type": ["string", "null"], "description": "Path on the host that is mounted in the current or last harness container" },
+          "llm": { "oneOf": [{ "$ref": "#/components/schemas/HarnessLlm" }, { "type": "null" }], "description": "The local LLM server as last detected (refreshed at least every 15 seconds while one is configured); null if none is configured" },
+          "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name and returns (how often it was sent back a step); null if none", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" } } },
+          "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps, in order" },
+          "project": { "type": "string", "description": "Name of the current project (what the board shows); empty if none" },
+          "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env (HARNESS_REPO), if any" },
+          "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names (never values) of the harness settings the host's .env provides" },
+          "agent": { "type": "string", "description": "Name the harness claims tickets with" }
+        }
+      },
+      "PipelineStep": {
+        "type": "object",
+        "description": "One step of the pipeline.",
+        "required": ["name", "kind", "prompt"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 80, "description": "Short name, shown on the card and in the heading of the step's comment" },
+          "kind": { "type": "string", "enum": ["analyse", "code"], "description": "analyse: the model reads and writes an answer, which becomes the step's comment; no file is changed. code: the model changes the code; its commits are pushed to the ticket's branch" },
+          "prompt": { "type": "string", "maxLength": 8000, "description": "The instructions for this step. The harness adds the ticket, its comment history and, for analyse steps, the diff of the ticket's branch" }
+        }
+      },
+      "Pipeline": {
+        "type": "object",
+        "description": "The pipeline in force.",
+        "required": ["steps", "max_returns", "is_default"],
+        "properties": {
+          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" }, "description": "The steps in the order they run" },
+          "max_returns": { "type": "integer", "minimum": 0, "maximum": 20, "description": "How often one ticket may be sent back a step. When it is used up, a step that is not satisfied lets the ticket move on, marked unresolved. 0: steps never send back" },
+          "is_default": { "type": "boolean", "description": "true while the built-in default pipeline is in force" }
+        }
+      },
+      "PipelineUpdate": {
+        "type": "object",
+        "description": "Body of PUT /api/harness/pipeline.",
+        "required": ["steps"],
+        "properties": {
+          "steps": { "type": ["array", "null"], "items": { "$ref": "#/components/schemas/PipelineStep" }, "minItems": 1, "maxItems": 12, "description": "The new steps, or null to restore the default (steps and limit)" },
+          "max_returns": { "type": "integer", "minimum": 0, "maximum": 20, "default": 3, "description": "How often one ticket may be sent back a step; 3 if left out" }
+        }
+      },
+      "StepRequest": {
+        "type": "object",
+        "description": "Body of POST /api/agent/items/{id}/step.",
+        "required": ["step", "output"],
+        "properties": {
+          "step": { "type": "integer", "minimum": 0, "description": "Index (0 = first) of the step that was run. Must equal the item's pipeline_step" },
+          "result": { "type": "string", "enum": ["done", "send_back"], "default": "done", "description": "done: the step's requirements are met and the item moves on. send_back: they are not met and the previous step has to be redone" },
+          "output": { "type": "string", "description": "The result of the step: the written answer of an analyse step, or a note on what a code step changed. Stored as a comment" },
+          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item" }
+        }
+      },
+      "HarnessConfig": {
+        "type": "object",
+        "description": "The harness settings and the choices on offer.",
+        "required": ["repo", "llm_url", "llm_model", "llm", "model", "base_branch", "read_files", "aider_args", "timeout_minutes", "merge_on_done", "variables", "repos", "projects_dir", "default_repo", "env_names"],
+        "properties": {
+          "repo": { "type": "string", "description": "Name of the current project: the one the board shows and new items go into; empty if none is chosen" },
+          "llm_url": { "type": "string", "description": "Address of a local LLM server (llama.cpp, Ollama, LM Studio or anything OpenAI-compatible), as typed by the human, for example http://localhost:8080. While set, Aider uses a model of that server and `model` is ignored. Empty: not used" },
+          "llm_model": { "type": "string", "description": "Which model of that server to use; empty means the first one the server reports" },
+          "llm": { "oneOf": [{ "$ref": "#/components/schemas/HarnessLlm" }, { "type": "null" }], "description": "What was just detected at llm_url; null if llm_url is empty" },
+          "model": { "type": "string", "description": "Model for Aider (its --model option) when no local LLM server is set; empty leaves it to Aider or to .env" },
+          "base_branch": { "type": "string", "description": "Branch that new ticket branches start from; empty means the branch checked out in the repository" },
+          "read_files": { "type": "string", "description": "Comma-separated files given to Aider as read-only context, if they exist in the repository" },
+          "aider_args": { "type": "string", "description": "Extra command-line arguments for Aider" },
+          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "merge_on_done": { "type": "boolean", "description": "Whether moving an item to Done merges its branch into the base branch. Default true" },
+          "variables": { "type": "array", "items": { "$ref": "#/components/schemas/HarnessVariable" }, "description": "Environment variables stored for Aider, sorted by name" },
+          "repos": { "type": "array", "items": { "type": "string" }, "description": "The git repositories directly inside the projects folder: the valid values for repo" },
+          "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null if the launcher has none" },
+          "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env, used while repo is empty" },
+          "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names of harness settings the host's .env provides as defaults. Stored settings take precedence" }
+        }
+      },
+      "Projects": {
+        "type": "object",
+        "description": "The projects and the current one.",
+        "required": ["current", "projects_dir", "projects"],
+        "properties": {
+          "current": { "type": "string", "description": "Name of the current project; empty if none is chosen" },
+          "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null without a harness launcher" },
+          "projects": { "type": "array", "description": "The projects, sorted by name", "items": { "type": "object", "required": ["name", "exists", "tickets", "open"], "properties": { "name": { "type": "string", "description": "Project name: the folder name. Empty for items without a project" }, "exists": { "type": "boolean", "description": "Whether the folder is there as a git repository" }, "tickets": { "type": "integer", "description": "How many items the project has" }, "open": { "type": "integer", "description": "How many of them are neither Done nor archived" } } } }
+        }
+      },
+      "HarnessLlm": {
+        "type": "object",
+        "description": "The local LLM server as last detected. PM Tool asks the server for its model list (GET /api/tags for Ollama, else GET /v1/models).",
+        "required": ["url", "ok", "kind", "model", "models", "error"],
+        "properties": {
+          "url": { "type": "string", "description": "The configured address" },
+          "ok": { "type": "boolean", "description": "Whether the server answered with a model list" },
+          "kind": { "type": ["string", "null"], "enum": ["openai", "ollama", null], "description": "openai: OpenAI-compatible (llama.cpp, LM Studio, vLLM ...). ollama: Ollama" },
+          "model": { "type": ["string", "null"], "description": "The model Aider will use; null while there is a problem" },
+          "models": { "type": "array", "items": { "type": "string" }, "description": "Model ids the server offers" },
+          "error": { "type": ["string", "null"], "description": "Why the server cannot be used right now: it does not answer, offers no model, or does not offer the chosen model. While this is set, nothing is started and tickets wait" }
+        }
+      },
+      "HarnessVariable": {
+        "type": "object",
+        "description": "One stored environment variable for Aider.",
+        "required": ["name", "secret", "value"],
+        "properties": {
+          "name": { "type": "string", "description": "Variable name" },
+          "secret": { "type": "boolean", "description": "true if the name marks it as a credential; its value is then never returned" },
+          "value": { "type": ["string", "null"], "description": "The value, or null for a secret" }
+        }
+      },
+      "HarnessConfigPatch": {
+        "type": "object",
+        "description": "Body of PATCH /api/harness/config. Every field is optional.",
+        "properties": {
+          "repo": { "type": "string", "description": "The project to make current: a name from GET /api/projects, or empty" },
+          "llm_url": { "type": "string", "maxLength": 500, "description": "http or https address of a local LLM server, without user name or password; empty to stop using one. \"localhost\" means the computer PM Tool runs on" },
+          "llm_model": { "type": "string", "maxLength": 300, "description": "A model id the server reports, or empty for automatic" },
+          "model": { "type": "string", "maxLength": 200, "description": "Model name, no spaces" },
+          "base_branch": { "type": "string", "maxLength": 200, "description": "Branch name, or empty" },
+          "read_files": { "type": "string", "maxLength": 1000, "description": "Comma-separated paths" },
+          "aider_args": { "type": "string", "maxLength": 2000, "description": "One line of extra arguments" },
+          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "merge_on_done": { "type": "boolean", "description": "Merge an item's branch into the base branch when it is moved to Done" },
+          "variables": { "type": "object", "additionalProperties": { "type": ["string", "null"] }, "description": "NAME: value to add or replace, NAME: null to remove. At most 30 variables are stored" }
+        }
+      },
+      "NewRepoRequest": {
+        "type": "object",
+        "description": "Body of POST /api/harness/repos.",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Name of the new repository: the folder it gets in the projects folder" }
+        }
+      },
+      "AutoStartRequest": {
+        "type": "object",
+        "description": "Body of POST /api/harness/auto-start.",
+        "required": ["enabled"],
+        "properties": {
+          "enabled": { "type": "boolean", "description": "true to start the harness automatically when To Do has tickets" }
+        }
+      },
+      "ImportRequest": {
+        "type": "object",
+        "description": "Body of POST /api/items/import.",
+        "required": ["csv"],
+        "properties": {
+          "csv": { "type": "string", "description": "CSV text with a header row. Columns: title (required), description, acceptance_criteria, priority. Comma, semicolon or tab separated" },
+          "project": { "type": "string", "description": "Project to create the items in; must exist. Default: the current project" }
+        }
+      },
+      "ItemPatch": {
+        "type": "object",
+        "description": "Body of PATCH /api/items/{id}. Every field is optional.",
+        "properties": {
+          "title": { "type": "string", "maxLength": 200, "description": "New title (must not be empty)" },
+          "description": { "type": "string", "description": "New description (markdown)" },
+          "acceptance_criteria": { "type": "string", "description": "New acceptance criteria (markdown)" },
+          "priority": { "type": "integer", "minimum": 0, "description": "New priority, lower = sooner" },
+          "project": { "type": "string", "description": "Move the item to this project (it joins the bottom of its column there). Not possible while the item is In Progress" }
+        }
+      },
+      "MoveRequest": {
+        "type": "object",
+        "description": "Body of POST /api/items/{id}/move.",
+        "required": ["status"],
+        "properties": {
+          "status": { "$ref": "#/components/schemas/Status" },
+          "position": { "type": "integer", "minimum": 0, "description": "Index in the target column, 0 = top. Omit for the bottom" },
+          "comment": { "type": "string", "description": "Stored as a comment by \"human\". Required when moving Review -> To Do" }
+        }
+      },
+      "ReorderRequest": {
+        "type": "object",
+        "description": "Body of POST /api/items/{id}/reorder.",
+        "required": ["position"],
+        "properties": {
+          "position": { "type": "integer", "minimum": 0, "description": "New index in the current column, 0 = top" }
+        }
+      },
+      "CommentRequest": {
+        "type": "object",
+        "description": "Body of POST /api/items/{id}/comments.",
+        "required": ["body"],
+        "properties": {
+          "body": { "type": "string", "description": "Comment text (markdown), not empty" }
+        }
+      },
+      "ClaimRequest": {
+        "type": "object",
+        "description": "Body of POST /api/agent/items/{id}/claim.",
+        "required": ["agent"],
+        "properties": {
+          "agent": { "type": "string", "maxLength": 64, "description": "The agent's name. Shown on the card and used as comment author. Must not be \"human\"" }
+        }
+      },
+      "AgentCommentRequest": {
+        "type": "object",
+        "description": "Body of POST /api/agent/items/{id}/comment.",
+        "required": ["body"],
+        "properties": {
+          "body": { "type": "string", "description": "Comment text (markdown), not empty" },
+          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item, else \"agent\"" }
+        }
+      },
+      "ReviewRequest": {
+        "type": "object",
+        "description": "Body of POST /api/agent/items/{id}/review.",
+        "required": ["summary", "docs_updated"],
+        "properties": {
+          "summary": { "type": "string", "description": "What was done, the branch or PR name, and how to test it. Stored as a comment by the agent" },
+          "docs_updated": { "type": "boolean", "description": "true if documentation was updated as part of this change" },
+          "docs_files": { "type": "array", "items": { "type": "string" }, "description": "Paths of the updated doc files. Must not be empty when docs_updated is true" },
+          "docs_skipped_reason": { "type": "string", "description": "Why no docs were updated. Required when docs_updated is false" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "description": "Every error response.",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "description": "What went wrong, in plain words" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed request: the id is not a positive integer or the body is not valid JSON",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "Item id must be a positive integer" }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or wrong agent token",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "Missing or invalid agent token. Send \"Authorization: Bearer <AGENT_TOKEN>\"." }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No item with this id",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "Item #99 not found" }
+          }
+        }
+      },
+      "HarnessUnavailable": {
+        "description": "This server has no launcher, so there is no harness to control",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "The harness is not available: this server runs without a launcher (LAUNCHER_URL is not set). Start PM Tool with docker compose to use it." }
+          }
+        }
+      },
+      "LauncherUnreachable": {
+        "description": "The launcher sidecar did not answer",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "The harness launcher did not answer: fetch failed" }
+          }
+        }
+      },
+      "Archived": {
+        "description": "The item is archived and cannot be moved",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "Item #7 is archived. Unarchive it before moving it." }
+          }
+        }
+      },
+      "Invalid": {
+        "description": "A field is missing or has an invalid value",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "example": { "error": "title is required and must be a non-empty string" }
+          }
+        }
+      }
+    },
+    "examples": {
+      "ItemBacklog": {
+        "summary": "A new item in Backlog",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "Backlog",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": null,
+          "docs_files": [],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T09:00:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project"
+        }
+      },
+      "ImportedItems": {
+        "summary": "Two items created from two CSV rows",
+        "value": [
+          {
+            "id": 9,
+            "title": "Add CSV export",
+            "description": "Users need to export the report table as CSV.",
+            "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+            "status": "Backlog",
+            "priority": 1,
+            "position": 4,
+            "claimed_by": null,
+            "docs_updated": null,
+            "docs_files": [],
+            "docs_skipped_reason": null,
+            "created_at": "2026-11-29T12:00:00.000Z",
+            "updated_at": "2026-11-29T12:00:00.000Z",
+            "archived_at": null,
+            "pipeline_step": null,
+            "pipeline_returns": 0,
+            "pipeline_unresolved": false,
+            "work_repo": null,
+            "merged_at": null,
+            "project": "my-project"
+          },
+          {
+            "id": 10,
+            "title": "Fix login redirect",
+            "description": "After login, the user lands on /undefined.",
+            "acceptance_criteria": "",
+            "status": "Backlog",
+            "priority": 2,
+            "position": 5,
+            "claimed_by": null,
+            "docs_updated": null,
+            "docs_files": [],
+            "docs_skipped_reason": null,
+            "created_at": "2026-11-29T12:00:00.000Z",
+            "updated_at": "2026-11-29T12:00:00.000Z",
+            "archived_at": null,
+            "pipeline_step": null,
+            "pipeline_returns": 0,
+            "pipeline_unresolved": false,
+            "work_repo": null,
+            "merged_at": null,
+            "project": "my-project"
+          }
+        ]
+      },
+      "Pipeline": {
+        "summary": "A two-step pipeline",
+        "value": {
+          "steps": [
+            { "name": "Plan", "kind": "analyse", "prompt": "Write an implementation plan for the ticket. Do not write code." },
+            { "name": "Write the code", "kind": "code", "prompt": "Implement the ticket by following the plan from the previous step." }
+          ],
+          "max_returns": 3,
+          "is_default": false
+        }
+      },
+      "HarnessConfig": {
+        "summary": "Repository, model and one key are set",
+        "value": {
+          "repo": "my-project",
+          "llm_url": "http://localhost:8080",
+          "llm_model": "",
+          "llm": { "url": "http://localhost:8080", "ok": true, "kind": "openai", "model": "qwen2.5-coder-32b", "models": ["qwen2.5-coder-32b"], "error": null },
+          "model": "",
+          "base_branch": "",
+          "read_files": "docs/CONVENTIONS.md",
+          "aider_args": "",
+          "timeout_minutes": 60,
+          "merge_on_done": true,
+          "variables": [],
+          "repos": ["my-project", "other-project"],
+          "projects_dir": "/Users/me/code",
+          "default_repo": null,
+          "env_names": []
+        }
+      },
+      "HarnessRunning": {
+        "summary": "The harness is working",
+        "value": { "configured": true, "auto_start": true, "held": false, "todo": 1, "state": "running", "image": "paulgauthier/aider-full:latest", "agent": "aider", "default_repo": null, "env_names": [], "repo": "/Users/me/code/my-project", "exit_code": null, "started_at": "2026-11-29T13:10:00.000000000Z", "finished_at": null, "stopped": false, "detail": null, "project": "my-project", "llm": { "url": "http://localhost:8080", "ok": true, "kind": "openai", "model": "qwen2.5-coder-32b", "models": ["qwen2.5-coder-32b"], "error": null } }
+      },
+      "HarnessFailed": {
+        "summary": "The harness stopped on a ticket and waits for the human",
+        "value": { "configured": true, "auto_start": true, "held": true, "todo": 3, "state": "exited", "image": "paulgauthier/aider-full:latest", "agent": "aider", "default_repo": null, "env_names": [], "repo": "/Users/me/code/my-project", "exit_code": 1, "started_at": "2026-11-29T13:10:00.000000000Z", "finished_at": "2026-11-29T13:14:10.000000000Z", "stopped": false, "detail": null, "project": "my-project" }
+      },
+      "ItemArchived": {
+        "summary": "An archived item: still in Done, with archived_at set",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "Done",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": true,
+          "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-30T08:00:00.000Z",
+          "archived_at": "2026-11-30T08:00:00.000Z",
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project"
+        }
+      },
+      "ItemToDo": {
+        "summary": "The item in To Do",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "To Do",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": null,
+          "docs_files": [],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T09:10:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project"
+        }
+      },
+      "ItemList": {
+        "summary": "Two items",
+        "value": [
+          {
+            "id": 7,
+            "title": "Add CSV export",
+            "description": "Users need to export the report table as CSV.",
+            "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+            "status": "To Do",
+            "priority": 1,
+            "position": 0,
+            "claimed_by": null,
+            "docs_updated": null,
+            "docs_files": [],
+            "docs_skipped_reason": null,
+            "created_at": "2026-11-29T09:00:00.000Z",
+            "updated_at": "2026-11-29T09:10:00.000Z",
+            "archived_at": null,
+            "pipeline_step": null,
+            "pipeline_returns": 0,
+            "pipeline_unresolved": false,
+            "work_repo": null,
+            "merged_at": null,
+            "project": "my-project"
+          },
+          {
+            "id": 8,
+            "title": "Fix login redirect",
+            "description": "After login the user lands on /undefined.",
+            "acceptance_criteria": "- Login returns to the page the user came from",
+            "status": "In Progress",
+            "priority": 2,
+            "position": 0,
+            "claimed_by": "claude-1",
+            "docs_updated": null,
+            "docs_files": [],
+            "docs_skipped_reason": null,
+            "created_at": "2026-11-29T09:02:00.000Z",
+            "updated_at": "2026-11-29T09:20:00.000Z",
+            "archived_at": null,
+            "pipeline_step": null,
+            "pipeline_returns": 0,
+            "pipeline_unresolved": false,
+            "work_repo": null,
+            "merged_at": null,
+            "project": "my-project"
+          }
+        ]
+      },
+      "ItemClaimed": {
+        "summary": "Just claimed by claude-1",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "In Progress",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": "claude-1",
+          "docs_updated": null,
+          "docs_files": [],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T09:30:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project",
+          "comments": []
+        }
+      },
+      "ItemInReview": {
+        "summary": "Submitted for review with the docs checklist",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "Review",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": true,
+          "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T10:30:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project",
+          "comments": [
+            {
+              "id": 14,
+              "item_id": 7,
+              "author": "claude-1",
+              "body": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
+              "created_at": "2026-11-29T10:30:00.000Z"
+            }
+          ]
+        }
+      },
+      "ItemRejected": {
+        "summary": "Back in To Do after a rejection; the last human comment says what to fix",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "To Do",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": true,
+          "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T11:00:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project",
+          "comments": [
+            {
+              "id": 14,
+              "item_id": 7,
+              "author": "claude-1",
+              "body": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
+              "created_at": "2026-11-29T10:30:00.000Z"
+            },
+            {
+              "id": 15,
+              "item_id": 7,
+              "author": "human",
+              "body": "The export fails for an empty report. Please handle that case and add a test.",
+              "created_at": "2026-11-29T11:00:00.000Z"
+            }
+          ]
+        }
+      },
+      "ItemDetail": {
+        "summary": "An item in Review with comments and activity",
+        "value": {
+          "id": 7,
+          "title": "Add CSV export",
+          "description": "Users need to export the report table as CSV.",
+          "acceptance_criteria": "- Button on the report page\n- File opens in Excel",
+          "status": "Review",
+          "priority": 1,
+          "position": 0,
+          "claimed_by": null,
+          "docs_updated": true,
+          "docs_files": ["README.md", "docs/CHANGELOG.md", "docs/CODEMAP.md"],
+          "docs_skipped_reason": null,
+          "created_at": "2026-11-29T09:00:00.000Z",
+          "updated_at": "2026-11-29T10:30:00.000Z",
+          "archived_at": null,
+          "pipeline_step": null,
+          "pipeline_returns": 0,
+          "pipeline_unresolved": false,
+          "work_repo": null,
+          "merged_at": null,
+          "project": "my-project",
+          "comments": [
+            {
+              "id": 14,
+              "item_id": 7,
+              "author": "claude-1",
+              "body": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.",
+              "created_at": "2026-11-29T10:30:00.000Z"
+            }
+          ],
+          "activity": [
+            { "id": 31, "item_id": 7, "actor": "human", "action": "created", "from_status": null, "to_status": "Backlog", "detail": null, "created_at": "2026-11-29T09:00:00.000Z" },
+            { "id": 32, "item_id": 7, "actor": "human", "action": "status", "from_status": "Backlog", "to_status": "To Do", "detail": null, "created_at": "2026-11-29T09:10:00.000Z" },
+            { "id": 33, "item_id": 7, "actor": "claude-1", "action": "status", "from_status": "To Do", "to_status": "In Progress", "detail": "claimed by claude-1", "created_at": "2026-11-29T09:30:00.000Z" },
+            { "id": 34, "item_id": 7, "actor": "claude-1", "action": "status", "from_status": "In Progress", "to_status": "Review", "detail": "docs updated: README.md, docs/CHANGELOG.md, docs/CODEMAP.md", "created_at": "2026-11-29T10:30:00.000Z" },
+            { "id": 35, "item_id": 7, "actor": "claude-1", "action": "comment", "from_status": null, "to_status": null, "detail": "Added CSV export.\nBranch: feat/csv-export (PR #12).\nHow to test: npm test, then open /reports and click Export.", "created_at": "2026-11-29T10:30:00.000Z" }
+          ]
+        }
+      }
+    }
+  }
+}

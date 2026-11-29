@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Aider harness for PM Tool.
+
+Runs inside the Aider container that the launcher starts. It does exactly ONE
+pipeline step of ONE ticket and then exits, so that every step gets a
+brand-new container: a new filesystem, a new clone of the repository and a new
+Aider process with no memory of earlier steps or tickets. PM Tool starts the
+next container for the next step.
+
+    my In Progress ticket (if any), else next -> claim
+    -> run the ticket's current pipeline step with Aider
+    -> report the step (its result becomes a comment on the ticket)
+    -> after the last step: submit the ticket for review
+
+A step is one of two kinds. An "analyse" step asks Aider for a written answer
+(a plan, a review, a QA report) and changes nothing. A "code" step lets Aider
+change the code, and its commits are pushed. What one step produced reaches
+the next only through the ticket's comments and the ticket's branch.
+
+A step that finds its requirements unmet can send the ticket back to the
+previous step by ending its answer with "STEP RESULT: SEND BACK". PM Tool
+decides whether that is still allowed (there is a limit per ticket) and which
+step runs next; this script only reports what the step concluded.
+
+It never touches the working tree of the mounted repository. It works in its
+own clone and hands the ticket back as a branch `pm/<id>-<title>` pushed into
+the mounted repository.
+
+Exit codes: 0 = the step was completed (or there was nothing to do), 1 = the
+step failed (the ticket stays In Progress at that step, with a comment that
+says why), 2 = configuration problem.
+
+Python standard library only; it must run on the Python of the Aider image.
+"""
+
+import collections
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+PM_URL = os.environ.get("PM_URL", "http://pm-tool:8000").rstrip("/")
+AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "")
+AGENT_NAME = os.environ.get("AGENT_NAME", "aider")
+REPO_DIR = os.environ.get("HARNESS_REPO_DIR", "/repo")
+WORK_DIR = os.environ.get("HARNESS_WORK_DIR", "/tmp/pm-harness")
+BASE_BRANCH = os.environ.get("HARNESS_BASE_BRANCH", "")
+AIDER_CMD = shlex.split(os.environ.get("HARNESS_AIDER_CMD", "aider"))
+AIDER_ARGS = shlex.split(os.environ.get("HARNESS_AIDER_ARGS", ""))
+READ_FILES = [name.strip() for name in os.environ.get("HARNESS_READ", "docs/CONVENTIONS.md").split(",") if name.strip()]
+TIMEOUT_MINUTES = float(os.environ.get("HARNESS_TIMEOUT_MINUTES", "60"))
+DIFF_CHARS = int(os.environ.get("HARNESS_DIFF_CHARS", "20000"))  # how much of the branch diff a report step is shown
+MAX_OUTPUT_CHARS = int(os.environ.get("HARNESS_MAX_OUTPUT_CHARS", "600000"))  # a step that prints more than this is stopped; 0 = no limit
+SERVER_SAMPLING = os.environ.get("HARNESS_SERVER_SAMPLING") == "1"  # leave temperature to the model server
+TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was started for; empty = take the next one
+
+CLONE = os.path.join(WORK_DIR, "repo")
+CHAT_HISTORY = os.path.join(WORK_DIR, "aider.chat.history.md")
+MODEL_SETTINGS = os.path.join(WORK_DIR, "aider.model.settings.yml")
+# A model that is stuck prints the same few lines again and again. If, among
+# the last LOOP_WINDOW substantial lines, no more than LOOP_DISTINCT are
+# different from each other, the step is stopped.
+LOOP_WINDOW = 200
+LOOP_DISTINCT = 30
+LOOP_MIN_LINE = 20
+OUTPUT_TAIL_LINES = 40
+DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
+DOC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml")
+
+
+class ConfigError(Exception):
+    """The harness cannot run at all (exit code 2)."""
+
+
+class TicketFailed(Exception):
+    """The current ticket could not be completed (exit code 1)."""
+
+
+def log(message):
+    print("[harness] " + message, flush=True)
+
+
+# --- PM Tool API -------------------------------------------------------------
+
+
+def api(method, path, body=None):
+    """Calls the agent API. Returns (status, parsed JSON or None)."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(PM_URL + "/api/agent" + path, data=data, method=method)
+    request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    last_error = None
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, parse_json(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, parse_json(error.read())
+        except (urllib.error.URLError, OSError) as error:
+            last_error = error
+            time.sleep(2 * (attempt + 1))
+    raise ConfigError("Cannot reach PM Tool at %s: %s" % (PM_URL, last_error))
+
+
+def parse_json(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def comment(item_id, text):
+    status, _ = api("POST", "/items/%d/comment" % item_id, {"body": text[:8000], "agent": AGENT_NAME})
+    if status != 201:
+        log("could not comment on #%d (HTTP %s)" % (item_id, status))
+
+
+# --- git ---------------------------------------------------------------------
+
+
+def git(*args, cwd=CLONE, check=True):
+    result = subprocess.run(["git"] + list(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if check and result.returncode != 0:
+        raise TicketFailed("git %s failed:\n%s" % (" ".join(args), result.stdout.strip()))
+    return result.stdout.strip()
+
+
+def prepare_clone():
+    """Clones the mounted repository into a private working copy."""
+    global BASE_BRANCH
+    # The mounted repository usually belongs to another user id.
+    subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=False)
+    inside = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--git-dir"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if inside.returncode != 0:
+        raise ConfigError("%s is not a git repository (HARNESS_REPO must point at one): %s" % (REPO_DIR, inside.stdout.strip()))
+    if not BASE_BRANCH:
+        BASE_BRANCH = git("rev-parse", "--abbrev-ref", "HEAD", cwd=REPO_DIR, check=False)
+        if BASE_BRANCH in ("", "HEAD"):
+            raise ConfigError("The repository is not on a branch. Check out a branch or set HARNESS_BASE_BRANCH.")
+
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
+    os.makedirs(WORK_DIR)
+    cloned = subprocess.run(["git", "clone", "--quiet", REPO_DIR, CLONE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if cloned.returncode != 0:
+        raise ConfigError("Could not clone %s: %s" % (REPO_DIR, cloned.stdout.strip()))
+    if git("rev-parse", "--verify", "--quiet", "origin/" + BASE_BRANCH, check=False) == "":
+        raise ConfigError('Base branch "%s" does not exist in the repository.' % BASE_BRANCH)
+
+    name = git("config", "user.name", cwd=REPO_DIR, check=False) or "aider (pm-tool)"
+    email = git("config", "user.email", cwd=REPO_DIR, check=False) or "aider@pm-tool.invalid"
+    git("config", "user.name", name)
+    git("config", "user.email", email)
+    log("working copy ready, base branch: " + BASE_BRANCH)
+
+
+def branch_name(item):
+    slug = re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")[:40].strip("-")
+    return "pm/%d-%s" % (item["id"], slug) if slug else "pm/%d" % item["id"]
+
+
+def checkout_ticket_branch(branch):
+    """Continues the ticket's branch if an earlier round pushed it, else starts it from the base branch."""
+    git("fetch", "--quiet", "--prune", "origin")
+    git("reset", "--quiet", "--hard")
+    git("clean", "-fdq")
+    existing = git("rev-parse", "--verify", "--quiet", "origin/" + branch, check=False) != ""
+    git("checkout", "--quiet", "-B", branch, "origin/" + (branch if existing else BASE_BRANCH))
+    return existing
+
+
+def is_doc(path):
+    lower = path.lower()
+    return lower.startswith("docs/") or lower.endswith(DOC_SUFFIXES) or os.path.basename(lower) in DOC_NAMES
+
+
+# --- Aider -------------------------------------------------------------------
+
+
+def branch_diff():
+    """The changes on the ticket's branch compared with the base branch, cut to a size a prompt can carry."""
+    diff = git("diff", "origin/%s...HEAD" % BASE_BRANCH, check=False)
+    if len(diff) > DIFF_CHARS:
+        diff = diff[:DIFF_CHARS] + "\n[... diff cut off after %d characters ...]" % DIFF_CHARS
+    return diff
+
+
+def build_prompt(item, steps, index, may_send_back):
+    step = steps[index]
+    analyse = step["kind"] == "analyse"
+    lines = [
+        "You are working on ticket #%d from the project board." % item["id"],
+        'This is step %d of %d of the work on this ticket: "%s".' % (index + 1, len(steps), step["name"]),
+        "",
+        "# Your task in this step",
+        step["prompt"],
+        "",
+        "# Ticket title",
+        item["title"],
+        "",
+        "# Ticket description",
+        item["description"] or "(none)",
+        "",
+        "# Acceptance criteria",
+        item["acceptance_criteria"] or "(none given)",
+    ]
+    comments = item.get("comments") or []
+    if comments:
+        lines += ["", "# Conversation on this ticket so far (oldest first)"]
+        for entry in comments:
+            lines += ["", "[%s] %s wrote:" % (entry["created_at"], entry["author"]), entry["body"]]
+        lines += [
+            "",
+            'Comments that begin with "Step n/m" are the results of earlier steps; build on them.',
+            'If the latest of them says the ticket was "sent back to step %d", you are repeating this step' % (index + 1),
+            "because the step after it was not satisfied: do exactly what that comment asks for.",
+            'Comments by "human" are instructions. If a "human" comment comes after earlier work, that work',
+            "was rejected and the comment says what to fix: address every point of it in this step.",
+        ]
+    if analyse:
+        diff = branch_diff()
+        lines += ["", "# Changes made for this ticket so far (diff against the base branch)", diff or "(no code has been changed for this ticket yet)"]
+    lines += ["", "# Rules"]
+    if analyse:
+        lines += [
+            "- Do not change any file. Your written answer is the result of this step and is passed on to the next step.",
+            "- Be brief and concrete. Do not list things that are fine, and do not speculate about problems you cannot point to.",
+            "- Write the complete answer in one message. If files are added to the chat after your answer, reply with the",
+            "  complete answer again, improved by what you now see. Never reply with only a short acknowledgement.",
+        ]
+    else:
+        lines += [
+            "- Documentation is part of the change: update every documentation file the change affects.",
+            "- Add or update tests where the project has tests.",
+        ]
+    lines += ["- Do not ask questions. Make reasonable assumptions and state them."]
+    if may_send_back:
+        previous = steps[index - 1]["name"]
+        lines += [
+            "",
+            "# How to finish this step",
+            "The last line of your answer must be exactly one of these two lines:",
+            "",
+            "STEP RESULT: DONE",
+            "    if the requirements of this step are met. The ticket then moves on to the next step.",
+            "",
+            "STEP RESULT: SEND BACK",
+            '    if they are not met and cannot be met within this step, because the work of the previous step ("%s")' % previous,
+            "    has to be redone first. Above that line, say precisely what the previous step must do differently.",
+            "    The ticket then returns to that step. Do this only when it is really necessary.",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def aider_command(prompt_file, kind):
+    command = AIDER_CMD + [
+        "--message-file", prompt_file,
+        "--yes-always",
+        "--no-check-update",
+        "--no-show-release-notes",
+        "--no-show-model-warnings",
+        "--no-analytics",
+        "--no-pretty",
+        "--stream",  # the log then shows the model writing, which matters with a slow local model
+        "--no-fancy-input",
+        # Unattended: never run shell commands or fetch URLs that appear in the conversation.
+        "--no-suggest-shell-commands",
+        "--no-detect-urls",
+        "--disable-playwright",
+        # Keep Aider's own files out of the repository.
+        "--no-gitignore",
+        "--chat-history-file", CHAT_HISTORY,
+        "--input-history-file", os.path.join(WORK_DIR, "aider.input.history"),
+    ]
+    if kind == "analyse":
+        command += ["--chat-mode", "ask"]  # answer in words; edit nothing
+    model = os.environ.get("AIDER_MODEL", "")
+    if SERVER_SAMPLING and model:
+        # Aider sends temperature 0 unless told otherwise. A local model server
+        # has its own sampling settings for its model; let those apply.
+        with open(MODEL_SETTINGS, "w", encoding="utf-8") as handle:
+            handle.write("- name: %s\n  use_temperature: false\n" % json.dumps(model))
+        command += ["--model-settings-file", MODEL_SETTINGS]
+    for name in READ_FILES:
+        if os.path.isfile(os.path.join(CLONE, name)):
+            command += ["--read", name]
+    return command + AIDER_ARGS
+
+
+def run_aider(item, steps, index, may_send_back):
+    """Runs Aider for one step.
+
+    Returns (exit code or None if it was stopped, last output lines, reason it
+    was stopped or None). It is stopped when it exceeds the time limit, when
+    the model keeps printing the same lines, or when it prints far too much.
+    """
+    prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
+    with open(prompt_file, "w", encoding="utf-8") as handle:
+        handle.write(build_prompt(item, steps, index, may_send_back))
+    command = aider_command(prompt_file, steps[index]["kind"])
+    log("running: " + " ".join(shlex.quote(part) for part in command))
+
+    process = subprocess.Popen(command, cwd=CLONE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    stopped = []  # why Aider was stopped, if it was
+
+    def stop(reason):
+        if not stopped:
+            stopped.append(reason)
+            process.kill()
+
+    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop, ["Aider did not finish within %g minutes and was stopped." % TIMEOUT_MINUTES])
+    timer.start()
+    tail = []
+    recent = collections.deque(maxlen=LOOP_WINDOW)
+    printed = 0
+    try:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            tail.append(line.rstrip())
+            del tail[:-OUTPUT_TAIL_LINES]
+            printed += len(line)
+            text = line.strip()
+            if len(text) >= LOOP_MIN_LINE:
+                recent.append(text)
+            if len(recent) == LOOP_WINDOW and len(set(recent)) <= LOOP_DISTINCT:
+                stop("The model got stuck repeating the same lines over and over and was stopped.")
+            elif MAX_OUTPUT_CHARS and printed > MAX_OUTPUT_CHARS:
+                stop("The model wrote more than %d characters without finishing and was stopped." % MAX_OUTPUT_CHARS)
+        process.wait()
+    finally:
+        timer.cancel()
+    return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
+
+
+def answers_in(history):
+    """Splits the text of Aider's chat history file into the answers the model gave.
+
+    In that file the prompt is quoted with "#### " and Aider's own notes with
+    "> ". An answer is everything from the first other line up to the note
+    "> Tokens: ..." that Aider writes after every reply. Lines inside an answer
+    are kept as they are, so an answer may itself contain "#### " headings or
+    "> " quotes.
+    """
+    answers, current = [], None
+    for line in history.splitlines():
+        if current is None:
+            between = line.startswith(("> ", "#### ", "# aider chat started")) or line.strip() in ("", ">", "####")
+            if not between:
+                current = [line.rstrip()]
+        elif line.startswith("> Tokens:"):
+            answers.append("\n".join(current).strip())
+            current = None
+        else:
+            current.append(line.rstrip())
+    if current:
+        answers.append("\n".join(current).strip())
+    # Aider records a reasoning model's private thinking inside its own tag. It is not part of the answer.
+    answers = [re.sub(r"<(thinking-content-\w+)>.*?(</\1>|\Z)", "", answer, flags=re.DOTALL).strip() for answer in answers]
+    return [answer for answer in answers if answer]
+
+
+def written_answer():
+    """The model's answer for an analyse step, taken from Aider's chat history.
+
+    When an answer names files, Aider adds them and asks the model again, so
+    there can be several answers. The last one counts, unless it is only a
+    brief follow-up to a much longer earlier one.
+    """
+    try:
+        with open(CHAT_HISTORY, encoding="utf-8", errors="replace") as handle:
+            answers = answers_in(handle.read())
+    except OSError:
+        return ""
+    if not answers:
+        return ""
+    longest = max(answers, key=len)
+    return longest if len(longest) > 1.5 * len(answers[-1]) else answers[-1]
+
+
+def wants_send_back(answer):
+    """Whether the model ended the step with "STEP RESULT: SEND BACK". The last such line counts; none means done."""
+    verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
+    return bool(verdicts) and verdicts[-1].upper() == "SEND BACK"
+
+
+# --- One step ----------------------------------------------------------------
+
+
+def run_step(item, steps, index, max_returns):
+    """Runs one pipeline step for a claimed ticket and reports it.
+
+    Returns "next" (the ticket moved on), "back" (it was sent back a step) or
+    "gone" (the human took the ticket away meanwhile). Raises TicketFailed if
+    the step could not be completed.
+    """
+    item_id = item["id"]
+    step = steps[index]
+    label = 'step %d/%d "%s"' % (index + 1, len(steps), step["name"])
+    branch = branch_name(item)
+    # Every step but the first may send the ticket back, unless the human switched that off.
+    may_send_back = index > 0 and max_returns > 0
+    output = ""
+    try:
+        checkout_ticket_branch(branch)
+        start = git("rev-parse", "HEAD")
+        log("ticket #%d: %s, %s (branch %s)" % (item_id, item["title"], label, branch))
+
+        code, output, stopped = run_aider(item, steps, index, may_send_back)
+        if stopped:
+            raise TicketFailed(stopped)
+        if code != 0:
+            raise TicketFailed("Aider exited with code %d." % code)
+
+        answer = written_answer()
+        send_back = may_send_back and wants_send_back(answer)
+        if step["kind"] == "analyse":
+            if not answer:
+                raise TicketFailed("Aider finished without writing an answer.")
+            result = answer
+        else:
+            commits = git("log", "--format=- %s", "%s..HEAD" % start)
+            first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
+            if not commits and index == first_code_step and not send_back:
+                raise TicketFailed("Aider finished without committing any change.")
+            result = "No changes were needed in this step."
+            if commits:
+                changed = [path for path in git("diff", "--name-only", "%s..HEAD" % start).splitlines() if path]
+                git("push", "--quiet", "origin", branch)
+                result = "Committed to `%s`:\n%s\n\nFiles changed in this step:\n%s" % (branch, commits, "\n".join("- " + path for path in changed))
+            if send_back:
+                # The reason for sending back is what the model wrote; that is what the previous step needs to read.
+                result = "%s\n\n%s" % (answer[-6000:], result if commits else "No code was changed in this step.")
+    except TicketFailed as error:
+        detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
+        comment(
+            item_id,
+            "The harness stopped on this ticket at %s: %s%s\n\nThe ticket is still In Progress at this step. Fix the cause or add guidance in a comment and press Start to retry the step, or move the ticket yourself." % (label, error, detail),
+        )
+        raise
+
+    report = {"step": index, "output": result[:60000], "result": "send_back" if send_back else "done", "agent": AGENT_NAME}
+    status, body = api("POST", "/items/%d/step" % item_id, report)
+    if status == 409:
+        # The human moved or archived the ticket meanwhile. Nothing more to do here.
+        log("ticket #%d: %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
+        return "gone"
+    if status != 200:
+        raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
+    if body.get("sent_back"):
+        log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, index))
+        return "back"
+    if body.get("limit_reached"):
+        log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
+    else:
+        log("ticket #%d: %s done" % (item_id, label))
+    return "next"
+
+
+def submit_for_review(item, steps):
+    """After the last step: hands the ticket to the human with a summary and the docs checklist."""
+    item_id = item["id"]
+    branch = branch_name(item)
+    existing = checkout_ticket_branch(branch)
+    base = "origin/" + BASE_BRANCH
+    commits = git("log", "--format=- %s", "%s..HEAD" % base) if existing else ""
+    changed = [path for path in git("diff", "--name-only", "%s...HEAD" % base).splitlines() if path] if existing else []
+    docs = [path for path in changed if is_doc(path)]
+    if commits:
+        delivered = [
+            "Branch: `%s` (pushed to your repository; based on `%s`)" % (branch, BASE_BRANCH),
+            "",
+            "Commits on the branch:",
+            commits,
+            "",
+            "Files changed on the branch:",
+            "\n".join("- " + path for path in changed) or "- (none)",
+            "",
+            "How to test: `git checkout %s`, then run the project's tests and check the acceptance criteria." % branch,
+            "",
+            "When you move this ticket to Done, the branch is merged into `%s`, so the files appear there" % BASE_BRANCH,
+            "(unless you switched that off in the harness settings).",
+        ]
+    else:
+        delivered = ["No code was changed for this ticket, so there is no branch to check out."]
+    # How the pipeline went for this ticket, as PM Tool recorded it.
+    _, current = api("GET", "/items/%d" % item_id)
+    current = current or {}
+    notes = []
+    if current.get("pipeline_unresolved"):
+        notes += [
+            "WARNING: not every step was satisfied. A step wanted to send the ticket back again, but the limit of send-backs",
+            'was used up, so the pipeline moved on. Look for "NOT SATISFIED" in the comments above before you approve.',
+            "",
+        ]
+    elif current.get("pipeline_returns"):
+        notes += ["The ticket was sent back a step %d time(s) on the way, and every step was satisfied in the end." % current["pipeline_returns"], ""]
+    summary = "\n".join(
+        ["Aider finished ticket #%d: all %d pipeline steps are done." % (item_id, len(steps)), ""]
+        + notes
+        + delivered
+        + ["", "The result of each step is in the comments above."]
+    )
+    review = {"summary": summary, "docs_updated": bool(docs), "docs_files": docs}
+    if not docs:
+        review["docs_skipped_reason"] = "No documentation file was changed on the ticket's branch (no docs/ path, Markdown or OpenAPI file)."
+    status, body = api("POST", "/items/%d/review" % item_id, review)
+    if status == 200:
+        log("ticket #%d submitted for review" % item_id)
+    elif status == 409:
+        log("ticket #%d was not accepted for review: %s" % (item_id, (body or {}).get("error")))
+    else:
+        raise TicketFailed("Submitting ticket #%d for review failed (HTTP %s): %s" % (item_id, status, (body or {}).get("error")))
+
+
+def take_ticket():
+    """Returns the one ticket this container will work on, or None if there is nothing to do."""
+    if TICKET:
+        # PM Tool started this container for one particular ticket, in that ticket's repository.
+        status, item = api("GET", "/items/%s" % TICKET)
+        if status != 200:
+            raise ConfigError("Ticket #%s cannot be read (HTTP %s)." % (TICKET, status))
+        if item["status"] == "In Progress" and item["claimed_by"] == AGENT_NAME:
+            return item
+        if item["status"] == "To Do":
+            status, claimed = api("POST", "/items/%s/claim" % TICKET, {"agent": AGENT_NAME})
+            if status == 200:
+                return claimed
+        log("ticket #%s is not waiting for this agent any more (it is %s)" % (TICKET, item["status"]))
+        return None
+    # The ticket an earlier container of this agent left In Progress comes first:
+    # that is how the pipeline moves from one step to the next.
+    _, in_progress = api("GET", "/items?status=In%20Progress")
+    for item in in_progress or []:
+        if item["claimed_by"] == AGENT_NAME:
+            _, detail = api("GET", "/items/%d" % item["id"])
+            return detail
+
+    claimed = None
+    for _ in range(3):
+        status, item = api("GET", "/next")
+        if status == 204:
+            return None
+        if status != 200:
+            raise ConfigError("GET /api/agent/next answered HTTP %s" % status)
+        status, claimed = api("POST", "/items/%d/claim" % item["id"], {"agent": AGENT_NAME})
+        if status == 200:
+            return claimed
+        log("could not claim ticket #%d (HTTP %s), trying again" % (item["id"], status))
+        time.sleep(2)
+    raise ConfigError("Could not claim a ticket after three attempts: %s" % (claimed or {}).get("error"))
+
+
+def main():
+    if not AGENT_TOKEN:
+        raise ConfigError("AGENT_TOKEN is not set.")
+    status, pipeline = api("GET", "/pipeline")
+    if status == 401:
+        raise ConfigError("PM Tool rejected the agent token.")
+    steps = (pipeline or {}).get("steps") or []
+    if status != 200 or not steps:
+        raise ConfigError("PM Tool did not return a pipeline (HTTP %s)." % status)
+    max_returns = (pipeline or {}).get("max_returns") or 0
+    prepare_clone()
+
+    item = take_ticket()
+    if item is None:
+        log("Nothing to do. Exiting." if TICKET else "To Do is empty. Exiting.")
+        return
+    index = item.get("pipeline_step") or 0
+    if index < len(steps):
+        outcome = run_step(item, steps, index, max_returns)
+        if outcome == "gone":
+            return
+        index += 1 if outcome == "next" else -1
+    if index >= len(steps):
+        submit_for_review(item, steps)
+        log("Done with ticket #%d." % item["id"])
+    # One step per container, on purpose: nothing from this step (files, Aider's
+    # conversation, caches) can reach the next one except through the ticket.
+    log("Exiting so that the next step gets a fresh container.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except TicketFailed as error:
+        log("FAILED: %s" % error)
+        sys.exit(1)
+    except ConfigError as error:
+        log("CONFIGURATION PROBLEM: %s" % error)
+        sys.exit(2)

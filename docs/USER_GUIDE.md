@@ -1,0 +1,602 @@
+# User guide
+
+For the human programmer. This is how you hand work to the coding agent and
+check what comes back.
+
+## The idea
+
+You write tickets and decide which are ready. The agent takes ready tickets
+one at a time, does the work and hands each one back for review. You approve
+it or send it back with a comment. Nothing reaches Done without you.
+
+| Column | What it means | Who moves items out |
+| --- | --- | --- |
+| Backlog | Ideas and drafts. The agent ignores this column. | You |
+| To Do | Ready for the agent. | The agent (or you) |
+| In Progress | The agent is working on it. | The agent (or you) |
+| Review | The agent is finished and waits for you. | You |
+| Done | Approved. | You |
+
+You can move any card anywhere. The agent can only take a card from To Do and
+hand it over to Review.
+
+## Opening the board
+
+Start the tool (see the README) and open <http://127.0.0.1:8000>.
+
+The board refreshes every few seconds, so cards move on their own when the
+agent claims or submits something. You never need to reload.
+
+## A tour of the screen
+
+- **Project** (left of the top bar): the project whose tickets you are
+  looking at, and **New project** to create one (see "Projects").
+- **Top bar:** "API docs" opens the API reference, "Import CSV" creates many
+  tickets at once, and "New item" creates one.
+- **Harness box** (top bar, when the Aider harness is available): what the
+  harness is doing, with **Auto-start**, **Start**, **Stop** and **Log** (see
+  "Letting Aider do the work").
+- **Filter bar:** the row under the top bar. It narrows down which tickets
+  the board shows (see "Filtering the board").
+- **Board:** five columns. Each shows how many cards it holds, or for example
+  "3 of 7" when filters hide some of them.
+- **Card:** the title, a priority badge such as `P1`, and the ticket number.
+  - A coloured `agent: name` badge means that agent is working on the card.
+  - A `step 3/6: ...` badge shows which pipeline step the card is on, and how
+    often the ticket was sent back a step.
+  - A green `merged` badge means the ticket's work has been merged into your
+    main branch and is in the project folder.
+  - A yellow `not all steps satisfied` badge on a card in Review means the
+    pipeline could not satisfy one of its steps (see "The pipeline").
+  - A `next` badge in To Do marks the card the agent will take next.
+  - Cards in Review also show the docs checklist (see "Reviewing").
+  - A faded card with a dashed border and an `archived` badge is an archived
+    ticket. You only see these when the **Show** filter includes archived
+    tickets.
+- **Side panel:** click a card to open it on the right. Close it with the × or
+  the Escape key.
+- **Messages:** short notices appear at the bottom left. Red ones are errors,
+  for example when a move was refused.
+
+## Projects
+
+Every ticket belongs to a project. A project is a folder on your computer: one
+of the git repositories in your projects folder. The board shows the tickets
+of one project at a time.
+
+- **Switching project:** choose it under **Project** at the left of the top
+  bar. The board then shows that project's tickets and nothing else. Next to
+  each name you see how many open tickets it has.
+- **New tickets** go into the project on screen. So do tickets you import.
+- **A new project:** press **New project** and type a name (letters, digits,
+  dots, hyphens and underscores, up to 64 characters, starting with a letter
+  or digit). A new folder with that name appears in your projects folder. It
+  is a git repository with a `README.md` and one first commit on the branch
+  `main`, and the board switches to it. If something with that name already
+  exists there, nothing happens to it and you are told so.
+- **Moving a ticket to another project:** open the ticket, choose another
+  **Project** and save. It disappears from this board and appears at the
+  bottom of the same column in the other project. This is not possible while
+  the ticket is In Progress.
+- **Aider and projects:** the harness works through the To Do tickets of all
+  your projects, most urgent first, one at a time, and does each ticket in
+  that ticket's own folder. It does not matter which project the board is
+  showing: you can look at one project while a ticket of another is being
+  worked on.
+- If a project's folder is deleted or renamed on your computer, its tickets
+  are kept. The project stays in the list, marked "folder missing", and its
+  tickets cannot be worked on until the folder is back.
+- To get rid of a project you created, delete its folder yourself; the board
+  cannot delete folders.
+- If your project is not in the list, it is not directly inside the projects
+  folder; the README explains how to point the folder elsewhere.
+
+## Creating an item
+
+1. Click **New item**.
+2. Enter a title. Add a description and acceptance criteria if you already know
+   them. Both accept markdown, shown as you typed it.
+3. Set the priority. Lower numbers are done sooner; `0` is the most urgent. The
+   default is 3.
+4. Click **Save**. The item appears at the bottom of Backlog.
+
+## Importing many items at once
+
+If you already have a list of tickets, for example in a spreadsheet, you can
+create them all in one go.
+
+1. Click **Import CSV**.
+2. Paste your list into the box. Either:
+   - copy the cells straight from a spreadsheet (Excel, Google Sheets,
+     Numbers), including the header row, or
+   - paste CSV text.
+3. Click **Import**. Every row becomes an item at the bottom of Backlog, in
+   the order of your list.
+
+The first line must name the columns. You can use these, in any order:
+
+| Column | Required | Meaning |
+| --- | --- | --- |
+| `title` | yes | The ticket title, at most 200 characters |
+| `description` | no | What to do |
+| `acceptance_criteria` | no | The checks that define done |
+| `priority` | no | A whole number, lower = sooner. Empty means 3 |
+
+Capital letters and spaces in the column names are fine ("Acceptance
+Criteria"). Other columns are not accepted; remove them before pasting.
+
+Example:
+
+```csv
+title,description,acceptance_criteria,priority
+Add CSV export,Users need to export the report table,"- Button on the report page
+- File opens in Excel",1
+Fix login redirect,"After login, the user lands on /undefined",,2
+Update the footer year,,,
+```
+
+Rules for CSV text:
+
+- Separate the columns with commas, semicolons or tabs. Use the same one in
+  every line.
+- If a value contains the separator or a line break, put the value in double
+  quotes, as in the example. To write a double quote inside such a value,
+  type it twice (`""`).
+- Blank lines are ignored.
+- You can import up to 1000 items at a time.
+
+The import is all or nothing. If any line has a problem, nothing is created
+and the box shows which lines to fix, for example "Line 3: title is required".
+Correct them and click **Import** again; your text stays in the box.
+
+Imported items are ordinary items: groom them and move them to To Do like any
+other.
+
+## Grooming: getting an item ready
+
+The agent works from what the ticket says, so make it specific before you
+release it.
+
+1. Click the card in Backlog.
+2. Write a clear **description**: what to build or fix, and any constraints.
+3. Write **acceptance criteria**: a short list of checks that define done. This
+   is what you will review against.
+4. Set the **priority** and click **Save**.
+5. Drag the card to **To Do**.
+
+To take a ticket back before the agent starts, drag it from To Do to Backlog.
+
+## Which item the agent takes next
+
+The agent always takes the To Do card with the lowest priority number. Among
+cards with the same priority it takes the one highest in the column. The
+`next` badge shows which card that is.
+
+To change the order, edit a card's priority or drag cards up and down within
+To Do.
+
+## Letting Aider do the work
+
+PM Tool can run the agent for you: an Aider "harness" that picks up To Do
+tickets by itself. If the top bar shows a **Harness** box, it is available.
+
+### Setting it up
+
+You do this once, in the board.
+
+1. Choose your **project** in the top bar (see "Projects" below).
+2. Press **Settings** in the Harness box.
+3. Tell it which model to use. Either:
+   - **Local LLM server:** if you run a model on your own computer, enter its
+     address here, for example `http://localhost:8080`. Nothing else is
+     needed; skip step 4. Or:
+   - **Model:** the name of a hosted model, for example `sonnet`.
+4. For a hosted model, under **API keys and provider settings** type the name
+   of your provider's key (the field suggests common ones, such as
+   `ANTHROPIC_API_KEY`), paste the key as the value and press **Add or
+   replace**.
+5. Press **Save settings**.
+
+With a local LLM server, the dialog tells you after saving what it found at
+that address, for example "Detected an OpenAI-compatible server offering 1
+model. Aider will use: ...". If it says the server does not answer, check the
+address and that the server is running. If the server has several models, the
+**Model on that server** list lets you pick one; "Automatic" uses the first.
+The model is checked again before every ticket, so you do not need to come
+back here when you load a different one.
+
+These settings are shared by all your projects.
+
+The other fields are optional:
+
+| Field | Use it to |
+| --- | --- |
+| Time limit per step | Stop Aider if one pipeline step takes longer than this many minutes. |
+| Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
+| Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
+| Extra Aider arguments | Pass further options to Aider, for example to run your tests after each change. |
+| When I move a ticket to Done, merge its branch... | Ticked (the default): approving a ticket puts its files into your project folder. Unticked: tickets stay on their branches and you merge them yourself. |
+
+Things to know about the settings:
+
+- They apply from the next ticket. A harness that is already running finishes
+  its ticket with the settings it started with.
+- A key you stored is never shown again. The list only says "set (hidden)".
+  To change it, add it again under the same name; to delete it, press
+  **Remove**.
+- If the dialog mentions settings "provided by the .env file", those were set
+  up outside the board and act as defaults. What you save here wins.
+
+### What happens
+
+1. You move a ticket to To Do.
+2. Within a few seconds the harness starts and the card moves to In Progress
+   with an `agent: aider` badge.
+3. The ticket goes through the **pipeline**, one step after the other. The
+   card shows where it is, for example `step 3/6: Write the code`, and so does
+   the Harness box. After each step a comment appears on the ticket with what
+   that step produced.
+4. After the last step the card moves to Review with a summary and the docs
+   checklist.
+5. If more tickets wait in To Do, the next one starts, most urgent first.
+   There is only ever one harness, working on one step of one ticket.
+6. When there is nothing left to do the status is "idle" until you add more.
+
+### The pipeline
+
+The pipeline is the list of steps every ticket goes through. Unless you change
+it, these are the steps:
+
+| Step | What you get on the ticket |
+| --- | --- |
+| 1. Plan | An implementation plan: what will change, where, which tests and docs. |
+| 2. Check the plan against the codebase | The plan checked against your real code and corrected: the final plan. |
+| 3. Write the code | The code, committed on the ticket's branch. |
+| 4. Review the code | A list of review findings, each marked must fix, should fix or nit. |
+| 5. Fix the review findings | The fixes, committed on the same branch (or "no changes were needed"). |
+| 6. Quality assurance | A check of every acceptance criterion. If one is not met, the ticket goes back to step 5. |
+
+Every step is done by a completely fresh harness that knows nothing of the
+other steps except what is written on the ticket. That is deliberate: the
+reviewer does not share the thoughts of whoever wrote the code, and nothing
+left over from one step can confuse the next. Each step reads the ticket, all
+its comments (which include the results of the earlier steps) and the code on
+the ticket's branch.
+
+**To change the pipeline,** press **Pipeline** in the Harness box.
+
+- Each step has a **name**, a **kind** and **instructions**.
+  - Kind "Report" means the step reads and writes an answer, which becomes its
+    comment on the ticket. It changes no code. Use it for planning, checking,
+    reviewing and quality assurance.
+  - Kind "Code" means the step changes the code and commits it.
+- Use ↑ and ↓ to reorder steps, **Remove** to delete one, **Add step** for a
+  new one, then **Save pipeline**. You can have 1 to 12 steps.
+- **Reset to the default steps** brings back the six steps above.
+- **How often a ticket may be sent back a step** is the limit for the loops
+  described below.
+- For the simplest behaviour, keep a single Code step.
+- Write the instructions as you would brief a colleague for that one job. The
+  harness adds the ticket, its comments and, for Report steps, the changes
+  made so far; you do not need to repeat those.
+
+Things to know:
+
+- **Steps can send a ticket back.** Each step after the first checks whether
+  its own requirements are met. If they are not, and it cannot put that right
+  itself, it sends the ticket back one step and says what is wrong. The
+  earlier step runs again with that as its instruction, and then the ticket
+  comes forward again. You can see it on the ticket: a comment headed, for
+  example, "Step 6/6 · Quality assurance · sent back to step 5 (Fix the
+  review findings), send-back 1 of 3", followed by step 5 and step 6 again.
+  The card shows "sent back 1×". Only when every step is satisfied does the
+  ticket move to Review.
+- **You decide what a step requires.** In a step's instructions, say what must
+  be true for the step to be satisfied and when to send the ticket back, as
+  the default steps do ("Requirement of this step: ..."). You do not need to
+  explain how to send back; the harness adds that to every step.
+- **Sending back is limited.** The Pipeline editor has the field "How often a
+  ticket may be sent back a step" (3 unless you change it; 0 means never).
+  When a ticket has used that up and a step is still not satisfied, the
+  ticket moves on anyway so that it does not go round in circles. It then
+  arrives in Review with a yellow "not all steps satisfied" badge, a warning
+  in the summary, and the step's complaint in a comment marked "NOT
+  SATISFIED". Treat such a ticket with suspicion: read that comment, then
+  reject it with guidance or fix it yourself.
+- Changing the pipeline applies from the next step that starts. A ticket that
+  is part-way through carries on at the same position in the new list.
+- If you reject a ticket, it goes through the whole pipeline again, on the
+  same branch, with your comment and everything from the first round in view.
+- More steps mean more waiting. With the default pipeline the model runs six
+  times per ticket; with a slow model on your own computer that can take a
+  while. The **Log** shows the model writing as it goes.
+
+### Where the work ends up
+
+While Aider works on a ticket, and while the ticket waits for you in Review,
+your project folder does not change. The work is kept on a git branch in your
+repository, named after the ticket, for example `pm/7-add-csv-export`. The
+summary on the card names it.
+
+**When you approve the ticket (move it to Done), the work is delivered:** the
+branch is merged into your main branch and the new and changed files appear
+in the project folder. The card gets a green `merged` badge and a comment
+says what was merged where. The ticket's branch is then removed, because
+everything on it is now on the main branch.
+
+To look at the work before you approve, check the branch out in your project
+folder:
+
+```sh
+git checkout pm/7-add-csv-export
+```
+
+Switch back to your main branch (`git checkout main`) before approving, so
+that the files arrive in the folder you are looking at.
+
+A ticket is only moved to Done if its work could be delivered. If it could
+not, the card stays in Review and a red message says why:
+
+- You have changes in the project folder that you have not committed, and the
+  merge would overwrite them. Commit or put them aside, then approve again.
+- Your main branch has changed in a way that conflicts with the ticket's
+  work. Reject the ticket with a comment that says so (Aider then continues
+  on the same branch), or merge it by hand.
+
+In both cases nothing in your project is changed.
+
+If you would rather merge yourself, untick **When I move a ticket to Done,
+merge its branch...** in **Settings**. A ticket that is in Done but not merged
+shows a **Merge the ticket's branch now** button when you open it.
+
+If you reject a ticket, the harness picks it up again, continues on the same
+branch and is given your comment. If you have that branch checked out when it
+tries to deliver its commits, it cannot update it and stops with a comment
+that says so; switch to another branch and press **Start**.
+
+### The controls
+
+| Control | What it does |
+| --- | --- |
+| **Auto-start** | Ticked (the default): a harness starts by itself for each ticket in To Do. Unticked: tickets wait until you press Start, and each press does one ticket. |
+| **Start** | Starts a harness now, for one pipeline step. Also the way to continue after it stopped with an error or after you stopped it; the step it stopped on is tried again. |
+| **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
+| **Pipeline** | Opens the pipeline editor: the steps every ticket goes through. |
+| **Settings** | Opens the harness settings: repository, model, API keys and the optional fields above. |
+| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It covers one step: when the next harness starts, the log starts over. What each step produced is also in its comment on the ticket. |
+
+Whenever tickets are waiting in To Do but will not be picked up by
+themselves, a yellow line under the top bar says why and what to do: the
+harness is not set up, it stopped with an error, you stopped it, or
+Auto-start is off.
+
+The status text tells you where things stand:
+
+| Status | Meaning |
+| --- | --- |
+| idle | Nothing to do, or waiting for tickets. |
+| running · #7 step 3/6: Write the code | Working on that step of that ticket. |
+| starting the next step of #7… | One step is finished and a fresh harness is about to start for the next step. |
+| starting the next ticket… | A ticket was handed over and a fresh harness is about to start for the next ticket. |
+| starting… | Being started. The very first time this can take minutes. |
+| running | Working on a ticket. |
+| stopped by you | You pressed Stop. It stays stopped until you press Start. |
+| stopped with an error | Something went wrong (see below). It stays stopped until you press Start. |
+| not set up | No repository is chosen yet, the chosen one can no longer be used, or your local LLM server is not answering. The yellow line says which. For the first two press **Settings**; for the last, start your LLM server and the harness carries on by itself. |
+| launcher unreachable | The part that starts the harness is not running. |
+
+### When the harness stops with an error
+
+The harness stops, instead of carrying on, when a step fails: Aider fails or
+takes too long, the model gets stuck repeating the same lines or writes
+without end, a report step ends without an answer, or the first code step
+finishes without changing anything. It then:
+
+- leaves the ticket In Progress, at the step that failed,
+- adds a comment to the ticket that says what happened, with Aider's last
+  output,
+- waits for you. It will not start again by itself.
+
+Open the ticket and read the comment. Then either fix the cause (for example a
+wrong API key), or add a comment with guidance, and press **Start**: the step
+that failed is tried again, and the steps already done are kept. Or drag the ticket away (back to To Do or Backlog) if Aider should not
+work on it.
+
+This is deliberate: a ticket that cannot be done is never retried over and
+over while you are away.
+
+### Tips
+
+- Write precise tickets. Aider gets the title, description, acceptance
+  criteria and all comments, and nothing else from you.
+- Unticking **Auto-start** does not interrupt the harness that is running;
+  it finishes its ticket and no new one is started. To stop it right away,
+  press **Stop**.
+- To give Aider a ticket again after approving or moving it, move the card
+  back to To Do.
+- Archived tickets are never picked up.
+
+## Moving and ordering cards
+
+- **Drag and drop** a card to another column, or up and down within its
+  column. A line shows where it will land.
+- **Without dragging:** open the card and choose a column under **Status**.
+
+## Filtering the board
+
+The filter bar under the top bar decides which tickets are shown. Filters only
+change what you see; they never change a ticket. They apply as you type, and
+you can combine them: a ticket is shown only if it matches all of them.
+
+| Filter | Shows tickets... |
+| --- | --- |
+| **Search** | that contain every word you type, in the title, description, acceptance criteria, ticket number (`#12`) or agent name. Capital letters do not matter. |
+| **Created from** / **Created to** | created on or between these days. Fill in one or both. |
+| **Updated from** / **Updated to** | last changed on or between these days. A ticket counts as changed when it is edited, moved, commented on, archived or unarchived. |
+| **Priority up to** | with this priority number or lower, so `1` shows P0 and P1. |
+| **Show** | "Active tickets" (the default), "Archived tickets" or "Active and archived". |
+
+Both days of a date range are included, and days are in your computer's time
+zone.
+
+Examples:
+
+- What changed today: set **Updated from** to today.
+- Everything created last week: set **Created from** and **Created to** to the
+  first and last day of that week.
+- Find an old finished ticket: set **Show** to "Archived tickets" and type a
+  word in **Search**.
+
+While any filter is set, the bar shows how many tickets match ("Showing 4 of
+30 tickets") and each column shows its own count ("1 of 7"). Click **Clear
+filters** to see everything again.
+
+Good to know:
+
+- Filters are not remembered. Every time you open or reload the board it shows
+  all active tickets, with archived tickets hidden.
+- You can still drag cards while filters are set. A card you drop lands next
+  to the visible card you dropped it beside, even if hidden cards sit in
+  between.
+- A card you create or import may not match your filters. It is still created;
+  the notice tells you it is hidden.
+- Filters do not affect the agent. It works through To Do in the same order
+  whatever you are looking at.
+
+## Following the agent's work
+
+Open a card to see:
+
+- **Comments:** your notes and the agent's progress notes and summaries, oldest
+  first. Agent comments are tinted.
+- **Activity:** every move, edit and comment with who did it and when, newest
+  first.
+
+To tell the agent something, write in the comment box and click **Comment**.
+The agent reads all comments when it picks up or re-reads the item. This is
+also how you answer a question the agent asked in a comment.
+
+## Reviewing
+
+When the agent finishes, the card moves to Review. Open it. You will find:
+
+- The agent's **summary** as the latest comment: what it did, the branch or
+  pull request, and how to test it.
+- The **docs checklist**:
+  - green "Docs updated" with the list of documentation files the agent says it
+    changed, or
+  - a highlighted "Docs NOT updated" with the agent's reason.
+
+Check the work against the acceptance criteria, and check that the listed docs
+really were updated and are correct.
+
+### Approving
+
+1. Tick **Docs checked** in the Review section of the panel.
+2. Click **Approve → Done**.
+
+Approving a ticket that Aider worked on also merges its branch into your main
+branch, so the files appear in your project folder (see "Where the work ends
+up").
+
+You can also drag the card to Done; you will be asked to tick "Docs checked"
+first. The tick is a reminder for you. It is not recorded.
+
+### Rejecting
+
+1. Click **Reject → To Do…** in the panel, or drag the card to To Do.
+2. Write what needs to change. A comment is required; the item cannot be
+   rejected without one.
+3. Click **Reject**.
+
+The card returns to To Do with your comment. The agent picks it up again
+according to its priority and sees your comment together with the earlier
+history. Be specific: your comment is the agent's instruction for the next
+round.
+
+## Editing and deleting
+
+- Open a card, change the title, priority, description or acceptance criteria
+  and click **Save**. If the agent changes the card while you are typing, your
+  unsaved text is kept.
+- **Delete** removes the card with its comments and activity. This cannot be
+  undone. If you only want a card out of the way, archive it instead.
+
+Avoid rewriting a ticket while it is In Progress; the agent may not notice.
+Leave a comment, or move the card back to To Do after editing it.
+
+## Archiving
+
+Archiving puts a ticket away without deleting it. Use it to clear finished
+work out of Done, or to shelve an idea you do not want to see every day.
+Nothing is lost: the ticket keeps its column, its comments and its history.
+
+**To archive a ticket:** open the card and click **Archive**. The card
+disappears from the board.
+
+**To see archived tickets:** in the filter bar, set **Show** to "Archived
+tickets" (only those) or "Active and archived" (everything). Archived cards
+appear in the column they were in, below the active ones, faded, with a dashed
+border and an `archived` badge. Set **Show** back to "Active tickets" to hide
+them again. They are hidden every time you open the board.
+
+**To bring a ticket back:** show archived tickets as above, open the card and
+click **Unarchive**. It returns to the bottom of its column, exactly as it
+was.
+
+While a ticket is archived:
+
+- It cannot be dragged or moved to another column. Unarchive it first.
+- You can still open it, read it, edit it, add comments and delete it.
+- The agent does not see it: it is never offered as the next item and the
+  agent cannot claim it, comment on it or submit it.
+
+You can archive a ticket in any column. If you archive one the agent is
+working on (In Progress), the agent is told to stop when it next reports in,
+and it cannot submit that work. When you unarchive the ticket it is In
+Progress again with the same agent, which can then continue.
+
+## Taking an item back from the agent
+
+If the agent is stuck or working on the wrong thing, drag the card out of In
+Progress (for example back to To Do or Backlog). The agent's claim is removed.
+Add a comment that explains why.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| The page does not load | Check that the tool is running. With Docker: `docker compose ps` should show `pm-tool` as healthy. Use `http://127.0.0.1:8000`; the board is only reachable from this computer. |
+| "Server unreachable, retrying…" in the top bar | The tool stopped or is restarting. The board reconnects by itself when it is back. |
+| A red message says a rejection requires a comment | You moved a card from Review to To Do without text. Do it again and fill in the comment. |
+| The agent never picks up a card | Is the card in To Do (not Backlog)? Is the agent running, and does it have the right token and address? Is another card ahead of it (look for the `next` badge)? |
+| The agent reports "401" or "invalid token" | The agent's token does not match. The README explains where to find the current token. |
+| Harness says "stopped with an error" | Open the ticket that is In Progress and read the last comment, or press **Log**. Fix the cause, then press **Start**. |
+| Creating a repository fails with "Permission denied" | The folder could not be written with the user the harness runs as. This can happen on Linux; the README explains the `HARNESS_USER` setting. |
+| I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back with **Project** in the top bar. The number next to each project says how many open tickets it has. |
+| A ticket is in the wrong project | Open it, choose the right **Project** and save. |
+| The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Switch **Project** to "(no project)", open each one and choose its project. |
+| Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
+| The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
+| Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |
+| Tickets sit in To Do and nothing happens | Read the yellow line under the top bar; it names the reason. Most often the harness is "not set up" (the yellow line says what is missing), **Auto-start** is unticked, or it was stopped and waits for **Start**. |
+| Harness stopped because it "could not push" | You have the ticket's branch checked out. Switch to another branch and press **Start**. |
+| I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge the ticket's branch now**. |
+| A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. Sort that out and approve again. |
+| The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
+| The yellow line says the last run "ended without making progress" | A harness finished without completing its step, so it was not started again. Press **Log** to see what happened, then **Start**. |
+| A ticket keeps going back and forth between two steps | A step keeps finding its requirements unmet. It stops by itself when the send-back limit is used up, and the ticket then reaches Review marked "not all steps satisfied". To stop it sooner press **Stop**, read the latest "sent back" comment, and either add a comment with guidance and press **Start**, or loosen that step's requirement in **Pipeline**. |
+| A card in Review says "not all steps satisfied" | The send-back limit was used up before every step was satisfied. Open the card and read the comment marked "NOT SATISFIED". Reject the ticket with guidance, or raise the limit in **Pipeline** if more rounds would help. |
+| A step never sends anything back although it should | Say in that step's instructions exactly what must be true and that the ticket is to be sent back otherwise. Also check that "How often a ticket may be sent back a step" in **Pipeline** is not 0. |
+| A step was stopped because the model "got stuck repeating the same lines" | The model went round in circles and was cut off. Press **Start** to try the step again; a second attempt usually goes differently. If it keeps happening, make that step's instructions in **Pipeline** shorter and more specific, or check the sampling settings (temperature, repetition penalty) of your model server. |
+| A step takes very long | Probably a slow model that thinks at length; with a model on your own computer, several minutes per step is normal. Press **Log** to watch it write. If the log shows the same lines again and again, the harness stops the step by itself. Lower "Time limit per step" in **Settings** to cut slow steps off sooner, or press **Stop**. |
+| A step's comment looks cut off or odd | Open the ticket and read the step comments in order; each later step builds on them. You can add your own comment with corrections and press **Start**, or reject the ticket later with guidance. |
+| A card stays In Progress forever | The agent may have stopped. Take the item back (see above) so it can be claimed again. |
+| Import says "The first line must be a header row" | Add a first line that names your columns, for example `title,description,priority`, and remove columns the import does not know. |
+| Import says a line "has 4 fields but the header has 2" | A value on that line contains the separator (often a comma). Put the value in double quotes. |
+| A card disappeared | First click **Clear filters**; a filter may be hiding it. If it is still missing it was probably archived: set **Show** to "Archived tickets" to find it, then open it and click **Unarchive**. If it is not there either, it was deleted; deleted cards cannot be restored. |
+| The board looks empty or is missing cards | A filter is set (the bar says "Showing ... of ..."). Click **Clear filters**. |
+| A date filter seems one day off | Days are counted in your computer's time zone, and both the from and the to day are included. |
+| A card cannot be dragged | It is archived (faded, with an `archived` badge). Open it and click **Unarchive** first. |
+| Drag and drop does not work on a touch screen | Open the card and use **Status** instead. |
+| My text shows `**stars**` instead of bold | Markdown is shown as typed; it is not rendered. |

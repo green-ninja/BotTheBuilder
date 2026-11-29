@@ -1,0 +1,170 @@
+# Conventions
+
+Read this before changing anything in this repository. It is written to be
+loaded as read-only context by a coding agent on every run.
+
+## What this project is
+
+A small, local-only Kanban board between a human programmer and an AI coding
+agent. Keep it small. Tickets are grouped by project (a repository folder),
+and the board shows one project at a time; beyond that, out of scope: users
+and login, labels,
+sprints, notifications, file uploads, websockets, migration frameworks,
+TypeScript, front-end frameworks, build steps, CDN assets.
+
+## Documentation rules
+
+Documentation is part of every change. A ticket with stale docs has failed.
+
+1. Any change to code, API, data model, configuration or behaviour updates the
+   affected docs **in the same change**.
+2. Update `docs/CODEMAP.md` whenever a file is added, removed or renamed, or
+   its responsibilities change. Run `npm run codemap` for the generated
+   section, and edit the prose tables by hand.
+3. Write only the prose outside the `<!-- codemap:start -->` /
+   `<!-- codemap:end -->` markers. Never edit between them; the script
+   overwrites that part.
+4. Keep docs accurate and concise. Describe what exists, not plans.
+5. Add one entry to `docs/CHANGELOG.md` per completed ticket: date, ticket id
+   and title, what changed, files touched. Newest first.
+6. When submitting a ticket for review, report the doc files you changed in
+   `docs_files`. If none needed to change, set `docs_updated` to `false` and
+   give the reason.
+
+Which doc to update:
+
+| If you change... | Update |
+| --- | --- |
+| A route, request body, response or status code | `openapi.json`, `docs/TECHNICAL.md` (API design), `AGENT_API.md` if it is an agent route |
+| What the agent may do or how it should work | `AGENT_API.md`, `docs/TECHNICAL.md` (workflow) |
+| A workflow rule or where it is enforced | `docs/TECHNICAL.md`, `docs/CODEMAP.md` (rule table), `docs/USER_GUIDE.md` if the human notices it |
+| A table, column or constraint | `docs/TECHNICAL.md` (data model and the list of upgrade steps), `openapi.json` schemas if exposed |
+| An environment variable or default | `README.md` (configuration, or the harness settings table), `.env.example`, `docker-compose.yml`, `docs/TECHNICAL.md` |
+| The pipeline: default steps, step kinds, how steps hand over | `README.md` (The pipeline), `docs/USER_GUIDE.md` (The pipeline), `docs/TECHNICAL.md` (Pipeline, Harness), `openapi.json` |
+| The harness, the launcher or how Aider is invoked | `README.md` (The Aider harness), `docs/USER_GUIDE.md`, `docs/TECHNICAL.md` (Aider harness, security model) |
+| The UI | `docs/USER_GUIDE.md` |
+| Dockerfile or Compose setup | `README.md`, `docs/TECHNICAL.md` (deployment) |
+| Files or exported functions | `docs/CODEMAP.md` (prose and `npm run codemap`) |
+| Anything | `docs/CHANGELOG.md` |
+
+Audiences: `docs/USER_GUIDE.md` is for the human and contains no
+implementation details. `AGENT_API.md` is addressed to the agent.
+`docs/TECHNICAL.md` and `docs/CODEMAP.md` are for whoever changes the code.
+
+Two tests guard the docs: one fails if `openapi.json` and the server's routes
+differ, one fails if the generated code map section is stale.
+
+## Project layout
+
+```text
+server.js             HTTP routes, validation, agent auth, workflow rules, startup
+db.js                 SQLite schema, queries, atomic state changes
+openapi.json          hand-maintained API description (served at /openapi.json)
+AGENT_API.md          instructions for the agent (served at /api/agent/instructions)
+public/               static UI: index.html, app.js, filters.js, style.css, docs.html (/docs)
+launcher.js           sidecar that holds the Docker socket; starts/stops the one harness container
+harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
+scripts/codemap.js    npm run codemap
+test/server.test.js   npm test
+Dockerfile, docker-compose.yml, .dockerignore, .env.example
+README.md, docs/      documentation
+```
+
+Keep the file count low. Add a file only when an existing one is clearly the
+wrong place. See `docs/CODEMAP.md` for details on each file.
+
+## Code style
+
+- Node.js 26.13.1. Plain JavaScript, ES modules (`import`/`export`), no
+  TypeScript, no transpiling.
+- One exception to "JavaScript only": `harness.py` is Python, because it runs
+  inside the Aider image, which has Python and no Node.js. Keep it to the
+  standard library and to syntax that Python 3.8 accepts.
+- A harness container does one pipeline step and exits. Keep it that way: do
+  not add loops over steps or tickets to `harness.py`, and pass nothing from
+  one step to the next except through the ticket (comments) and its branch.
+  It must exit with code 0 only after it reported a step or submitted the
+  ticket; any other outcome is a non-zero exit, or the supervisor would start
+  container after container.
+- Only `launcher.js` may talk to Docker. `server.js` asks the launcher.
+- The launcher treats its callers as untrusted, because the board's API has no
+  login and agent containers can reach it. A caller may supply the agent
+  token, a repository name from `listRepos`, the name of a new repository to
+  create, a ticket number and base branch for a merge, and environment
+  variables that pass `callerEnv`. Never let a caller supply a host path, an image, a
+  command, a user or a network; those are host-side settings in `.env`.
+- Never return stored credentials from any route.
+- Prefer Node built-ins (`node:sqlite`, `node:test`, `node:crypto`, `fetch`).
+  The only runtime dependency is Express; do not add another without a strong
+  reason, and never add browser-side packages.
+- Two-space indentation, single quotes, semicolons, trailing commas in
+  multi-line literals, `const` unless reassigned.
+- Small functions with descriptive names. Comments explain why, not what.
+- `server.js` handles HTTP and decides whether an action is allowed. `db.js`
+  handles storage and performs each state change in one transaction. Do not
+  put SQL in `server.js` or HTTP details in `db.js`.
+- Workflow rules are enforced on the server. The UI may add convenience checks
+  but must never be the only check.
+- State changes that depend on the current state use a conditional `UPDATE`
+  and check the changed-row count (see `claimItem`).
+- A schema change must also upgrade existing databases. Change `SCHEMA` for
+  new databases, add a step to `migrate` in `db.js` that checks the real
+  schema and is safe to run repeatedly, and extend the upgrade test in
+  `test/server.test.js`. Never require the human to delete their data.
+- Validate every request body field. Answer with `{"error": "..."}` and the
+  status codes described in `docs/TECHNICAL.md`: 400, 401, 404, 409 (workflow),
+  422 (invalid field).
+- Browser logic that can be written without the DOM (such as the board
+  filters in `public/filters.js`) goes in a module without DOM access, so
+  `npm test` can import and test it. `public/app.js` holds the DOM code.
+- In the browser, put text on the page with `textContent` only. Never use
+  `innerHTML`, `insertAdjacentHTML` or inline scripts and styles; ticket text
+  may come from an agent, and the Content-Security-Policy forbids inline code.
+- The UI must work offline: no CDN links, no external fonts or scripts.
+
+## Commands
+
+Without Docker:
+
+```sh
+npm ci                        # install dependencies
+npm start                     # run on http://127.0.0.1:8000, data in ./data.db
+npm test                      # run the node:test suite
+npm run codemap               # regenerate the generated section of docs/CODEMAP.md
+npm run codemap -- --check    # exit 1 if that section is stale (also run by npm test)
+```
+
+Environment variables: `HOST`, `PORT`, `DB_PATH`, `AGENT_TOKEN` (see the
+README).
+
+With Docker:
+
+```sh
+docker compose up -d --build  # build and start; UI on http://127.0.0.1:8000
+                              # (--build matters: without it code changes are not picked up)
+docker compose ps             # shows "healthy" once /healthz answers
+docker compose logs pm-tool   # startup log, including a generated agent token
+docker compose restart        # restart; data in the pm-data volume is kept
+docker compose down           # stop and remove the containers and networks; the volume is kept
+docker rm -f pm-harness       # the Aider harness container is created by the launcher, not by compose
+```
+
+`docker compose up` starts two services: `pm-tool` and `harness-launcher`.
+`npm test` runs `harness.py` against a stand-in for Aider when `python3` and
+`git` are installed, and skips those tests otherwise. Without Node.js on the
+machine, the suite can be run in the official image, which has all three:
+
+```sh
+docker run --rm -v "$PWD":/work -w /work node:26.13.1 node --test
+```
+
+The agent reaches the API at `http://pm-tool:8000` on the Docker network
+`agent-net`.
+
+## Before submitting a change
+
+1. `npm test` passes.
+2. New behaviour has a test in `test/server.test.js`.
+3. `npm run codemap` has been run and the prose in `docs/CODEMAP.md` is current.
+4. Every affected doc from the table above is updated.
+5. `docs/CHANGELOG.md` has an entry for the ticket.

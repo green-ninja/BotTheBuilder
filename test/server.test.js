@@ -1,0 +1,2819 @@
+// End-to-end tests: a real server on a random port with an in-memory database.
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { STATUSES, openDb } from '../db.js';
+import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
+import { CREATE_REPO_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken } from '../server.js';
+
+const ROOT = join(import.meta.dirname, '..');
+const TOKEN = 'test-token';
+// Some tests run real tools; they are skipped where those are not installed.
+const python = ['python3', 'python'].find((name) => spawnSync(name, ['--version']).status === 0);
+const hasGit = spawnSync('git', ['--version']).status === 0;
+const GOOD_REVIEW = { summary: 'Done on branch feat/x. Test with npm test.', docs_updated: true, docs_files: ['docs/CHANGELOG.md'] };
+
+async function start(t, { launcher, now, ...harnessOptions } = {}) {
+  const db = openDb(':memory:');
+  const harness = createHarnessControl({ db, token: TOKEN, launcher, now, ...harnessOptions });
+  const app = createApp({ db, token: TOKEN, harness });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  async function call(method, path, body, headers = {}) {
+    const res = await fetch(base + path, {
+      method,
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let data = text;
+    try {
+      data = JSON.parse(text);
+    } catch {}
+    return { status: res.status, data, headers: res.headers };
+  }
+  const human = call;
+  const agent = (method, path, body) => call(method, `/api/agent${path}`, body, { Authorization: `Bearer ${TOKEN}` });
+
+  /** Creates an item and (as the human admin) puts it in `status`. */
+  async function itemIn(status, fields = {}) {
+    const { data } = await human('POST', '/api/items', { title: `Item for ${status}`, ...fields });
+    if (status !== 'Backlog') await human('POST', `/api/items/${data.id}/move`, { status });
+    return data.id;
+  }
+
+  return { db, base, human, agent, itemIn, harness };
+}
+
+test('GET /healthz needs no auth', async (t) => {
+  const { human } = await start(t);
+  const res = await human('GET', '/healthz');
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.data, { ok: true });
+});
+
+test('agent endpoints require the bearer token; human endpoints do not', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  const agentRoutes = [
+    ['GET', '/api/agent/next'],
+    ['GET', '/api/agent/items'],
+    ['GET', `/api/agent/items/${id}`],
+    ['GET', '/api/agent/instructions'],
+    ['GET', '/api/agent/pipeline'],
+    ['POST', `/api/agent/items/${id}/step`, { step: 0, output: 'x' }],
+    ['POST', `/api/agent/items/${id}/claim`, { agent: 'a' }],
+    ['POST', `/api/agent/items/${id}/comment`, { body: 'x' }],
+    ['POST', `/api/agent/items/${id}/review`, GOOD_REVIEW],
+  ];
+  for (const [method, path, body] of agentRoutes) {
+    const missing = await human(method, path, body);
+    assert.equal(missing.status, 401, `${method} ${path} without a token`);
+    assert.equal(missing.headers.get('www-authenticate'), 'Bearer');
+    const wrong = await human(method, path, body, { Authorization: 'Bearer nope' });
+    assert.equal(wrong.status, 401, `${method} ${path} with a wrong token`);
+    const basic = await human(method, path, body, { Authorization: `Basic ${TOKEN}` });
+    assert.equal(basic.status, 401, `${method} ${path} with the wrong scheme`);
+  }
+  assert.equal((await human('GET', `/api/items/${id}`)).data.status, 'To Do', 'rejected requests changed nothing');
+
+  assert.equal((await agent('GET', '/next')).status, 200);
+  assert.equal((await human('GET', '/api/items')).status, 200);
+
+  const instructions = await agent('GET', '/instructions');
+  assert.equal(instructions.status, 200);
+  assert.match(instructions.headers.get('content-type'), /^text\/plain/);
+  assert.equal(instructions.data, readFileSync(join(ROOT, 'AGENT_API.md'), 'utf8'));
+});
+
+test('agent token: env wins, otherwise generated once and persisted', () => {
+  const db = openDb(':memory:');
+  assert.deepEqual(resolveToken(db, 'from-env'), { token: 'from-env', source: 'env' });
+  assert.equal(db.getSetting('agent_token'), undefined, 'an env token is not written to the database');
+
+  const first = resolveToken(db, undefined);
+  assert.equal(first.source, 'generated');
+  assert.match(first.token, /^[0-9a-f]{64}$/);
+  assert.deepEqual(resolveToken(db, ''), { token: first.token, source: 'db' });
+  db.close();
+});
+
+test('items: create, read, edit, delete and validation', async (t) => {
+  const { human, base } = await start(t);
+  const created = await human('POST', '/api/items', { title: '  Build it  ', description: '# md', priority: 1 });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.title, 'Build it');
+  assert.equal(created.data.status, 'Backlog', 'new items always start in Backlog');
+  assert.equal(created.data.claimed_by, null);
+  const id = created.data.id;
+
+  assert.equal((await human('POST', '/api/items', {})).status, 422);
+  assert.equal((await human('POST', '/api/items', { title: 'x', priority: 1.5 })).status, 422);
+  assert.equal((await human('POST', '/api/items', { title: 'x', status: 'Done' })).data.status, 'Backlog');
+
+  const patched = await human('PATCH', `/api/items/${id}`, { acceptance_criteria: '- works', priority: 2, status: 'Done' });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.acceptance_criteria, '- works');
+  assert.equal(patched.data.priority, 2);
+  assert.equal(patched.data.status, 'Backlog', 'PATCH cannot change the status');
+  assert.equal((await human('PATCH', `/api/items/${id}`, { title: '' })).status, 422);
+
+  assert.equal((await human('GET', '/api/items/abc')).status, 400);
+  assert.equal((await human('GET', '/api/items/9999')).status, 404);
+  const malformed = await fetch(`${base}/api/items`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{nope' });
+  assert.equal(malformed.status, 400);
+
+  assert.equal((await human('DELETE', `/api/items/${id}`)).status, 204);
+  assert.equal((await human('GET', `/api/items/${id}`)).status, 404);
+});
+
+test('human may make any move, including the documented ones', async (t) => {
+  const { human, itemIn } = await start(t);
+  for (const from of STATUSES) {
+    for (const to of STATUSES) {
+      if (from === to) continue;
+      const id = await itemIn(from);
+      const res = await human('POST', `/api/items/${id}/move`, { status: to, comment: 'because' });
+      assert.equal(res.status, 200, `human ${from} -> ${to}`);
+      assert.equal(res.data.status, to);
+    }
+  }
+  const id = await itemIn('Backlog');
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Nowhere' })).status, 422);
+});
+
+test('rejection (Review -> To Do) requires a comment', async (t) => {
+  const { human, itemIn } = await start(t);
+  const id = await itemIn('Review');
+  for (const body of [{ status: 'To Do' }, { status: 'To Do', comment: '' }, { status: 'To Do', comment: '   \n ' }]) {
+    const res = await human('POST', `/api/items/${id}/move`, body);
+    assert.equal(res.status, 409, JSON.stringify(body));
+    assert.match(res.data.error, /requires a comment/);
+  }
+  assert.equal((await human('GET', `/api/items/${id}`)).data.status, 'Review', 'item did not move');
+
+  const ok = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Tests are missing.' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.status, 'To Do');
+  const detail = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual(detail.comments.map((c) => [c.author, c.body]), [['human', 'Tests are missing.']]);
+
+  // Review -> Done needs no comment.
+  const other = await itemIn('Review');
+  assert.equal((await human('POST', `/api/items/${other}/move`, { status: 'Done' })).status, 200);
+});
+
+test('agent transition table allows exactly claim and submit', () => {
+  const allowed = [];
+  for (const from of STATUSES) {
+    for (const to of STATUSES) {
+      if (checkTransition('agent', from, to) === null) allowed.push(`${from} -> ${to}`);
+    }
+  }
+  assert.deepEqual(allowed, ['To Do -> In Progress', 'In Progress -> Review']);
+});
+
+test('agent can only claim To Do items and only submit In Progress items', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  for (const status of STATUSES) {
+    const id = await itemIn(status);
+    const claim = await agent('POST', `/items/${id}/claim`, { agent: 'bot' });
+    assert.equal(claim.status, status === 'To Do' ? 200 : 409, `claim from ${status}`);
+    if (claim.status === 409) {
+      assert.match(claim.data.error, /can only claim unclaimed items in "To Do"/);
+      assert.equal((await human('GET', `/api/items/${id}`)).data.status, status, 'unchanged after a refused claim');
+    }
+  }
+  for (const status of STATUSES) {
+    const id = await itemIn(status);
+    const review = await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+    assert.equal(review.status, status === 'In Progress' ? 200 : 409, `review from ${status}`);
+    if (review.status === 409) {
+      assert.match(review.data.error, /can only submit items that are "In Progress"/);
+      const detail = (await human('GET', `/api/items/${id}`)).data;
+      assert.equal(detail.status, status, 'unchanged after a refused review');
+      assert.equal(detail.comments.length, 0, 'no summary comment stored');
+    }
+  }
+  // Agents may read everything but not comment on Backlog or Done.
+  for (const status of STATUSES) {
+    const id = await itemIn(status);
+    const res = await agent('POST', `/items/${id}/comment`, { body: 'note' });
+    assert.equal(res.status, ['Backlog', 'Done'].includes(status) ? 409 : 201, `comment in ${status}`);
+  }
+  // There is no agent route for arbitrary moves, edits or deletes.
+  const id = await itemIn('To Do');
+  assert.equal((await agent('POST', `/items/${id}/move`, { status: 'Done' })).status, 404);
+  assert.equal((await agent('PATCH', `/items/${id}`, { title: 'x' })).status, 404);
+  assert.equal((await agent('DELETE', `/items/${id}`)).status, 404);
+});
+
+test('claim validates the agent name', async (t) => {
+  const { agent, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  for (const body of [{}, { agent: '' }, { agent: '  ' }, { agent: 42 }, { agent: 'Human' }, { agent: 'x'.repeat(65) }]) {
+    assert.equal((await agent('POST', `/items/${id}/claim`, body)).status, 422, JSON.stringify(body));
+  }
+  assert.equal((await agent('POST', '/items/9999/claim', { agent: 'bot' })).status, 404);
+});
+
+test('claim is atomic under concurrent attempts', async (t) => {
+  const { human, agent, itemIn, db } = await start(t);
+  const id = await itemIn('To Do');
+  const attempts = await Promise.all(
+    Array.from({ length: 25 }, (_, i) => agent('POST', `/items/${id}/claim`, { agent: `agent-${i}` })),
+  );
+  const winners = attempts.filter((res) => res.status === 200);
+  assert.equal(winners.length, 1, 'exactly one claim succeeds');
+  assert.equal(attempts.filter((res) => res.status === 409).length, 24, 'every other attempt gets 409');
+  const item = (await human('GET', `/api/items/${id}`)).data;
+  assert.equal(item.status, 'In Progress');
+  assert.equal(item.claimed_by, winners[0].data.claimed_by);
+  assert.equal(item.activity.filter((a) => a.action === 'status' && a.to_status === 'In Progress').length, 1);
+
+  // The storage-level guard on its own: a second claim changes no row.
+  const other = await itemIn('To Do');
+  assert.equal(db.claimItem(other, 'first'), true);
+  assert.equal(db.claimItem(other, 'second'), false);
+  assert.equal(db.getItem(other).claimed_by, 'first');
+});
+
+test('claimed_by is cleared whenever an item leaves In Progress', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const viaReview = await itemIn('To Do');
+  assert.equal((await agent('POST', `/items/${viaReview}/claim`, { agent: 'bot' })).data.claimed_by, 'bot');
+  assert.equal((await agent('POST', `/items/${viaReview}/review`, GOOD_REVIEW)).data.claimed_by, null);
+
+  for (const to of ['Backlog', 'To Do', 'Review', 'Done']) {
+    const id = await itemIn('To Do');
+    await agent('POST', `/items/${id}/claim`, { agent: 'bot' });
+    const moved = await human('POST', `/api/items/${id}/move`, { status: to, comment: 'taking this back' });
+    assert.equal(moved.data.claimed_by, null, `cleared when the human moves it to ${to}`);
+  }
+
+  // A released item can be claimed again by someone else.
+  const id = await itemIn('To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'first' });
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+  assert.equal((await agent('POST', `/items/${id}/claim`, { agent: 'second' })).data.claimed_by, 'second');
+});
+
+test('next returns the highest-priority To Do item, then by position, with comments', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  assert.equal((await agent('GET', '/next')).status, 204, 'nothing to do yet');
+
+  await itemIn('Backlog', { title: 'groomed later', priority: 0 });
+  const low = await itemIn('To Do', { title: 'low', priority: 5 });
+  const firstP1 = await itemIn('To Do', { title: 'first p1', priority: 1 });
+  const secondP1 = await itemIn('To Do', { title: 'second p1', priority: 1 });
+
+  assert.equal((await agent('GET', '/next')).data.id, firstP1, 'priority beats column order; Backlog is ignored');
+  assert.deepEqual((await agent('GET', '/items?status=To%20Do')).data.map((i) => i.id), [firstP1, secondP1, low]);
+
+  // Same priority: the card higher in the column wins.
+  await human('POST', `/api/items/${secondP1}/reorder`, { position: 0 });
+  assert.equal((await agent('GET', '/next')).data.id, secondP1);
+
+  // A lower number always wins, wherever it sits.
+  await human('PATCH', `/api/items/${low}`, { priority: 0 });
+  assert.equal((await agent('GET', '/next')).data.id, low);
+
+  // Claimed items are no longer offered.
+  await agent('POST', `/items/${low}/claim`, { agent: 'bot' });
+  assert.equal((await agent('GET', '/next')).data.id, secondP1);
+
+  // Rejection feedback from an earlier round is part of what next returns.
+  await agent('POST', `/items/${low}/review`, GOOD_REVIEW);
+  await human('POST', `/api/items/${low}/move`, { status: 'To Do', comment: 'Please handle the empty case.' });
+  const next = await agent('GET', '/next');
+  assert.equal(next.data.id, low);
+  assert.deepEqual(
+    next.data.comments.map((c) => [c.author, c.body]),
+    [
+      ['bot', GOOD_REVIEW.summary],
+      ['human', 'Please handle the empty case.'],
+    ],
+  );
+
+  assert.equal((await agent('GET', '/items?status=Nope')).status, 422);
+});
+
+test('review payload: docs fields are validated', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'bot' });
+
+  const bad = [
+    [{}, /summary/],
+    [{ summary: '  ', docs_updated: true, docs_files: ['a.md'] }, /summary/],
+    [{ summary: 's' }, /docs_updated/],
+    [{ summary: 's', docs_updated: 'true', docs_files: ['a.md'] }, /docs_updated/],
+    [{ summary: 's', docs_updated: true }, /docs_files/],
+    [{ summary: 's', docs_updated: true, docs_files: [] }, /docs_files/],
+    [{ summary: 's', docs_updated: true, docs_files: 'README.md' }, /docs_files/],
+    [{ summary: 's', docs_updated: true, docs_files: [''] }, /docs_files/],
+    [{ summary: 's', docs_updated: true, docs_files: [1] }, /docs_files/],
+    [{ summary: 's', docs_updated: false }, /docs_skipped_reason/],
+    [{ summary: 's', docs_updated: false, docs_files: [] }, /docs_skipped_reason/],
+    [{ summary: 's', docs_updated: false, docs_skipped_reason: '   ' }, /docs_skipped_reason/],
+    [{ summary: 's', docs_updated: false, docs_skipped_reason: 7 }, /docs_skipped_reason/],
+  ];
+  for (const [body, message] of bad) {
+    const res = await agent('POST', `/items/${id}/review`, body);
+    assert.equal(res.status, 422, JSON.stringify(body));
+    assert.match(res.data.error, message);
+  }
+  const still = (await human('GET', `/api/items/${id}`)).data;
+  assert.equal(still.status, 'In Progress', 'invalid submissions do not move the item');
+  assert.equal(still.claimed_by, 'bot');
+  assert.equal(still.comments.length, 0);
+
+  const ok = await agent('POST', `/items/${id}/review`, { summary: 'Did it.', docs_updated: true, docs_files: [' README.md ', 'docs/CODEMAP.md'] });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.status, 'Review');
+  assert.equal(ok.data.docs_updated, true);
+  assert.deepEqual(ok.data.docs_files, ['README.md', 'docs/CODEMAP.md']);
+  assert.equal(ok.data.docs_skipped_reason, null);
+  assert.deepEqual(ok.data.comments.map((c) => [c.author, c.body]), [['bot', 'Did it.']], 'summary stored as the agent\'s comment');
+
+  const skipped = await itemIn('To Do');
+  await agent('POST', `/items/${skipped}/claim`, { agent: 'bot' });
+  const res = await agent('POST', `/items/${skipped}/review`, { summary: 'Typo fix.', docs_updated: false, docs_skipped_reason: 'Comment-only change' });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.docs_updated, false);
+  assert.deepEqual(res.data.docs_files, []);
+  assert.equal(res.data.docs_skipped_reason, 'Comment-only change');
+});
+
+test('activity log records every status change and comment with its actor', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'bot' });
+  await agent('POST', `/items/${id}/comment`, { body: 'Halfway there.' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Not yet.' });
+  await human('POST', `/api/items/${id}/comments`, { body: 'One more thing.' });
+  await agent('POST', `/items/${id}/comment`, { body: 'Question?', agent: 'bot-2' });
+
+  const { activity, comments } = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual(
+    activity.map((a) => [a.actor, a.action, a.from_status, a.to_status]),
+    [
+      ['human', 'created', null, 'Backlog'],
+      ['human', 'status', 'Backlog', 'To Do'],
+      ['bot', 'status', 'To Do', 'In Progress'],
+      ['bot', 'comment', null, null],
+      ['bot', 'status', 'In Progress', 'Review'],
+      ['bot', 'comment', null, null],
+      ['human', 'status', 'Review', 'To Do'],
+      ['human', 'comment', null, null],
+      ['human', 'comment', null, null],
+      ['bot-2', 'comment', null, null],
+    ],
+  );
+  assert.ok(activity.every((a) => !Number.isNaN(Date.parse(a.created_at))));
+  assert.match(activity[4].detail, /docs updated: docs\/CHANGELOG\.md/);
+  assert.deepEqual(comments.map((c) => c.author), ['bot', 'bot', 'human', 'human', 'bot-2']);
+  assert.equal((await human('POST', `/api/items/${id}/comments`, { body: ' ' })).status, 422);
+});
+
+test('move and reorder keep column positions consistent', async (t) => {
+  const { human, itemIn } = await start(t);
+  const [a, b, c] = [await itemIn('To Do'), await itemIn('To Do'), await itemIn('To Do')];
+  const column = async (status) =>
+    (await human('GET', `/api/items?status=${encodeURIComponent(status)}`)).data.map((i) => [i.id, i.position]);
+
+  assert.deepEqual(await column('To Do'), [[a, 0], [b, 1], [c, 2]]);
+  await human('POST', `/api/items/${c}/reorder`, { position: 0 });
+  assert.deepEqual(await column('To Do'), [[c, 0], [a, 1], [b, 2]]);
+  await human('POST', `/api/items/${c}/reorder`, { position: 99 });
+  assert.deepEqual(await column('To Do'), [[a, 0], [b, 1], [c, 2]]);
+  assert.equal((await human('POST', `/api/items/${c}/reorder`, {})).status, 422);
+  assert.equal((await human('POST', `/api/items/${c}/reorder`, { position: -1 })).status, 422);
+
+  const d = await itemIn('Backlog');
+  await human('POST', `/api/items/${d}/move`, { status: 'To Do', position: 1 });
+  assert.deepEqual(await column('To Do'), [[a, 0], [d, 1], [b, 2], [c, 3]]);
+  await human('POST', `/api/items/${a}/move`, { status: 'Done' });
+  assert.deepEqual(await column('Done'), [[a, 0]]);
+});
+
+test('parseCsv handles quoting, line ends, separators and blank lines', () => {
+  const fields = (text) => parseCsv(text).map((record) => record.fields);
+  assert.deepEqual(fields('a,b\n1,2\n'), [['a', 'b'], ['1', '2']]);
+  assert.deepEqual(fields('a,b\r\n1,2'), [['a', 'b'], ['1', '2']], 'CRLF and no trailing newline');
+  assert.deepEqual(fields('﻿a,b\n"x, y","say ""hi"""\n'), [['a', 'b'], ['x, y', 'say "hi"']], 'BOM, quoted separator, escaped quote');
+  assert.deepEqual(fields('a,b\n"line 1\nline 2",z\n'), [['a', 'b'], ['line 1\nline 2', 'z']], 'line break inside quotes');
+  assert.deepEqual(fields('a,b\n\n  \n1,\n'), [['a', 'b'], ['1', '']], 'blank lines skipped, empty last field kept');
+  assert.deepEqual(fields('a;b\n1,5;2\n'), [['a', 'b'], ['1,5', '2']], 'semicolon separated');
+  assert.deepEqual(fields('a\tb\n1, 2\t3\n'), [['a', 'b'], ['1, 2', '3']], 'tab separated');
+  assert.deepEqual(parseCsv('a,b\n\n"x\ny",1\nlast,2').map((record) => record.line), [1, 3, 5], 'records know their first line');
+  assert.throws(() => parseCsv('a,b\n1,"open\n2,3'), /Line 2: a quoted field/);
+});
+
+test('CSV import creates every row as a Backlog item', async (t) => {
+  const { human } = await start(t);
+  await human('POST', '/api/items', { title: 'Already here' });
+
+  const csv = [
+    'Title,Priority,Acceptance Criteria,description',
+    'Add CSV export,1,"- Button on the page\n- Opens in Excel","Users need to export, quickly"',
+    '',
+    '  Fix login redirect  ,,,',
+    'Third,0',
+  ].join('\r\n');
+  const res = await human('POST', '/api/items/import', { csv });
+  assert.equal(res.status, 201);
+  assert.deepEqual(
+    res.data.map((i) => [i.title, i.priority, i.description, i.acceptance_criteria, i.status, i.position]),
+    [
+      ['Add CSV export', 1, 'Users need to export, quickly', '- Button on the page\n- Opens in Excel', 'Backlog', 1],
+      ['Fix login redirect', 3, '', '', 'Backlog', 2],
+      ['Third', 0, '', '', 'Backlog', 3],
+    ],
+    'header names are case-insensitive, columns in any order, empty priority gets the default, rows keep their order',
+  );
+  assert.equal((await human('GET', '/api/items?status=Backlog')).data.length, 4);
+  const detail = (await human('GET', `/api/items/${res.data[0].id}`)).data;
+  assert.deepEqual(detail.activity.map((a) => [a.actor, a.action, a.to_status]), [['human', 'created', 'Backlog']]);
+
+  // Cells pasted from a spreadsheet are tab-separated; a title-only list works too.
+  const pasted = await human('POST', '/api/items/import', { csv: 'title\tpriority\nFrom a sheet, with a comma\t2\n' });
+  assert.deepEqual(pasted.data.map((i) => [i.title, i.priority]), [['From a sheet, with a comma', 2]]);
+  const titles = await human('POST', '/api/items/import', { csv: 'title\nOne\nTwo\n' });
+  assert.deepEqual(titles.data.map((i) => i.title), ['One', 'Two']);
+});
+
+test('CSV import is all or nothing and explains what to fix', async (t) => {
+  const { human, agent } = await start(t);
+  const bad = [
+    [{}, /csv is required/],
+    [{ csv: '   ' }, /csv is required/],
+    [{ csv: ['title'] }, /csv is required/],
+    [{ csv: 'title,description' }, /no items below it/],
+    [{ csv: 'description,priority\nx,1' }, /must contain a "title" column/],
+    [{ csv: 'Fix login,2\nAdd export,1' }, /first line must be a header row.*Unknown column\(s\): "fix_login", "2"/],
+    [{ csv: 'title,status\nx,Done' }, /Unknown column\(s\): "status"/],
+    [{ csv: 'title,title\nx,y' }, /more than once/],
+    [{ csv: 'title,priority\nok,1\n,2' }, /Line 3: title is required/],
+    [{ csv: 'title,priority\nok,high' }, /Line 2: priority must be a non-negative integer/],
+    [{ csv: 'title,priority\nok,-1' }, /Line 2: priority must be/],
+    [{ csv: 'title,priority\nFix a, b, c,1' }, /Line 2: has 4 fields but the header has 2/],
+    [{ csv: `title\n${'x'.repeat(201)}` }, /Line 2: title must be at most 200/],
+    [{ csv: 'title,description\nok,"never closed' }, /Line 2: a quoted field/],
+    [{ csv: `title\n${'x\n'.repeat(1001)}` }, /at most 1000/],
+  ];
+  for (const [body, message] of bad) {
+    const res = await human('POST', '/api/items/import', body);
+    assert.equal(res.status, 422, JSON.stringify(body).slice(0, 80));
+    assert.match(res.data.error, message);
+  }
+
+  // One bad line among good ones: every problem is listed and nothing is created.
+  const mixed = await human('POST', '/api/items/import', { csv: 'title,priority\nGood one,1\n,2\nAlso good,3\nBad priority,soon\n' });
+  assert.equal(mixed.status, 422);
+  assert.match(mixed.data.error, /Nothing was imported\. 2 line\(s\) need fixing:\nLine 3: title is required.*\nLine 5: priority must be/);
+  assert.deepEqual((await human('GET', '/api/items')).data, [], 'no item was created by any failed import');
+
+  // Creating items is a human action: there is no agent import.
+  assert.equal((await agent('POST', '/items/import', { csv: 'title\nx' })).status, 404);
+  assert.deepEqual((await human('GET', '/api/items')).data, []);
+});
+
+test('archiving hides an item without deleting it, and unarchiving brings it back', async (t) => {
+  const { human, itemIn } = await start(t);
+  const [a, b, c] = [await itemIn('Done'), await itemIn('Done'), await itemIn('Done')];
+  await human('POST', `/api/items/${a}/comments`, { body: 'Keep this.' });
+  const ids = async (query = '') => (await human('GET', `/api/items${query}`)).data.map((i) => i.id);
+
+  const archived = await human('POST', `/api/items/${a}/archive`);
+  assert.equal(archived.status, 200);
+  assert.ok(!Number.isNaN(Date.parse(archived.data.archived_at)), 'archived_at is a timestamp');
+  assert.equal(archived.data.status, 'Done', 'the status is kept');
+
+  assert.deepEqual(await ids(), [b, c], 'hidden by default');
+  assert.deepEqual(await ids('?archived=false'), [b, c]);
+  assert.deepEqual(await ids('?archived=true'), [a], 'only archived');
+  assert.deepEqual((await ids('?archived=all')).sort(), [a, b, c], 'both');
+  assert.deepEqual(await ids('?archived=true&status=Backlog'), [], 'combines with the status filter');
+  assert.equal((await human('GET', '/api/items?archived=yes')).status, 422);
+
+  // Not deleted: the item, its comments and its history are all still there.
+  const detail = (await human('GET', `/api/items/${a}`)).data;
+  assert.deepEqual(detail.comments.map((comment) => comment.body), ['Keep this.']);
+  assert.deepEqual(detail.activity.map((entry) => [entry.actor, entry.action]).slice(-2), [['human', 'comment'], ['human', 'archived']]);
+
+  // Archiving twice changes nothing and logs nothing.
+  const again = await human('POST', `/api/items/${a}/archive`);
+  assert.equal(again.data.archived_at, archived.data.archived_at);
+  assert.equal((await human('GET', `/api/items/${a}`)).data.activity.length, detail.activity.length);
+
+  // Frozen while archived: no moves; editing and commenting still work.
+  for (const [path, body] of [[`/api/items/${a}/move`, { status: 'To Do' }], [`/api/items/${a}/reorder`, { position: 0 }]]) {
+    const res = await human('POST', path, body);
+    assert.equal(res.status, 409, path);
+    assert.match(res.data.error, /is archived\. Unarchive it before moving it\./);
+  }
+  assert.equal((await human('PATCH', `/api/items/${a}`, { title: 'Renamed in the archive' })).status, 200);
+  assert.equal((await human('POST', `/api/items/${a}/comments`, { body: 'Note.' })).status, 201);
+
+  // The rest of the column is ordered as if the archived item were not there.
+  await human('POST', `/api/items/${c}/reorder`, { position: 0 });
+  assert.deepEqual(await ids('?status=Done'), [c, b]);
+
+  const back = await human('POST', `/api/items/${a}/unarchive`);
+  assert.equal(back.status, 200);
+  assert.equal(back.data.archived_at, null);
+  assert.equal(back.data.title, 'Renamed in the archive');
+  assert.deepEqual(await ids('?status=Done'), [c, b, a], 'back at the bottom of its column');
+  assert.equal((await human('POST', `/api/items/${a}/unarchive`)).data.archived_at, null, 'unarchiving twice is harmless');
+  const actions = (await human('GET', `/api/items/${a}`)).data.activity.map((entry) => entry.action);
+  assert.deepEqual(actions.filter((action) => action.endsWith('archived')), ['archived', 'unarchived']);
+  assert.equal((await human('POST', `/api/items/${a}/move`, { status: 'Backlog' })).status, 200, 'movable again');
+
+  assert.equal((await human('POST', '/api/items/9999/archive')).status, 404);
+  assert.equal((await human('POST', '/api/items/9999/unarchive')).status, 404);
+  // An archived item can still be deleted for good.
+  await human('POST', `/api/items/${b}/archive`);
+  assert.equal((await human('DELETE', `/api/items/${b}`)).status, 204);
+});
+
+test('archived items are out of reach for the agent', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const urgent = await itemIn('To Do', { priority: 0 });
+  const normal = await itemIn('To Do', { priority: 5 });
+
+  await human('POST', `/api/items/${urgent}/archive`);
+  assert.equal((await agent('GET', '/next')).data.id, normal, 'next skips archived items');
+  assert.deepEqual((await agent('GET', '/items')).data.map((i) => i.id), [normal], 'the agent list never shows them');
+  assert.equal((await agent('GET', '/items?archived=all')).data.length, 1, 'and has no switch to show them');
+
+  const claim = await agent('POST', `/items/${urgent}/claim`, { agent: 'bot' });
+  assert.equal(claim.status, 409);
+  assert.match(claim.data.error, /is archived/);
+  assert.equal((await agent('POST', `/items/${urgent}/comment`, { body: 'hello?' })).status, 409);
+  assert.equal((await agent('GET', `/items/${urgent}`)).data.archived_at !== null, true, 'still readable by id');
+  for (const path of [`/items/${urgent}/archive`, `/items/${urgent}/unarchive`]) {
+    assert.equal((await agent('POST', path)).status, 404, 'agents cannot archive or unarchive');
+  }
+
+  // Archived while the agent is working on it: the claim is kept, but the work cannot be submitted.
+  await agent('POST', `/items/${normal}/claim`, { agent: 'bot' });
+  await human('POST', `/api/items/${normal}/archive`);
+  const refused = await agent('POST', `/items/${normal}/review`, GOOD_REVIEW);
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /is archived.*stop working on it/);
+  assert.equal((await agent('GET', '/next')).status, 204, 'nothing left to do');
+
+  const restored = (await human('POST', `/api/items/${normal}/unarchive`)).data;
+  assert.deepEqual([restored.status, restored.claimed_by], ['In Progress', 'bot'], 'unarchiving restores it as it was');
+  assert.equal((await agent('POST', `/items/${normal}/review`, GOOD_REVIEW)).status, 200);
+});
+
+test('a database from before archiving is upgraded in place and keeps its data', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pm-tool-test-'));
+  const file = join(dir, 'old.db');
+  try {
+    // The 1.1 schema, as an existing installation has it on disk.
+    const old = new DatabaseSync(file);
+    old.exec(`
+      CREATE TABLE items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL CHECK (length(title) > 0),
+        description TEXT NOT NULL DEFAULT '', acceptance_criteria TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'Backlog' CHECK (status IN ('Backlog', 'To Do', 'In Progress', 'Review', 'Done')),
+        priority INTEGER NOT NULL DEFAULT 3, position INTEGER NOT NULL DEFAULT 0,
+        claimed_by TEXT CHECK (claimed_by IS NULL OR status = 'In Progress'),
+        docs_updated INTEGER CHECK (docs_updated IN (0, 1)), docs_files TEXT NOT NULL DEFAULT '[]',
+        docs_skipped_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX items_by_column ON items (status, position);
+      CREATE TABLE comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+        author TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE INDEX comments_by_item ON comments (item_id, id);
+      CREATE TABLE activity (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+        actor TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('created', 'edited', 'status', 'comment')),
+        from_status TEXT, to_status TEXT, detail TEXT, created_at TEXT NOT NULL
+      );
+      CREATE INDEX activity_by_item ON activity (item_id, id);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO settings VALUES ('agent_token', 'old-token');
+      INSERT INTO settings VALUES ('harness_config', '{"repo":"webGame","model":"sonnet"}');
+      INSERT INTO items (id, title, status, priority, position, claimed_by, docs_updated, docs_files, created_at, updated_at)
+        VALUES (4, 'Old ticket', 'In Progress', 2, 0, 'bot', 1, '["README.md"]', '2026-11-01T10:00:00.000Z', '2026-11-02T10:00:00.000Z');
+      INSERT INTO comments (id, item_id, author, body, created_at) VALUES (9, 4, 'bot', 'Working on it.', '2026-11-02T10:00:00.000Z');
+      INSERT INTO activity (id, item_id, actor, action, from_status, to_status, detail, created_at) VALUES
+        (20, 4, 'human', 'created', NULL, 'Backlog', NULL, '2026-11-01T10:00:00.000Z'),
+        (21, 4, 'bot', 'status', 'To Do', 'In Progress', 'claimed by bot', '2026-11-02T10:00:00.000Z');
+    `);
+    old.close();
+
+    let db = openDb(file);
+    const before = db.getItemDetail(4, { activity: true });
+    assert.deepEqual(
+      [before.title, before.status, before.claimed_by, before.docs_updated, before.docs_files, before.archived_at],
+      ['Old ticket', 'In Progress', 'bot', true, ['README.md'], null],
+      'existing items are kept and start out not archived',
+    );
+    assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
+    );
+    assert.equal(before.project, 'webGame', 'tickets from before projects existed go to the project that was selected'
+    );
+    assert.deepEqual(before.comments.map((comment) => [comment.id, comment.body]), [[9, 'Working on it.']]);
+    assert.deepEqual(before.activity.map((entry) => [entry.id, entry.action, entry.detail]), [[20, 'created', null], [21, 'status', 'claimed by bot']]);
+    assert.equal(db.getSetting('agent_token'), 'old-token');
+
+    assert.ok(db.archiveItem(4).archived_at, 'the upgraded database accepts the new activity actions');
+    const created = db.createItem({ title: 'New after upgrade' });
+    assert.ok(created.id > 4);
+    db.close();
+
+    db = openDb(file); // opening it again must change nothing
+    const after = db.getItemDetail(4, { activity: true });
+    assert.deepEqual(after.activity.map((entry) => entry.action), ['created', 'status', 'archived']);
+    assert.equal(after.activity.at(-1).id, 22, 'activity ids continue after the old ones');
+    assert.deepEqual(db.listItems().map((item) => item.title), ['New after upgrade']);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('board filters: dates, text, priority and archived state', () => {
+  // Timestamps are built from local dates, because the filter works in the viewer's time zone.
+  const at = (year, month, day, hour = 12, minute = 0) => new Date(year, month - 1, day, hour, minute).toISOString();
+  const item = {
+    id: 12,
+    title: 'Add CSV export',
+    description: 'Users need the Report table',
+    acceptance_criteria: '- opens in Excel',
+    priority: 2,
+    claimed_by: 'claude-1',
+    created_at: at(2026, 11, 10, 0, 0),
+    updated_at: at(2026, 11, 20, 23, 59),
+    archived_at: null,
+  };
+  const shown = (overrides, ticket = item) => matchesFilters(ticket, { ...DEFAULT_FILTERS, ...overrides });
+
+  assert.equal(shown({}), true, 'no filters: every active ticket is shown');
+
+  // Date ranges include both end days, from the first minute to the last.
+  assert.equal(shown({ createdFrom: '2026-11-10' }), true, 'created at 00:00 on the from day');
+  assert.equal(shown({ createdFrom: '2026-11-11' }), false);
+  assert.equal(shown({ createdTo: '2026-11-10' }), true);
+  assert.equal(shown({ createdTo: '2026-11-09' }), false);
+  assert.equal(shown({ createdFrom: '2026-11-01', createdTo: '2026-11-30' }), true);
+  assert.equal(shown({ updatedTo: '2026-11-20' }), true, 'updated at 23:59 on the to day');
+  assert.equal(shown({ updatedTo: '2026-11-19' }), false);
+  assert.equal(shown({ updatedFrom: '2026-11-20', updatedTo: '2026-11-20' }), true, 'a single day');
+  assert.equal(shown({ updatedFrom: '2026-11-21' }), false);
+  assert.equal(shown({ createdFrom: '2026-11-01', updatedFrom: '2026-11-21' }), false, 'all filters must match');
+  assert.equal(shown({ createdTo: '2026-12-31' }, { ...item, created_at: at(2026, 12, 31, 23, 59) }), true, 'year end');
+  assert.equal(shown({ createdTo: '2026-12-31' }, { ...item, created_at: at(2027, 1, 1, 0, 0) }), false);
+
+  // Text: every word must appear somewhere; case does not matter.
+  assert.equal(shown({ text: 'csv' }), true, 'title');
+  assert.equal(shown({ text: 'REPORT' }), true, 'description');
+  assert.equal(shown({ text: 'excel' }), true, 'acceptance criteria');
+  assert.equal(shown({ text: '#12' }), true, 'id');
+  assert.equal(shown({ text: 'claude' }), true, 'claiming agent');
+  assert.equal(shown({ text: '  export   table ' }), true, 'several words, extra spaces');
+  assert.equal(shown({ text: 'export login' }), false, 'one word missing');
+  assert.equal(shown({ text: 'null' }, { ...item, claimed_by: null }), false, 'an unclaimed ticket does not match "null"');
+
+  assert.equal(shown({ maxPriority: '2' }), true);
+  assert.equal(shown({ maxPriority: '1' }), false);
+  assert.equal(shown({ maxPriority: '0' }, { ...item, priority: 0 }), true);
+
+  // Archived tickets are hidden unless asked for.
+  const archived = { ...item, archived_at: at(2026, 11, 25) };
+  assert.equal(shown({}, archived), false, 'hidden by default');
+  assert.equal(shown({ archived: 'archived' }, archived), true);
+  assert.equal(shown({ archived: 'archived' }), false);
+  assert.equal(shown({ archived: 'all' }, archived), true);
+  assert.equal(shown({ archived: 'all' }), true);
+  assert.equal(shown({ archived: 'all', text: 'login' }, archived), false);
+
+  assert.equal(activeFilterCount(DEFAULT_FILTERS), 0);
+  assert.equal(activeFilterCount({ ...DEFAULT_FILTERS, text: 'x', archived: 'all', updatedTo: '2026-11-20' }), 3);
+});
+
+test('a drop on a filtered board lands next to the visible neighbour in the full column', () => {
+  const column = [10, 11, 12, 13, 14]; // every movable ticket of the column, without the dragged one
+  assert.equal(fullColumnIndex(column, column, 0), 0, 'unfiltered: same index');
+  assert.equal(fullColumnIndex(column, column, 3), 3);
+  assert.equal(fullColumnIndex(column, column, 5), 5, 'unfiltered: below the last');
+  assert.equal(fullColumnIndex(column, [11, 13], 0), 1, 'above visible #11');
+  assert.equal(fullColumnIndex(column, [11, 13], 1), 3, 'above visible #13, below hidden #12');
+  assert.equal(fullColumnIndex(column, [11, 13], 2), 4, 'directly below visible #13, above hidden #14');
+  assert.equal(fullColumnIndex(column, [], 0), 5, 'nothing visible: bottom of the column');
+  assert.equal(fullColumnIndex([], [], 0), 0, 'empty column');
+});
+
+test('the filter form in index.html has exactly the fields the filter logic expects', () => {
+  const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  const form = html.match(/<form id="filters"[\s\S]*?<\/form>/)[0];
+  const names = [...form.matchAll(/<(?:input|select)[^>]*\sname="(\w+)"/g)].map((match) => match[1]);
+  assert.deepEqual(names.sort(), Object.keys(DEFAULT_FILTERS).sort());
+  const options = [...form.matchAll(/<option value="(\w+)"/g)].map((match) => match[1]);
+  assert.deepEqual(options, ['active', 'archived', 'all']);
+  assert.equal(options[0], DEFAULT_FILTERS.archived, 'archived tickets are hidden by default');
+});
+
+// --- Harness: supervision in pm-tool -------------------------------------------
+
+/** Stands in for the launcher sidecar and records what it was asked to do. */
+function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
+  const fake = {
+    calls: [],
+    starts: [], // the payload of every start
+    state: initial,
+    fail: false,
+    refuse: null, // message with which the next starts are refused
+    cannotStart: null, // reason why a container fails to come up after a start was accepted
+    defaultRepo: '/host/pinned-repo', // as if HARNESS_REPO were set in .env; null = nothing pinned
+    available: ['alpha', 'beta'],
+    async status() {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      return { default_repo: fake.defaultRepo, env_names: ['OPENAI_API_KEY'], agent: 'aider', ...fake.state };
+    },
+    async repos() {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      return { projects_dir: '/Users/me/code', repos: fake.available, default_repo: fake.defaultRepo };
+    },
+    merges: [], // every request to merge a ticket's branch
+    mergeRefuse: null, // message with which merges are refused
+    mergeFinds: true, // whether the ticket has a branch to merge
+    async mergeTicket(payload) {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      fake.merges.push(payload);
+      if (fake.mergeRefuse) throw Object.assign(new Error(fake.mergeRefuse), { refused: true });
+      return fake.mergeFinds ? { merged: true, branch: `pm/${payload.ticket}-some-title`, base: payload.base || 'main' } : { merged: false, branch: null, base: null };
+    },
+    async createRepo(name) {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      if (fake.available.includes(name)) throw Object.assign(new Error(`"${name}" already exists in the projects folder.`), { refused: true });
+      fake.calls.push(`create ${name}`);
+      fake.available = [...fake.available, name].sort();
+      return fake.repos();
+    },
+    async start(payload) {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      if (fake.refuse) throw Object.assign(new Error(fake.refuse), { refused: true });
+      fake.calls.push(`start ${payload.agentToken}`);
+      fake.starts.push(payload);
+      fake.state = fake.cannotStart ? { state: 'idle', exit_code: null, detail: fake.cannotStart } : { state: 'running', exit_code: null };
+      return fake.status();
+    },
+    async stop() {
+      fake.calls.push('stop');
+      fake.state = { state: 'exited', exit_code: 143, stopped: true };
+      return fake.status();
+    },
+    async logs(tail) {
+      return `last ${tail} lines`;
+    },
+  };
+  return fake;
+}
+
+/**
+ * Plays a harness container that did its job and exited cleanly: the tickets
+ * it could take have left To Do, and a new ticket has arrived meanwhile.
+ */
+async function runFinished({ human, itemIn }, launcher) {
+  for (const item of (await human('GET', '/api/items?status=To%20Do')).data) {
+    await human('POST', `/api/items/${item.id}/move`, { status: 'Done' });
+  }
+  await itemIn('To Do');
+  launcher.state = { state: 'exited', exit_code: 0 };
+}
+
+test('harness starts by itself when To Do has tickets, and only one at a time', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 1_000_000;
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock });
+
+  await itemIn('Backlog');
+  await itemIn('Done');
+  assert.equal((await harness.tick()).state, 'idle');
+  assert.deepEqual(launcher.calls, [], 'nothing in To Do: nothing is started');
+
+  const archived = await itemIn('To Do');
+  await human('POST', `/api/items/${archived}/archive`);
+  await harness.tick();
+  assert.deepEqual(launcher.calls, [], 'an archived To Do ticket does not count');
+
+  await itemIn('To Do');
+  const view = await harness.tick();
+  assert.deepEqual(launcher.calls, [`start ${TOKEN}`], 'started, with the agent token');
+  assert.deepEqual([view.configured, view.state, view.todo, view.auto_start, view.held], [true, 'running', 1, true, false]);
+
+  clock += 60_000;
+  await harness.tick();
+  await harness.tick();
+  assert.equal(launcher.calls.length, 1, 'while it runs, no second harness is started');
+
+  // It finished its one ticket and exited cleanly; the next ticket gets a new start, but not in a tight loop.
+  await runFinished({ human, itemIn }, launcher);
+  clock += 1_000;
+  await harness.tick();
+  assert.equal(launcher.calls.length, 2);
+  await runFinished({ human, itemIn }, launcher);
+  clock += 2_000;
+  await harness.tick();
+  assert.equal(launcher.calls.length, 2, 'not again within 5 seconds of the last start');
+  clock += 5_000;
+  await harness.tick();
+  assert.equal(launcher.calls.length, 3, 'a harness that finished its ticket is replaced by a new one for the next ticket');
+});
+
+test('harness stays stopped after an error or a manual stop until Start is pressed', async (t) => {
+  const launcher = fakeLauncher({ state: 'exited', exit_code: 1 });
+  let clock = 0;
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  await itemIn('To Do');
+
+  for (let i = 0; i < 3; i++) {
+    clock += 60_000;
+    const view = await harness.tick();
+    assert.deepEqual([view.state, view.exit_code, view.held], ['exited', 1, true]);
+  }
+  assert.deepEqual(launcher.calls, [], 'a failed harness is never restarted automatically');
+
+  const started = await human('POST', '/api/harness/start');
+  assert.equal(started.status, 200);
+  assert.deepEqual([started.data.state, started.data.held], ['running', false]);
+  assert.deepEqual(launcher.calls, [`start ${TOKEN}`]);
+
+  const stopped = await human('POST', '/api/harness/stop');
+  assert.deepEqual([stopped.data.state, stopped.data.stopped, stopped.data.held], ['exited', true, true]);
+  clock += 60_000;
+  await harness.tick();
+  assert.equal(launcher.calls.filter((call) => call.startsWith('start')).length, 1, 'no automatic restart after a manual stop');
+
+  // Other states that must never lead to a start.
+  for (const state of ['starting', 'running', 'unknown']) {
+    launcher.state = { state, exit_code: null };
+    clock += 60_000;
+    await harness.tick();
+  }
+  assert.equal(launcher.calls.filter((call) => call.startsWith('start')).length, 1);
+});
+
+test('harness auto-start can be switched off; routes validate input and report launcher trouble', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  await itemIn('To Do');
+
+  assert.equal((await human('POST', '/api/harness/auto-start', { enabled: 'no' })).status, 422);
+  const off = await human('POST', '/api/harness/auto-start', { enabled: false });
+  assert.deepEqual([off.status, off.data.auto_start], [200, false]);
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual(launcher.calls, [], 'auto-start off: tickets wait');
+  assert.equal((await human('GET', '/api/harness')).data.auto_start, false);
+  assert.equal((await human('POST', '/api/harness/start')).data.state, 'running', 'manual start still works');
+  assert.equal((await human('POST', '/api/harness/auto-start', { enabled: true })).data.auto_start, true);
+
+  const logs = await human('GET', '/api/harness/logs?tail=50');
+  assert.deepEqual([logs.status, logs.data], [200, 'last 50 lines']);
+  assert.match(logs.headers.get('content-type'), /^text\/plain/);
+  assert.equal((await human('GET', '/api/harness/logs')).data, 'last 200 lines');
+  for (const tail of ['0', '5001', 'abc', '1.5']) assert.equal((await human('GET', `/api/harness/logs?tail=${tail}`)).status, 422, tail);
+
+  launcher.fail = true;
+  assert.equal((await harness.tick()).state, 'unreachable');
+  const failed = await human('POST', '/api/harness/start');
+  assert.equal(failed.status, 502);
+  assert.match(failed.data.error, /launcher did not answer/);
+});
+
+test('without a launcher the harness is reported as not configured', async (t) => {
+  const { human, itemIn, harness } = await start(t);
+  await itemIn('To Do');
+  await harness.tick();
+  const view = (await human('GET', '/api/harness')).data;
+  assert.deepEqual([view.configured, view.state, view.todo], [false, 'not_configured', 1]);
+  for (const path of ['/api/harness/start', '/api/harness/stop']) {
+    const res = await human('POST', path);
+    assert.equal(res.status, 409, path);
+    assert.match(res.data.error, /LAUNCHER_URL is not set/);
+  }
+  assert.equal((await human('GET', '/api/harness/logs')).status, 409);
+  assert.equal((await human('GET', '/api/harness/config')).status, 409);
+  assert.equal((await human('PATCH', '/api/harness/config', { model: 'x' })).status, 409);
+  assert.equal((await human('POST', '/api/harness/repos', { name: 'x' })).status, 409);
+});
+
+// --- Harness: the launcher sidecar ---------------------------------------------
+
+/** A stand-in Docker daemon on a unix socket that implements what the launcher uses. */
+async function fakeDocker(t, { imagePresent = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pmd-'));
+  const socketPath = join(dir, 'docker.sock');
+  const daemon = { socketPath, requests: [], container: null, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const url = new URL(req.url, 'http://docker');
+    const route = `${req.method} ${url.pathname}`;
+    daemon.requests.push(`${req.method} ${req.url}`);
+    const send = (status, payload) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload));
+    const missing = () => send(404, { message: 'No such container: pm-harness' });
+
+    // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
+    const helperName = ['pm-repo-init', 'pm-repo-merge'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    if (route === 'POST /containers/create' && helperName) {
+      daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
+      (helperName === 'pm-repo-init' ? daemon.helpers : daemon.merges).push(daemon.helper.spec);
+      return send(201, { Id: 'helper1' });
+    }
+    if (helperName && req.method === 'DELETE') {
+      daemon.helper = null;
+      return send(204);
+    }
+    if (helperName && route.endsWith('/start')) {
+      Object.assign(daemon.helper, (helperName === 'pm-repo-init' ? daemon.repoInit : daemon.repoMerge)(daemon.helper.spec));
+      return send(204);
+    }
+    if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
+    if (helperName && route.endsWith('/logs')) {
+      const text = Buffer.from(daemon.helper.output ?? '');
+      const header = Buffer.alloc(8);
+      header[0] = 2;
+      header.writeUInt32BE(text.length, 4);
+      return res.writeHead(200).end(Buffer.concat([header, text]));
+    }
+    if (route === 'POST /containers/create') {
+      if (url.searchParams.get('name') !== 'pm-harness') return send(400, { message: 'unexpected container name' });
+      if (!daemon.imagePresent) return send(404, { message: 'No such image: test/aider:1' });
+      if (daemon.container) return send(409, { message: 'Conflict. The container name "/pm-harness" is already in use' });
+      daemon.created.push(JSON.parse(body.toString()));
+      daemon.container = { Running: false, Status: 'created', ExitCode: 0, StartedAt: '', FinishedAt: '', Error: '' };
+      return send(201, { Id: 'abc123' });
+    }
+    if (route === 'POST /images/create') {
+      daemon.pulls.push(url.searchParams.get('fromImage'));
+      daemon.imagePresent = true;
+      return res.writeHead(200).end('{"status":"Pulling"}\n{"status":"Done"}\n');
+    }
+    if (route === 'GET /containers/launcher-self/json') return send(200, daemon.self ?? {});
+    if (!route.includes('/containers/pm-harness')) return send(404, { message: `unexpected request ${route}` });
+    if (!daemon.container) return missing();
+    if (route === 'GET /containers/pm-harness/json') return send(200, { State: daemon.container, HostConfig: daemon.created.at(-1).HostConfig });
+    if (route === 'DELETE /containers/pm-harness') {
+      daemon.container = null;
+      return send(204);
+    }
+    if (route === 'PUT /containers/pm-harness/archive') {
+      daemon.archives.push({ path: url.searchParams.get('path'), type: req.headers['content-type'], body });
+      return send(200);
+    }
+    if (route === 'POST /containers/pm-harness/start') {
+      Object.assign(daemon.container, { Running: true, Status: 'running', StartedAt: '2026-11-29T12:00:00Z' });
+      return send(204);
+    }
+    if (route === 'POST /containers/pm-harness/stop') {
+      if (!daemon.container.Running) return send(304);
+      Object.assign(daemon.container, { Running: false, Status: 'exited', ExitCode: 143, FinishedAt: '2026-11-29T12:05:00Z' });
+      return send(204);
+    }
+    if (route === 'GET /containers/pm-harness/logs') {
+      const frame = (stream, text) => {
+        const header = Buffer.alloc(8);
+        header[0] = stream;
+        header.writeUInt32BE(Buffer.byteLength(text), 4);
+        return Buffer.concat([header, Buffer.from(text)]);
+      };
+      return res.writeHead(200).end(Buffer.concat([frame(1, '[harness] ticket #7\n'), frame(2, 'warning: ünïcode\n')]));
+    }
+    return send(404, { message: `unexpected request ${route}` });
+  });
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return daemon;
+}
+
+const LAUNCHER_ENV = {
+  HARNESS_PROJECTS_MOUNT: '/nonexistent-projects-folder',
+  HARNESS_REPO: '/Users/me/code/project',
+  HARNESS_IMAGE: 'test/aider:1',
+  HARNESS_BASE_BRANCH: 'main',
+  HARNESS_FORWARD_ENV: 'MY_PROXY, EMPTY_ONE',
+  AIDER_MODEL: 'sonnet',
+  ANTHROPIC_API_KEY: 'sk-test',
+  OPENAI_API_BASE: 'http://llm.local/v1',
+  MY_PROXY: 'http://proxy:3128',
+  EMPTY_ONE: '',
+  PATH: '/usr/bin',
+  DB_PATH: '/data/data.db',
+  NODE_ENV: 'production',
+  SECRET_UNRELATED: 'do-not-forward',
+};
+
+async function settled(launcher) {
+  for (let i = 0; i < 200; i++) {
+    const status = await launcher.status();
+    if (status.state !== 'starting') return status;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error('launcher never finished starting');
+}
+
+test('launcher creates exactly one fixed, locked-down harness container', async (t) => {
+  const daemon = await fakeDocker(t);
+  const config = readConfig(LAUNCHER_ENV);
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => 'print("harness")\n' });
+
+  assert.equal((await launcher.status()).state, 'idle');
+  await assert.rejects(() => launcher.start(), /agent_token is required/);
+  await assert.rejects(() => launcher.start({ agentToken: 'bad token with spaces' }), /agent_token is required/);
+  assert.equal(daemon.created.length, 0);
+
+  await launcher.start({ agentToken: 'tok-123' });
+  await launcher.start({ agentToken: 'tok-123' }); // pressed twice: still one start
+  const running = await settled(launcher);
+  assert.deepEqual([running.state, running.started_at, running.repo, running.image], ['running', '2026-11-29T12:00:00Z', '/Users/me/code/project', 'test/aider:1']);
+  await launcher.start({ agentToken: 'tok-123' });
+  await settled(launcher);
+  assert.equal(daemon.created.length, 1, 'a running harness is never created a second time');
+
+  const spec = daemon.created[0];
+  assert.deepEqual(spec, harnessSpec(config, { agentToken: 'tok-123', repoPath: '/Users/me/code/project' }));
+  assert.equal(spec.Image, 'test/aider:1');
+  assert.deepEqual(spec.Entrypoint, ['python3', '-u', '/harness/harness.py']);
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/project:/repo'], 'the only mount is the repository pinned in the launcher configuration');
+  assert.equal(spec.HostConfig.NetworkMode, 'agent-net');
+  assert.deepEqual([spec.HostConfig.Privileged, spec.HostConfig.CapDrop, spec.HostConfig.SecurityOpt], [false, ['ALL'], ['no-new-privileges:true']]);
+  assert.equal(spec.HostConfig.RestartPolicy.Name, 'no');
+  assert.equal(JSON.stringify(spec).includes('docker.sock'), false, 'the harness never gets the Docker socket');
+  assert.deepEqual(spec.Env, [
+    'AIDER_MODEL=sonnet',
+    'ANTHROPIC_API_KEY=sk-test',
+    'HARNESS_BASE_BRANCH=main',
+    'MY_PROXY=http://proxy:3128',
+    'OPENAI_API_BASE=http://llm.local/v1',
+    'PM_URL=http://pm-tool:8000',
+    'AGENT_NAME=aider',
+    'AGENT_TOKEN=tok-123',
+  ]);
+
+  // The harness script is copied into the container before it starts.
+  assert.deepEqual([daemon.archives[0].path, daemon.archives[0].type], ['/', 'application/x-tar']);
+  const listing = spawnSync('tar', ['-tvf', '-'], { input: daemon.archives[0].body, encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.match(listing.stdout, /^d.*harness\/\n-rw-r--r--.*\s17\s.*harness\/harness\.py\n$/);
+  const extracted = spawnSync('tar', ['-xOf', '-', 'harness/harness.py'], { input: daemon.archives[0].body, encoding: 'utf8' });
+  assert.equal(extracted.stdout, 'print("harness")\n');
+  const order = daemon.requests.filter((request) => !request.startsWith('GET'));
+  assert.deepEqual(order, ['DELETE /containers/pm-harness?force=true', 'POST /containers/create?name=pm-harness', 'PUT /containers/pm-harness/archive?path=/', 'POST /containers/pm-harness/start']);
+
+  assert.equal(await launcher.logs(), '[harness] ticket #7\nwarning: ünïcode\n');
+
+  const stopped = await launcher.stop();
+  assert.deepEqual([stopped.state, stopped.exit_code, stopped.stopped, stopped.finished_at], ['exited', 143, true, '2026-11-29T12:05:00Z']);
+  assert.equal((await launcher.stop()).state, 'exited', 'stopping twice is harmless');
+
+  // Starting again replaces the old container; it is not "stopped by you" any more.
+  await launcher.start({ agentToken: 'tok-456' });
+  assert.deepEqual([(await settled(launcher)).state, daemon.created.length], ['running', 2]);
+  assert.equal(daemon.created[1].Env.at(-1), 'AGENT_TOKEN=tok-456');
+  daemon.container = { ...daemon.container, Running: false, Status: 'exited', ExitCode: 1 };
+  const failed = await launcher.status();
+  assert.deepEqual([failed.state, failed.exit_code, failed.stopped], ['exited', 1, false]);
+});
+
+test('launcher refuses to start without a repository and pulls a missing image', async (t) => {
+  // No projects folder in this test: only a repository pinned in the configuration can be used.
+  const daemon = await fakeDocker(t, { imagePresent: false });
+  const unset = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({}), script: () => '' });
+  await assert.rejects(() => unset.start({ agentToken: 'tok' }), (err) => err instanceof Refused && /has no project, and no repository is pinned/.test(err.message));
+  assert.deepEqual(daemon.requests, [], 'Docker is not even contacted');
+
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_REPO: '/repo/on/host', HARNESS_IMAGE: 'test/aider' }), script: () => '' });
+  assert.equal((await launcher.start({ agentToken: 'tok' })).state, 'starting');
+  assert.equal((await settled(launcher)).state, 'running');
+  assert.deepEqual(daemon.pulls, ['test/aider:latest'], 'an untagged image is pulled as :latest, not every tag');
+  assert.equal(daemon.created.length, 1);
+
+  // A Docker daemon that cannot be reached is an error, not "idle".
+  const broken = createLauncher({ docker: dockerClient(join(tmpdir(), 'no-such-docker.sock')), config: readConfig(LAUNCHER_ENV), script: () => '' });
+  await assert.rejects(() => broken.status());
+
+  // The HTTP face of the launcher.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const call = async (method, path, body) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method, body });
+    return [res.status, await res.text()];
+  };
+  assert.deepEqual(await call('GET', '/healthz'), [200, '{"ok":true}']);
+  assert.equal(JSON.parse((await call('GET', '/status'))[1]).state, 'running');
+  assert.equal((await call('GET', '/logs?tail=10'))[1], '[harness] ticket #7\nwarning: ünïcode\n');
+  assert.equal((await call('POST', '/start', 'not json'))[0], 400, 'a start without a token is refused');
+  assert.deepEqual(JSON.parse((await call('GET', '/repos'))[1]), { projects_dir: null, repos: [], default_repo: '/repo/on/host' });
+  assert.equal(JSON.parse((await call('POST', '/stop'))[1]).state, 'exited');
+  assert.equal((await call('POST', '/containers/create'))[0], 404, 'there is no way to ask for anything else');
+  assert.equal((await call('DELETE', '/status'))[0], 404);
+});
+
+test('launcher helpers: forwarded environment, tar header and log frames', () => {
+  assert.deepEqual(forwardedEnv(LAUNCHER_ENV), { AIDER_MODEL: 'sonnet', ANTHROPIC_API_KEY: 'sk-test', HARNESS_BASE_BRANCH: 'main', MY_PROXY: 'http://proxy:3128', OPENAI_API_BASE: 'http://llm.local/v1' });
+  assert.deepEqual(forwardedEnv({ PATH: '/bin', AGENT_TOKEN: 'x', HARNESS_REPO: '/r', HARNESS_PROJECTS_DIR: '/p', HOME: '/root' }), {});
+
+  // What a caller (the web app) may add: Aider, harness and provider settings, nothing else.
+  assert.deepEqual(callerEnv(undefined), {});
+  assert.deepEqual(callerEnv({ AIDER_MODEL: 'sonnet', HARNESS_BASE_BRANCH: 'dev', MY_LLM_API_KEY: 'k' }), { AIDER_MODEL: 'sonnet', HARNESS_BASE_BRANCH: 'dev', MY_LLM_API_KEY: 'k' });
+  const forbidden = [
+    { PATH: '/evil' },
+    { LD_PRELOAD: '/evil.so' },
+    { AGENT_TOKEN: 'x' },
+    { PM_URL: 'http://evil' },
+    { HARNESS_AIDER_CMD: 'sh -c evil' },
+    { HARNESS_IMAGE: 'evil/image' },
+    { HARNESS_USER: '0:0' },
+    { HARNESS_REPO: '/' },
+    { HARNESS_NETWORK: 'host' },
+    { HARNESS_REPO_DIR: '/etc' },
+    { aider_model: 'lowercase' },
+    { AIDER_MODEL: 'two\nlines' },
+    { AIDER_MODEL: 5 },
+  ];
+  for (const env of forbidden) assert.throws(() => callerEnv(env), Refused, JSON.stringify(env));
+  assert.throws(() => callerEnv('AIDER_MODEL=x'), Refused);
+
+  const tar = tarWithFile('harness', 'harness.py', 'x'.repeat(600));
+  assert.equal(tar.length % 512, 0);
+  assert.equal(tar.length, 512 + 512 + 1024 + 1024, 'two headers, the file padded to full blocks, end marker');
+  const header = tar.subarray(512, 1024);
+  assert.equal(header.subarray(0, 18).toString(), 'harness/harness.py');
+  assert.equal(Number.parseInt(header.subarray(124, 135).toString(), 8), 600);
+  const stored = Number.parseInt(header.subarray(148, 154).toString(), 8);
+  const computed = header.reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 32 : byte), 0);
+  assert.equal(stored, computed, 'header checksum');
+
+  assert.equal(demuxLogs(Buffer.alloc(0)), '');
+});
+
+test('launcher only mounts git repositories that sit directly inside the projects folder', async (t) => {
+  const daemon = await fakeDocker(t);
+  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  t.after(() => rmSync(projects, { recursive: true, force: true }));
+  for (const repo of ['alpha', 'beta', '.hidden', 'we:ird']) mkdirSync(join(projects, repo, '.git'), { recursive: true });
+  mkdirSync(join(projects, 'alpha', 'nested', '.git'), { recursive: true });
+  mkdirSync(join(projects, 'plain'));
+  mkdirSync(join(projects, 'worktree'));
+  writeFileSync(join(projects, 'worktree', '.git'), 'gitdir: /somewhere/else\n');
+  writeFileSync(join(projects, 'file.txt'), 'x');
+  symlinkSync(join(projects, 'alpha'), join(projects, 'link-to-alpha'));
+  symlinkSync('/', join(projects, 'link-to-root'));
+
+  const env = { HARNESS_PROJECTS_MOUNT: projects, HARNESS_PROJECTS_HOST_DIR: '/Users/me/code/', AIDER_MODEL: 'from-env', OPENAI_API_KEY: 'env-key' };
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(env), script: () => '' });
+
+  assert.deepEqual(await launcher.repos(), { projects_dir: '/Users/me/code/', repos: ['alpha', 'beta'], default_repo: null });
+  assert.deepEqual((await launcher.status()).env_names, ['AIDER_MODEL', 'OPENAI_API_KEY'], 'names of the .env settings, never their values');
+
+  // Everything that is not one of the listed names is refused before Docker is asked for anything.
+  const requestsBefore = daemon.requests.length;
+  const refusedRepos = [undefined, '', '../alpha', 'alpha/..', 'alpha/nested', '/etc', '/', '.', '..', '.hidden', 'plain', 'worktree', 'file.txt', 'link-to-alpha', 'link-to-root', 'we:ird', 'missing', 42, ['alpha'], { name: 'alpha' }];
+  for (const repo of refusedRepos) {
+    await assert.rejects(() => launcher.start({ agentToken: 'tok', repo }), Refused, `repo ${JSON.stringify(repo)}`);
+  }
+  await assert.rejects(() => launcher.start({ agentToken: 'tok', repo: 'alpha', env: { HARNESS_AIDER_CMD: 'sh' } }), Refused);
+  assert.deepEqual([daemon.created.length, daemon.requests.length - requestsBefore], [0, 0]);
+
+  await launcher.start({ agentToken: 'tok', repo: 'beta', env: { AIDER_MODEL: 'from-board', ANTHROPIC_API_KEY: 'board-key', HARNESS_TIMEOUT_MINUTES: '30' } });
+  const running = await settled(launcher);
+  assert.deepEqual([running.state, running.repo], ['running', '/Users/me/code/beta']);
+  const spec = daemon.created[0];
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/beta:/repo'], 'host path = projects folder + the chosen name');
+  assert.deepEqual(spec.Env, [
+    'AIDER_MODEL=from-board', // the board's value wins over .env
+    'ANTHROPIC_API_KEY=board-key',
+    'HARNESS_TIMEOUT_MINUTES=30',
+    'OPENAI_API_KEY=env-key', // .env values the board did not override remain
+    'PM_URL=http://pm-tool:8000',
+    'AGENT_NAME=aider',
+    'AGENT_TOKEN=tok',
+  ]);
+  assert.deepEqual([spec.Image, spec.Entrypoint, spec.HostConfig.CapDrop], ['paulgauthier/aider-full:latest', ['python3', '-u', '/harness/harness.py'], ['ALL']], 'image, command and privileges are not the caller\'s to choose');
+
+  // Without a configured host path, the launcher reads it from its own container's mounts.
+  for (const self of [
+    { HostConfig: { Binds: ['/var/run/docker.sock:/var/run/docker.sock', `/Users/dev/Development:${projects}:ro`] } },
+    { HostConfig: { Mounts: [{ Type: 'bind', Source: '/Users/dev/Development', Target: projects, ReadOnly: true }] } },
+    { Mounts: [{ Source: '/Users/dev/Development', Destination: projects }] },
+  ]) {
+    daemon.self = self;
+    const discovering = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_PROJECTS_MOUNT: projects }), script: () => '', selfId: 'launcher-self' });
+    assert.equal((await discovering.repos()).projects_dir, '/Users/dev/Development', JSON.stringify(Object.keys(self)));
+  }
+  daemon.self = {};
+  const lost = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ HARNESS_PROJECTS_MOUNT: projects }), script: () => '', selfId: 'launcher-self' });
+  await assert.rejects(() => lost.start({ agentToken: 'tok', repo: 'alpha' }), /projects folder is not available/);
+
+  // Over HTTP a refused start is a 400 with the reason.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/start`, { method: 'POST', body: JSON.stringify({ agent_token: 'tok', repo: '../../etc' }) });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /is not a git repository directly inside the projects folder/);
+});
+
+test('launcher creates a new repository through a locked-down one-off container, never over an existing folder', async (t) => {
+  const daemon = await fakeDocker(t);
+  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  t.after(() => rmSync(projects, { recursive: true, force: true }));
+  mkdirSync(join(projects, 'existing', '.git'), { recursive: true });
+  mkdirSync(join(projects, 'plain-folder'));
+  writeFileSync(join(projects, 'a-file'), 'x');
+  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  // Stands in for the container: does what the script would do in the projects folder.
+  daemon.repoInit = (spec) => {
+    const name = spec.Env.find((entry) => entry.startsWith('REPO_NAME=')).slice('REPO_NAME='.length);
+    mkdirSync(join(projects, name, '.git'), { recursive: true });
+    return { exit: 0 };
+  };
+  const config = readConfig({ HARNESS_PROJECTS_MOUNT: projects, HARNESS_USER: '501:20' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '', selfId: 'launcher-self' });
+
+  const refused = [undefined, '', ' ', '.hidden', '-dash', 'a/b', '../up', '/abs', 'with space', 'semi;colon', 'dollar$(id)', 'back`tick`', 'quote"s', 'new\nline', 'x'.repeat(65), 'col:on', 42, ['x'], 'existing', 'plain-folder', 'a-file'];
+  for (const name of refused) {
+    await assert.rejects(() => launcher.createRepo(name), Refused, `name ${JSON.stringify(name)}`);
+  }
+  assert.deepEqual(daemon.helpers, [], 'nothing was started for any of those');
+
+  const result = await launcher.createRepo('my-new.project_2');
+  assert.deepEqual(result, { projects_dir: '/Users/me/code', repos: ['existing', 'my-new.project_2'], default_repo: null });
+  const spec = daemon.helpers[0];
+  assert.deepEqual(spec, repoInitSpec(config, { image: 'pm-tool:local', hostDir: '/Users/me/code', name: 'my-new.project_2' }));
+  assert.equal(spec.Image, 'pm-tool:local', 'the launcher\'s own image');
+  assert.deepEqual(spec.Entrypoint, ['sh', '-euc', CREATE_REPO_SCRIPT], 'a fixed script');
+  assert.ok(!CREATE_REPO_SCRIPT.includes('my-new'), 'the name is not part of the script text');
+  assert.deepEqual(spec.Env, ['REPO_NAME=my-new.project_2', 'HOME=/tmp']);
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code:/projects'], 'the projects folder is the only mount');
+  assert.deepEqual(
+    [spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.Privileged, spec.HostConfig.CapDrop, spec.HostConfig.SecurityOpt, spec.User],
+    ['none', true, false, ['ALL'], ['no-new-privileges:true'], '501:20'],
+    'no network, read-only, no privileges, and the same user as the harness',
+  );
+  assert.equal(JSON.stringify(spec).includes('docker.sock'), false);
+  assert.equal(daemon.helper, null, 'the helper container is removed afterwards');
+  await assert.rejects(() => launcher.createRepo('my-new.project_2'), /already exists/);
+
+  // The new repository can be used straight away.
+  await launcher.start({ agentToken: 'tok', repo: 'my-new.project_2' });
+  assert.equal((await settled(launcher)).state, 'running');
+  assert.deepEqual(daemon.created[0].HostConfig.Binds, ['/Users/me/code/my-new.project_2:/repo']);
+
+  // If the container fails (say, no permission to write there), its output is passed on and nothing is listed.
+  daemon.repoInit = () => ({ exit: 1, output: "mkdir: cannot create directory 'denied': Permission denied\n" });
+  await assert.rejects(() => launcher.createRepo('denied'), (err) => err instanceof Refused && /could not be created: mkdir: cannot create directory 'denied': Permission denied\. If this is a permission problem, set HARNESS_USER/.test(err.message));
+  assert.deepEqual([(await launcher.repos()).repos, daemon.helper], [['existing', 'my-new.project_2'], null]);
+
+  // Over HTTP.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const post = async (body) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/repos`, { method: 'POST', body: JSON.stringify(body) });
+    return [res.status, await res.json()];
+  };
+  assert.equal((await post({ name: '../x' }))[0], 400);
+  daemon.repoInit = (spec2) => {
+    mkdirSync(join(projects, spec2.Env[0].slice('REPO_NAME='.length), '.git'), { recursive: true });
+    return { exit: 0 };
+  };
+  const [status, created] = await post({ name: 'over-http' });
+  assert.deepEqual([status, created.repos], [201, ['existing', 'my-new.project_2', 'over-http']]);
+});
+
+test('the script that creates a repository makes a clean one with a first commit, and refuses an existing name', { skip: !hasGit ? 'needs git' : false }, (t) => {
+  const projects = mkdtempSync(join(tmpdir(), 'pm-newrepo-'));
+  t.after(() => rmSync(projects, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: projects, GIT_CONFIG_GLOBAL: join(projects, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PROJECTS_DIR: projects };
+  const run = (name) => spawnSync('sh', ['-euc', CREATE_REPO_SCRIPT], { env: { ...env, REPO_NAME: name }, encoding: 'utf8' });
+  const git = (repo, ...args) => execFileSync('git', args, { cwd: join(projects, repo), env, encoding: 'utf8' }).trim();
+
+  const first = run('my-new-project');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(readFileSync(join(projects, 'my-new-project', 'README.md'), 'utf8'), '# my-new-project\n');
+  assert.equal(git('my-new-project', 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(git('my-new-project', 'log', '--format=%an <%ae>: %s'), 'PM Tool <pm-tool@localhost>: Initial commit');
+  assert.equal(git('my-new-project', 'status', '--porcelain'), '', 'a clean working tree');
+  assert.equal(git('my-new-project', 'ls-files'), 'README.md');
+
+  // An existing folder is never touched, whatever is in it.
+  mkdirSync(join(projects, 'precious'));
+  writeFileSync(join(projects, 'precious', 'notes.txt'), 'keep me');
+  for (const name of ['my-new-project', 'precious']) {
+    const again = run(name);
+    assert.notEqual(again.status, 0, `${name} must be refused`);
+    assert.match(again.stderr, /File exists|cannot create directory/);
+  }
+  assert.equal(readFileSync(join(projects, 'precious', 'notes.txt'), 'utf8'), 'keep me');
+  assert.equal(existsSync(join(projects, 'precious', '.git')), false);
+  assert.equal(git('my-new-project', 'rev-list', '--count', 'HEAD'), '1');
+});
+
+// --- Delivery: merging a ticket's branch when it is done ------------------------------
+
+test('moving a ticket to Done merges its branch, and the ticket stays put if that fails', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent, itemIn, harness } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop' });
+  assert.equal((await human('GET', '/api/harness/config')).data.merge_on_done, true, 'on unless switched off');
+  assert.equal((await human('PATCH', '/api/harness/config', { merge_on_done: 'yes' })).status, 422);
+  /** A ticket the agent worked on and submitted, now waiting in Review. */
+  const reviewed = async () => {
+    const id = await itemIn('To Do');
+    await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    const res = await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+    assert.deepEqual([res.data.work_repo, res.data.merged_at], ['alpha', null], 'where the work was done is remembered with the ticket');
+    return id;
+  };
+
+  // Approving delivers: the branch of exactly this ticket, in the repository it was worked on.
+  const first = await reviewed();
+  await human('PATCH', '/api/harness/config', { repo: 'beta' }); // the human has moved on to another project meanwhile
+  const done = await human('POST', `/api/items/${first}/move`, { status: 'Done' });
+  assert.equal(done.status, 200);
+  assert.deepEqual(launcher.merges, [{ repo: 'alpha', ticket: first, base: 'develop' }]);
+  assert.equal(done.data.status, 'Done');
+  assert.ok(!Number.isNaN(Date.parse(done.data.merged_at)));
+  const detail = (await human('GET', `/api/items/${first}`)).data;
+  assert.deepEqual([detail.comments.at(-1).author, detail.comments.at(-1).body], ['pm-tool', `Merged the branch \`pm/${first}-some-title\` into \`develop\` in the repository "alpha". The work is now on \`develop\`.`]);
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+
+  // Moving it around afterwards does not merge again.
+  await human('POST', `/api/items/${first}/move`, { status: 'Review' });
+  await human('POST', `/api/items/${first}/move`, { status: 'Done' });
+  assert.equal(launcher.merges.length, 1);
+
+  // If the merge is refused (a conflict, say), the ticket is not done.
+  const second = await reviewed();
+  launcher.mergeRefuse = 'The branch pm/2-x conflicts with develop and could not be merged. Nothing was changed.';
+  const refused = await human('POST', `/api/items/${second}/move`, { status: 'Done' });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.error, `The branch of ticket #${second} could not be merged: The branch pm/2-x conflicts with develop and could not be merged. Nothing was changed. (so the ticket was not moved to Done).`);
+  assert.deepEqual([(await human('GET', `/api/items/${second}`)).data.status, (await human('GET', `/api/items/${second}`)).data.merged_at], ['Review', null]);
+  launcher.fail = true;
+  assert.equal((await human('POST', `/api/items/${second}/move`, { status: 'Done' })).status, 502, 'nor if the launcher cannot be reached');
+  launcher.fail = false;
+  assert.equal((await human('POST', `/api/items/${second}/move`, { status: 'Backlog' })).status, 200, 'other moves are not affected');
+  await human('POST', `/api/items/${second}/move`, { status: 'Review' });
+  launcher.mergeRefuse = null;
+  assert.equal((await human('POST', `/api/items/${second}/move`, { status: 'Done' })).data.status, 'Done');
+
+  // A ticket whose branch is gone (merged by hand, perhaps) is simply done.
+  const third = await reviewed();
+  launcher.mergeFinds = false;
+  const plain = await human('POST', `/api/items/${third}/move`, { status: 'Done' });
+  assert.deepEqual([plain.status, plain.data.status, plain.data.merged_at], [200, 'Done', null]);
+  launcher.mergeFinds = true;
+
+  // A ticket the agent never submitted has nothing to deliver, so nothing is asked.
+  const byHand = await itemIn('Review');
+  const before = launcher.merges.length;
+  assert.equal((await human('POST', `/api/items/${byHand}/move`, { status: 'Done' })).data.status, 'Done');
+  assert.equal(launcher.merges.length, before);
+
+  // A rejected ticket that is submitted again is new work, and is delivered again.
+  await human('POST', `/api/items/${first}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${first}/claim`, { agent: 'aider' });
+  assert.equal((await agent('POST', `/items/${first}/review`, GOOD_REVIEW)).data.merged_at, null);
+  await human('POST', `/api/items/${first}/move`, { status: 'Done' });
+  assert.deepEqual(launcher.merges.at(-1), { repo: 'alpha', ticket: first, base: 'develop' });
+
+  // Switched off: Done does not merge; the human can still do it from the ticket.
+  await human('PATCH', '/api/harness/config', { merge_on_done: false });
+  const fourth = await reviewed();
+  const count = launcher.merges.length;
+  assert.deepEqual([(await human('POST', `/api/items/${fourth}/move`, { status: 'Done' })).data.merged_at, launcher.merges.length], [null, count]);
+  const manual = await human('POST', `/api/items/${fourth}/merge`);
+  assert.equal(manual.status, 200);
+  assert.ok(manual.data.merged_at);
+  assert.equal(manual.data.comments.at(-1).author, 'pm-tool');
+  launcher.mergeFinds = false;
+  const nothing = await human('POST', `/api/items/${fourth}/merge`);
+  assert.equal(nothing.status, 409);
+  assert.match(nothing.data.error, /No branch of ticket #\d+ was found in the repository "alpha"/);
+  launcher.mergeFinds = true;
+  assert.equal((await human('POST', `/api/items/${await itemIn('To Do')}/merge`)).status, 409, 'only for tickets in Review or Done');
+  assert.equal((await agent('POST', `/items/${fourth}/merge`)).status, 404, 'the agent API cannot merge');
+  assert.ok(harness.mergesOnDone() === false);
+});
+
+test('without a launcher, tickets move to Done as before', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  const done = await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+  assert.deepEqual([done.status, done.data.status, done.data.merged_at], [200, 'Done', null]);
+  assert.equal((await human('POST', `/api/items/${id}/merge`)).status, 409);
+});
+
+test('launcher merges only a ticket\'s own branch, through a locked-down one-off container', async (t) => {
+  const daemon = await fakeDocker(t);
+  const projects = mkdtempSync(join(tmpdir(), 'pm-projects-'));
+  t.after(() => rmSync(projects, { recursive: true, force: true }));
+  mkdirSync(join(projects, 'alpha', '.git'), { recursive: true });
+  daemon.self = { Config: { Image: 'pm-tool:local' }, HostConfig: { Binds: [`/Users/me/code:${projects}:ro`] } };
+  const config = readConfig({ HARNESS_PROJECTS_MOUNT: projects });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '', selfId: 'launcher-self' });
+
+  const refused = [
+    {},
+    { repo: 'alpha' },
+    { repo: 'alpha', ticket: '7' },
+    { repo: 'alpha', ticket: 0 },
+    { repo: 'alpha', ticket: 7.5 },
+    { repo: 'alpha', ticket: 7, base: '--force' },
+    { repo: 'alpha', ticket: 7, base: 'main; rm -rf /' },
+    { repo: 'alpha', ticket: 7, base: 'a b' },
+    { repo: 'alpha', ticket: 7, base: 5 },
+    { repo: '../alpha', ticket: 7 },
+    { repo: '/etc', ticket: 7 },
+    { repo: 'missing', ticket: 7 },
+    { ticket: 7 },
+  ];
+  for (const request of refused) await assert.rejects(() => launcher.mergeTicket(request), Refused, JSON.stringify(request));
+  assert.deepEqual(daemon.merges, [], 'nothing was started for any of those');
+
+  daemon.repoMerge = () => ({ exit: 0, output: 'Updating 1a2b..3c4d\nRESULT: merged pm/7-add-export into main\n' });
+  assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 7 }), { merged: true, branch: 'pm/7-add-export', base: 'main' });
+  const spec = daemon.merges[0];
+  assert.deepEqual(spec, mergeSpec(config, { image: 'pm-tool:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
+  assert.deepEqual(spec.Entrypoint, ['sh', '-euc', MERGE_SCRIPT]);
+  assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp'], 'the caller contributes a number and a branch name, nothing else');
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/alpha:/repo'], 'only the one repository is mounted');
+  assert.deepEqual([spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.Privileged, spec.HostConfig.CapDrop], ['none', true, false, ['ALL']]);
+  assert.equal(daemon.helper, null, 'the helper container is removed afterwards');
+
+  daemon.repoMerge = () => ({ exit: 0, output: 'RESULT: nothing\n' });
+  assert.deepEqual(await launcher.mergeTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { merged: false, branch: null, base: 'develop' });
+  assert.equal(daemon.merges[1].Env[1], 'WORK_BASE=develop');
+
+  daemon.repoMerge = () => ({ exit: 5, output: 'CONFLICT (content): Merge conflict in app.js\nThe branch pm/9-x could not be merged into main (see above). Nothing was changed.\n' });
+  await assert.rejects(() => launcher.mergeTicket({ repo: 'alpha', ticket: 9 }), (err) => err instanceof Refused && /CONFLICT \(content\)[\s\S]*Nothing was changed\./.test(err.message));
+});
+
+test('the merge script delivers a ticket branch safely in every situation', { skip: !hasGit ? 'needs git' : false }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pm-merge-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  let count = 0;
+  /** A repository with `main` (one commit) and a ticket branch pm/7-feature that adds feature.txt. */
+  const makeRepo = () => {
+    const repo = join(root, `repo-${++count}`);
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+    writeFileSync(join(repo, 'README.md'), '# Project\n');
+    git('init', '--quiet', '-b', 'main');
+    git('config', 'user.name', 'Test Human');
+    git('config', 'user.email', 'human@example.test');
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'initial');
+    git('checkout', '--quiet', '-b', 'pm/7-feature');
+    writeFileSync(join(repo, 'feature.txt'), 'the feature\n');
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'feat: the feature');
+    git('checkout', '--quiet', 'main');
+    return { repo, git, has: (file) => existsSync(join(repo, file)) };
+  };
+  const merge = (repo, ticket = 7, base = '') => spawnSync('sh', ['-euc', MERGE_SCRIPT], { env: { ...env, REPO_DIR: repo, TICKET_ID: String(ticket), WORK_BASE: base }, encoding: 'utf8' });
+  const lastLine = (run) => run.stdout.trim().split('\n').at(-1);
+
+  // 1. The usual case: the human is on main. The files appear in the folder; the branch is tidied away.
+  let r = makeRepo();
+  assert.equal(r.has('feature.txt'), false);
+  let run = merge(r.repo);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(lastLine(run), 'RESULT: merged pm/7-feature into main');
+  assert.equal(r.has('feature.txt'), true, 'the file is in the working folder now');
+  assert.deepEqual([r.git('status', '--porcelain'), r.git('branch', '--format=%(refname:short)'), r.git('log', '--format=%s', '-1')], ['', 'main', 'feat: the feature']);
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: nothing', 'a second time there is nothing left to merge');
+
+  // 2. main has moved on meanwhile: a real merge, keeping both.
+  r = makeRepo();
+  writeFileSync(join(r.repo, 'other.txt'), 'human work\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'human: other work');
+  run = merge(r.repo);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual([r.has('feature.txt'), r.has('other.txt'), r.git('log', '--format=%an: %s', '-1')], [true, true, "Test Human: Merge branch 'pm/7-feature'"]);
+
+  // 3. The human has uncommitted work that the merge would overwrite: refused, and nothing is touched.
+  r = makeRepo();
+  writeFileSync(join(r.repo, 'feature.txt'), 'my own unsaved notes\n');
+  const mainBefore = r.git('rev-parse', 'main');
+  run = merge(r.repo);
+  assert.equal(run.status, 5);
+  assert.match(run.stdout, /could not be merged into main \(see above\)\. Nothing was changed\./);
+  assert.deepEqual([readFileSync(join(r.repo, 'feature.txt'), 'utf8'), r.git('rev-parse', 'main'), r.git('branch', '--list', 'pm/7-feature').trim()], ['my own unsaved notes\n', mainBefore, 'pm/7-feature']);
+
+  // 4. A conflict with committed work on main: refused, the merge is rolled back.
+  r = makeRepo();
+  writeFileSync(join(r.repo, 'feature.txt'), 'a different feature\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'human: conflicting');
+  const conflictMain = r.git('rev-parse', 'main');
+  run = merge(r.repo);
+  assert.equal(run.status, 5);
+  assert.deepEqual([r.git('rev-parse', 'main'), r.git('status', '--porcelain'), readFileSync(join(r.repo, 'feature.txt'), 'utf8')], [conflictMain, '', 'a different feature\n']);
+
+  // 5. The human is on another branch: main is updated behind the scenes, their folder is left alone.
+  r = makeRepo();
+  r.git('checkout', '--quiet', '-b', 'wip');
+  run = merge(r.repo, 7, 'main');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(lastLine(run), 'RESULT: merged pm/7-feature into main');
+  assert.deepEqual([r.has('feature.txt'), r.git('rev-parse', '--abbrev-ref', 'HEAD'), r.git('ls-tree', '-r', '--name-only', 'main')], [false, 'wip', 'README.md\nfeature.txt']);
+
+  // 6. Same, but main has diverged: a merge commit is made without any checkout.
+  r = makeRepo();
+  writeFileSync(join(r.repo, 'other.txt'), 'human work\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'human: other work');
+  r.git('checkout', '--quiet', '-b', 'wip');
+  run = merge(r.repo, 7, 'main');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual([r.git('ls-tree', '-r', '--name-only', 'main'), r.git('log', '--format=%an: %s (%p)', '-1', 'main').replace(/\(.*\)/, (p) => `(${p.split(' ').length} parents)`)], ['README.md\nfeature.txt\nother.txt', "Test Human: Merge branch 'pm/7-feature' into main (2 parents)"]);
+  assert.equal(r.git('status', '--porcelain'), '');
+
+  // 7. Same, with a conflict: refused, main unchanged.
+  r = makeRepo();
+  writeFileSync(join(r.repo, 'feature.txt'), 'a different feature\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'human: conflicting');
+  r.git('checkout', '--quiet', '-b', 'wip');
+  const untouched = r.git('rev-parse', 'main');
+  run = merge(r.repo, 7, 'main');
+  assert.equal(run.status, 5);
+  assert.match(run.stdout, /conflicts with main and could not be merged\. Nothing was changed\./);
+  assert.equal(r.git('rev-parse', 'main'), untouched);
+
+  // 8. The human is looking at the ticket's branch itself: main gets the work, the branch stays for them.
+  r = makeRepo();
+  r.git('checkout', '--quiet', 'pm/7-feature');
+  run = merge(r.repo, 7, 'main');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual([r.git('rev-parse', 'main') === r.git('rev-parse', 'pm/7-feature'), r.git('rev-parse', '--abbrev-ref', 'HEAD')], [true, 'pm/7-feature']);
+
+  // 9. Only this ticket's branch is ever merged, whatever else exists.
+  r = makeRepo();
+  r.git('branch', 'pm/70-other-ticket');
+  r.git('branch', 'pm/17-another');
+  r.git('branch', 'feature/7-not-a-ticket-branch');
+  assert.equal(lastLine(merge(r.repo, 1)), 'RESULT: nothing', 'ticket 1 has no branch; pm/17-... is not it');
+  assert.equal(lastLine(merge(r.repo, 700)), 'RESULT: nothing', 'nor is pm/70-... the branch of ticket 700');
+  assert.equal(r.has('feature.txt'), false);
+  assert.equal(lastLine(merge(r.repo, 7)), 'RESULT: merged pm/7-feature into main');
+  assert.deepEqual(r.git('branch', '--format=%(refname:short)').split('\n').sort(), ['feature/7-not-a-ticket-branch', 'main', 'pm/17-another', 'pm/70-other-ticket'], 'the other branches are left alone');
+
+  // 10. A base branch that does not exist, and a repository that is on no branch.
+  r = makeRepo();
+  run = merge(r.repo, 7, 'release');
+  assert.equal(run.status, 3);
+  assert.match(run.stdout, /The base branch 'release' does not exist/);
+  r.git('checkout', '--quiet', '--detach');
+  run = merge(r.repo, 7, '');
+  assert.equal(run.status, 3);
+  assert.match(run.stdout, /not on a branch/);
+});
+
+test('harness settings are edited in the board, keys are write-only, and they reach the launcher', async (t) => {
+  const launcher = fakeLauncher();
+  launcher.defaultRepo = null; // nothing pinned in .env
+  let clock = 0;
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock });
+  const orphan = await itemIn('To Do'); // created before any project exists for it: it belongs to none
+
+  // A ticket without a project has no folder to be worked on in: not ready, and nothing is started.
+  clock += 60_000;
+  let view = await harness.tick();
+  assert.deepEqual([view.state, view.project], ['needs_config', '']);
+  assert.match(view.detail, /do not belong to a project/);
+  assert.deepEqual(launcher.starts, []);
+  const early = await human('POST', '/api/harness/start');
+  assert.equal(early.status, 409);
+  assert.match(early.data.error, /do not belong to a project/);
+
+  const initial = await human('GET', '/api/harness/config');
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.data, {
+    repo: '',
+    llm_url: '',
+    llm_model: '',
+    llm: null,
+    model: '',
+    base_branch: '',
+    read_files: 'docs/CONVENTIONS.md',
+    aider_args: '',
+    timeout_minutes: 60,
+    merge_on_done: true,
+    variables: [],
+    repos: ['alpha', 'beta'],
+    projects_dir: '/Users/me/code',
+    default_repo: null,
+    env_names: ['OPENAI_API_KEY'],
+  });
+
+  const invalid = [
+    [{ repo: 'gamma' }, /repo must be the name of a project/],
+    [{ repo: '../alpha' }, /repo must be the name of a project/],
+    [{ repo: '/etc' }, /repo must be the name of a project/],
+    [{ model: 'two words' }, /model/],
+    [{ model: 'a\nb' }, /model/],
+    [{ base_branch: 'feature branch' }, /base_branch/],
+    [{ aider_args: 'x\ny' }, /aider_args/],
+    [{ timeout_minutes: 0 }, /timeout_minutes/],
+    [{ timeout_minutes: 1.5 }, /timeout_minutes/],
+    [{ timeout_minutes: '60' }, /timeout_minutes/],
+    [{ variables: ['ANTHROPIC_API_KEY'] }, /variables must be an object/],
+    [{ variables: { PATH: '/evil' } }, /not an allowed variable name/],
+    [{ variables: { HARNESS_AIDER_CMD: 'sh' } }, /not an allowed variable name/],
+    [{ variables: { HARNESS_REPO: '/' } }, /not an allowed variable name/],
+    [{ variables: { anthropic_api_key: 'x' } }, /not an allowed variable name/],
+    [{ variables: { ANTHROPIC_API_KEY: '' } }, /needs a value/],
+    [{ variables: { ANTHROPIC_API_KEY: 'a\nb' } }, /single line/],
+  ];
+  for (const [body, message] of invalid) {
+    const res = await human('PATCH', '/api/harness/config', body);
+    assert.equal(res.status, 422, JSON.stringify(body));
+    assert.match(res.data.error, message);
+  }
+  assert.equal(db.getSetting('harness_config'), undefined, 'rejected changes store nothing');
+
+  const SECRET = 'sk-ant-very-secret-value';
+  const saved = await human('PATCH', '/api/harness/config', {
+    repo: 'alpha',
+    model: ' openrouter/anthropic/claude-sonnet-4 ',
+    base_branch: 'develop',
+    aider_args: '--test-cmd "npm test" --auto-test',
+    timeout_minutes: 45,
+    variables: { ANTHROPIC_API_KEY: SECRET, OPENAI_API_BASE: 'http://llm.local/v1', AIDER_EDIT_FORMAT: 'diff' },
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual([saved.data.repo, saved.data.model, saved.data.timeout_minutes], ['alpha', 'openrouter/anthropic/claude-sonnet-4', 45]);
+  assert.deepEqual(saved.data.variables, [
+    { name: 'AIDER_EDIT_FORMAT', secret: false, value: 'diff' },
+    { name: 'ANTHROPIC_API_KEY', secret: true, value: null },
+    { name: 'OPENAI_API_BASE', secret: false, value: 'http://llm.local/v1' },
+  ]);
+
+  // The key can be replaced or removed but is never given out again, on any endpoint.
+  for (const [method, path] of [['GET', '/api/harness/config'], ['GET', '/api/harness'], ['GET', '/api/items'], ['GET', '/api/harness/logs']]) {
+    assert.ok(!JSON.stringify((await human(method, path)).data).includes(SECRET), `${path} does not contain the key`);
+  }
+  assert.equal((await agent('GET', '/harness/config')).status, 404, 'the agent API has no settings route');
+
+  // A partial change leaves the rest alone.
+  const partial = await human('PATCH', '/api/harness/config', { read_files: 'docs/CONVENTIONS.md,README.md' });
+  assert.deepEqual([partial.data.repo, partial.data.model, partial.data.read_files, partial.data.variables.length], ['alpha', 'openrouter/anthropic/claude-sonnet-4', 'docs/CONVENTIONS.md,README.md', 3]);
+
+  // Once the ticket has a project it starts by itself: in that project's folder, with the settings.
+  assert.equal((await human('PATCH', `/api/items/${orphan}`, { project: 'alpha' })).data.project, 'alpha');
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, view.project], ['running', 'alpha']);
+  assert.deepEqual(launcher.starts, [
+    {
+      agentToken: TOKEN,
+      repo: 'alpha',
+      env: {
+        AIDER_EDIT_FORMAT: 'diff',
+        ANTHROPIC_API_KEY: SECRET,
+        OPENAI_API_BASE: 'http://llm.local/v1',
+        AIDER_MODEL: 'openrouter/anthropic/claude-sonnet-4',
+        HARNESS_BASE_BRANCH: 'develop',
+        HARNESS_READ: 'docs/CONVENTIONS.md,README.md',
+        HARNESS_AIDER_ARGS: '--test-cmd "npm test" --auto-test',
+        HARNESS_TIMEOUT_MINUTES: '45',
+        HARNESS_TICKET: String(orphan), // the container is told which ticket it is for
+      },
+    },
+  ]);
+
+  // Removing a variable.
+  const removed = await human('PATCH', '/api/harness/config', { variables: { ANTHROPIC_API_KEY: null, AIDER_EDIT_FORMAT: 'whole' } });
+  assert.deepEqual(removed.data.variables.map((variable) => [variable.name, variable.value]), [['AIDER_EDIT_FORMAT', 'whole'], ['OPENAI_API_BASE', 'http://llm.local/v1']]);
+  assert.ok(!db.getSetting('harness_config').includes(SECRET), 'a removed key is gone from the database');
+
+  // If the launcher refuses a start (say the project's folder was deleted), that is shown and not retried...
+  await runFinished({ human, itemIn }, launcher);
+  launcher.refuse = '"alpha" is not a git repository directly inside the projects folder.';
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, view.detail], ['needs_config', launcher.refuse]);
+  for (let i = 0; i < 3; i++) {
+    clock += 60_000;
+    await harness.tick();
+  }
+  assert.equal(launcher.starts.length, 1);
+  assert.equal((await human('POST', '/api/harness/start')).status, 409);
+  // ...until the settings are changed. Looking at another project does not move the waiting ticket: it is still done in its own.
+  launcher.refuse = null;
+  await human('PATCH', '/api/harness/config', { repo: 'beta' });
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, view.project, launcher.starts.at(-1).repo], ['running', 'beta', 'alpha']);
+
+  // A ticket without a project is worked on in the repository pinned in .env, if there is one.
+  launcher.defaultRepo = '/host/pinned-repo';
+  await human('PATCH', '/api/harness/config', { repo: '' });
+  await runFinished({ human, itemIn }, launcher);
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, launcher.starts.at(-1).repo], ['running', undefined]);
+
+  // A new project can be created from the board. Creating it makes it the current one.
+  for (const name of ['', '   ', '../x', 'a/b', '.hidden', 'with space', 'x'.repeat(65), 42]) {
+    assert.equal((await human('POST', '/api/harness/repos', { name })).status, 422, JSON.stringify(name));
+  }
+  assert.equal((await human('POST', '/api/harness/repos', {})).status, 422);
+  const made = await human('POST', '/api/harness/repos', { name: ' fresh-project ' });
+  assert.equal(made.status, 201);
+  assert.deepEqual([made.data.repos, made.data.repo], [['alpha', 'beta', 'fresh-project'], 'fresh-project'], 'listed and current');
+  assert.equal((await human('GET', '/api/harness')).data.project, 'fresh-project', 'and saved, not just shown');
+  assert.ok(launcher.calls.includes('create fresh-project'));
+  const duplicate = await human('POST', '/api/harness/repos', { name: 'alpha' });
+  assert.equal(duplicate.status, 409);
+  assert.match(duplicate.data.error, /already exists/);
+  assert.equal((await agent('POST', '/harness/repos', { name: 'by-agent' })).status, 404, 'the agent API has no such route');
+
+  launcher.fail = true;
+  assert.equal((await human('GET', '/api/harness/config')).status, 502);
+  assert.equal((await human('PATCH', '/api/harness/config', { model: 'x' })).status, 502);
+  assert.equal((await human('POST', '/api/harness/repos', { name: 'nope' })).status, 502);
+});
+
+test('tickets belong to a project: the board shows one project, the harness works each ticket in its own', async (t) => {
+  const launcher = fakeLauncher();
+  launcher.defaultRepo = null;
+  let clock = 0;
+  const { human, agent, harness } = await start(t, { launcher, now: () => clock });
+  const create = async (body) => (await human('POST', '/api/items', body)).data;
+  const titles = async (query) => (await human('GET', `/api/items${query}`)).data.map((item) => item.title);
+
+  // New tickets go into the project that is current when they are created.
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+  const a1 = await create({ title: 'A1', priority: 5 });
+  const a2 = await create({ title: 'A2' });
+  await human('PATCH', '/api/harness/config', { repo: 'beta' });
+  const b1 = await create({ title: 'B1', priority: 1 });
+  assert.deepEqual([a1.project, a2.project, b1.project], ['alpha', 'alpha', 'beta']);
+  // A project can also be named explicitly; it has to exist.
+  assert.equal((await create({ title: 'A3', project: 'alpha' })).project, 'alpha');
+  for (const project of ['nope', '../alpha', 42, ['alpha']]) {
+    assert.equal((await human('POST', '/api/items', { title: 'x', project })).status, 422, JSON.stringify(project));
+  }
+
+  // The board asks for one project and gets only that project's tickets.
+  assert.deepEqual(await titles('?project=alpha'), ['A1', 'A2', 'A3']);
+  assert.deepEqual(await titles('?project=beta'), ['B1']);
+  assert.deepEqual(await titles('?project='), [], 'the tickets without a project: none here');
+  assert.deepEqual((await titles('')).sort(), ['A1', 'A2', 'A3', 'B1'], 'without the parameter: all of them');
+  assert.deepEqual(await titles('?project=alpha&status=Done'), []);
+
+  // Each project has its own order within a column.
+  assert.deepEqual([a1.position, a2.position, b1.position], [0, 1, 0]);
+  await human('POST', `/api/items/${a2.id}/reorder`, { position: 0 });
+  assert.deepEqual((await human('GET', '/api/items?project=alpha')).data.map((item) => [item.title, item.position]), [['A2', 0], ['A1', 1], ['A3', 2]]);
+  assert.equal((await human('GET', `/api/items/${b1.id}`)).data.position, 0, 'another project is not renumbered');
+
+  // A CSV import lands in the current project, or in the one named.
+  const imported = await human('POST', '/api/items/import', { csv: 'title\nB2\nB3\n' });
+  assert.deepEqual(imported.data.map((item) => [item.title, item.project]), [['B2', 'beta'], ['B3', 'beta']]);
+  assert.equal((await human('POST', '/api/items/import', { csv: 'title\nA4\n', project: 'alpha' })).data[0].project, 'alpha');
+  assert.equal((await human('POST', '/api/items/import', { csv: 'title\nX\n', project: 'nope' })).status, 422);
+
+  // The list of projects: the folders, with how many tickets each has, and which one is current.
+  const projects = (await human('GET', '/api/projects')).data;
+  assert.deepEqual(projects, {
+    current: 'beta',
+    projects_dir: '/Users/me/code',
+    projects: [
+      { name: 'alpha', exists: true, tickets: 4, open: 4 },
+      { name: 'beta', exists: true, tickets: 3, open: 3 },
+    ],
+  });
+  assert.equal((await agent('GET', '/items')).data.every((item) => typeof item.project === 'string'), true, 'the agent sees each ticket\'s project');
+
+  // A ticket can be moved to another project, where it joins the bottom of its column; not while it is being worked on.
+  const moved = await human('PATCH', `/api/items/${b1.id}`, { project: 'alpha' });
+  assert.deepEqual([moved.status, moved.data.project, moved.data.position], [200, 'alpha', 4]);
+  assert.equal((await human('PATCH', `/api/items/${b1.id}`, { project: 'nope' })).status, 422);
+  await human('PATCH', `/api/items/${b1.id}`, { project: 'beta' });
+  await human('POST', `/api/items/${b1.id}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${b1.id}/claim`, { agent: 'someone' });
+  const busy = await human('PATCH', `/api/items/${b1.id}`, { project: 'alpha', title: 'B1 renamed' });
+  assert.equal(busy.status, 409);
+  assert.match(busy.data.error, /is In Progress in the project "beta"/);
+  assert.equal((await human('PATCH', `/api/items/${b1.id}`, { title: 'B1 renamed' })).data.title, 'B1 renamed', 'other edits are fine');
+  await human('POST', `/api/items/${b1.id}/move`, { status: 'Backlog' });
+
+  // The harness takes the most urgent To Do ticket of any project, and runs it in that ticket's folder,
+  // whichever project the board happens to show.
+  await human('POST', `/api/items/${a1.id}/move`, { status: 'To Do' }); // alpha, priority 5
+  await human('POST', `/api/items/${b1.id}/move`, { status: 'To Do' }); // beta, priority 1
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual([launcher.starts[0].repo, launcher.starts[0].env.HARNESS_TICKET], ['beta', String(b1.id)]);
+  await human('POST', `/api/items/${b1.id}/move`, { status: 'Done' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual([launcher.starts[1].repo, launcher.starts[1].env.HARNESS_TICKET], ['alpha', String(a1.id)]);
+
+  // A project whose folder has disappeared keeps its tickets, and can still be looked at.
+  launcher.available = ['beta'];
+  const after = (await human('GET', '/api/projects')).data.projects;
+  assert.deepEqual(after.find((project) => project.name === 'alpha'), { name: 'alpha', exists: false, tickets: 4, open: 4 });
+  assert.equal((await human('PATCH', '/api/harness/config', { repo: 'alpha' })).data.repo, 'alpha');
+  assert.equal((await human('PATCH', '/api/harness/config', { repo: 'never-existed' })).status, 422);
+});
+
+// --- Pipeline --------------------------------------------------------------------
+
+test('the pipeline is the default six steps until the human defines their own', async (t) => {
+  const { human, agent } = await start(t);
+  const initial = await human('GET', '/api/harness/pipeline');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.data.is_default, true);
+  assert.deepEqual(initial.data.steps, DEFAULT_PIPELINE);
+  assert.deepEqual(
+    initial.data.steps.map((step) => [step.name, step.kind]),
+    [
+      ['Plan', 'analyse'],
+      ['Check the plan against the codebase', 'analyse'],
+      ['Write the code', 'code'],
+      ['Review the code', 'analyse'],
+      ['Fix the review findings', 'code'],
+      ['Quality assurance', 'analyse'],
+    ],
+  );
+  assert.deepEqual([initial.data.max_returns, DEFAULT_MAX_RETURNS], [3, 3], 'a ticket may be sent back a step three times by default');
+  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3 }, 'the agent reads the same steps');
+
+  const step = { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' };
+  const invalid = [
+    [{}, /list of 1 to 12 steps/],
+    [{ steps: [] }, /list of 1 to 12 steps/],
+    [{ steps: 'plan, code' }, /list of 1 to 12 steps/],
+    [{ steps: Array(13).fill(step) }, /list of 1 to 12 steps/],
+    [{ steps: ['plan'] }, /step 1 must be an object/],
+    [{ steps: [step, { ...step, kind: 'review' }] }, /step 2: kind must be/],
+    [{ steps: [{ ...step, name: ' ' }] }, /step 1: name/],
+    [{ steps: [{ ...step, name: 'x'.repeat(81) }] }, /step 1: name/],
+    [{ steps: [{ ...step, name: 'two\nlines' }] }, /step 1: name/],
+    [{ steps: [{ ...step, prompt: '' }] }, /step 1: prompt/],
+    [{ steps: [{ ...step, prompt: 'x'.repeat(8001) }] }, /step 1: prompt/],
+    [{ steps: [step], max_returns: -1 }, /max_returns/],
+    [{ steps: [step], max_returns: 21 }, /max_returns/],
+    [{ steps: [step], max_returns: 1.5 }, /max_returns/],
+    [{ steps: [step], max_returns: '2' }, /max_returns/],
+  ];
+  for (const [body, message] of invalid) {
+    const res = await human('PUT', '/api/harness/pipeline', body);
+    assert.equal(res.status, 422, JSON.stringify(body).slice(0, 60));
+    assert.match(res.data.error, message);
+  }
+  assert.equal((await human('GET', '/api/harness/pipeline')).data.is_default, true, 'rejected pipelines change nothing');
+
+  const mine = [
+    { name: ' Think ', kind: 'analyse', prompt: 'Think first.\nThen write it down.', extra: 'ignored' },
+    { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' },
+  ];
+  const saved = await human('PUT', '/api/harness/pipeline', { steps: mine });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data, { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think first.\nThen write it down.' }, step], max_returns: 3, is_default: false });
+  assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 0 })).data.max_returns, 0, 'sending back can be switched off');
+  assert.equal((await human('PUT', '/api/harness/pipeline', { steps: mine, max_returns: 7 })).data.max_returns, 7);
+  assert.equal((await agent('GET', '/pipeline')).data.max_returns, 7);
+  assert.deepEqual((await agent('GET', '/pipeline')).data.steps.map((entry) => entry.name), ['Think', 'Do it']);
+  assert.deepEqual((await human('GET', '/api/harness')).data.pipeline, [{ name: 'Think', kind: 'analyse' }, { name: 'Do it', kind: 'code' }], 'the board gets the step names');
+  assert.equal((await agent('PUT', '/pipeline', { steps: mine })).status, 404, 'the agent cannot change the pipeline');
+
+  const reset = await human('PUT', '/api/harness/pipeline', { steps: null });
+  assert.deepEqual([reset.data.is_default, reset.data.steps.length, reset.data.max_returns], [true, 6, 3]);
+});
+
+test('pipeline steps are completed one at a time, in order, and recorded on the ticket', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Plan', kind: 'analyse', prompt: 'Plan it.' },
+      { name: 'Build', kind: 'code', prompt: 'Build it.' },
+      { name: 'Check', kind: 'analyse', prompt: 'Check it.' },
+    ],
+  });
+  const id = await itemIn('To Do');
+  assert.equal((await human('GET', `/api/items/${id}`)).data.pipeline_step, null, 'not on a step until it is claimed');
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 0, output: 'too early' })).status, 409, 'not while in To Do');
+
+  const claimed = await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  assert.equal(claimed.data.pipeline_step, 0, 'claiming puts it on the first step');
+
+  for (const body of [{}, { output: 'x' }, { step: -1, output: 'x' }, { step: 0.5, output: 'x' }, { step: '0', output: 'x' }, { step: 0 }, { step: 0, output: '  ' }]) {
+    assert.equal((await agent('POST', `/items/${id}/step`, body)).status, 422, JSON.stringify(body));
+  }
+  for (const step of [1, 2, 3, 99]) {
+    const res = await agent('POST', `/items/${id}/step`, { step, output: 'skipping ahead' });
+    assert.equal(res.status, 409, `step ${step} out of order`);
+    assert.match(res.data.error, /is at pipeline step 1 of 3/);
+  }
+
+  const first = await agent('POST', `/items/${id}/step`, { step: 0, output: '1. Change a.js\n2. Add a test' });
+  assert.equal(first.status, 200);
+  assert.deepEqual([first.data.pipeline_step, first.data.pipeline_done, first.data.status, first.data.claimed_by], [1, false, 'In Progress', 'aider']);
+  assert.deepEqual(first.data.comments.map((c) => [c.author, c.body]), [['aider', '**Step 1/3 · Plan**\n\n1. Change a.js\n2. Add a test']]);
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 0, output: 'again' })).status, 409, 'a step is completed only once');
+
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 1, output: 'Committed.' })).data.pipeline_done, false);
+  const last = await agent('POST', `/items/${id}/step`, { step: 2, output: 'Looks right.' });
+  assert.deepEqual([last.data.pipeline_step, last.data.pipeline_done, last.data.status], [3, true, 'In Progress'], 'done, but handing over is a separate request');
+  assert.equal((await agent('POST', `/items/${id}/step`, { step: 3, output: 'one too many' })).status, 409);
+  assert.deepEqual(last.data.comments.map((c) => c.body.split('\n')[0]), ['**Step 1/3 · Plan**', '**Step 2/3 · Build**', '**Step 3/3 · Check**']);
+
+  // Submitting for review ends the pipeline; a rejected ticket starts it again from the first step.
+  const review = await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  assert.deepEqual([review.data.status, review.data.pipeline_step], ['Review', null]);
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Not yet.' });
+  assert.equal((await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data.pipeline_step, 0);
+
+  // The human taking the ticket away, or archiving it, stops the pipeline for it.
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'Plan, second round.' });
+  await human('POST', `/api/items/${id}/archive`);
+  const archived = await agent('POST', `/items/${id}/step`, { step: 1, output: 'x' });
+  assert.equal(archived.status, 409);
+  assert.match(archived.data.error, /is archived/);
+  await human('POST', `/api/items/${id}/unarchive`);
+  assert.equal((await human('GET', `/api/items/${id}`)).data.pipeline_step, 1, 'archiving kept its place');
+  const moved = await human('POST', `/api/items/${id}/move`, { status: 'Backlog' });
+  assert.equal(moved.data.pipeline_step, null);
+});
+
+test('a step can send the ticket back one step, up to a limit, after which it moves on marked unresolved', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const steps = [
+    { name: 'Plan', kind: 'analyse', prompt: 'Plan it.' },
+    { name: 'Build', kind: 'code', prompt: 'Build it.' },
+    { name: 'Check', kind: 'analyse', prompt: 'Check it.' },
+  ];
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
+  const id = await itemIn('To Do');
+  const claimed = (await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data;
+  assert.deepEqual([claimed.pipeline_step, claimed.pipeline_returns, claimed.pipeline_unresolved], [0, 0, false]);
+  const report = (step, result, output = 'x') => agent('POST', `/items/${id}/step`, { step, result, output });
+  const state = (res) => [res.data.pipeline_step, res.data.pipeline_returns, res.data.sent_back, res.data.limit_reached, res.data.pipeline_done, res.data.pipeline_unresolved];
+
+  assert.equal((await report(0, 'maybe')).status, 422);
+  const first = await report(0, 'send_back');
+  assert.equal(first.status, 409, 'the first step has nowhere to send the ticket');
+  assert.match(first.data.error, /no step before it/);
+  assert.deepEqual(state(await report(0, 'done')), [1, 0, false, false, false, false]);
+  assert.deepEqual(state(await report(1)), [2, 0, false, false, false, false], 'result defaults to done');
+
+  // The check is not satisfied: back to Build, which then runs again.
+  let res = await report(2, 'send_back', 'The empty case is not handled.');
+  assert.equal(res.status, 200);
+  assert.deepEqual(state(res), [1, 1, true, false, false, false]);
+  assert.equal(res.data.comments.at(-1).body, '**Step 3/3 · Check · sent back to step 2 (Build), send-back 1 of 2**\n\nThe empty case is not handled.');
+  assert.deepEqual([res.data.status, res.data.claimed_by], ['In Progress', 'aider'], 'the ticket stays with the agent');
+  assert.equal((await report(2, 'done')).status, 409, 'it is on step 2 again, so step 3 cannot be reported');
+
+  // Back and forth, and a step in the middle can send back too.
+  assert.deepEqual(state(await report(1, 'send_back', 'The plan is missing the data model.')), [0, 2, true, false, false, false]);
+  assert.deepEqual(state(await report(0)), [1, 2, false, false, false, false]);
+  assert.deepEqual(state(await report(1)), [2, 2, false, false, false, false]);
+
+  // The limit of 2 is used up: the ticket moves on instead, and that is recorded.
+  res = await report(2, 'send_back', 'Still not handled.');
+  assert.deepEqual(state(res), [3, 2, false, true, true, true]);
+  assert.equal(res.data.comments.at(-1).body, '**Step 3/3 · Check · NOT SATISFIED, but the limit of 2 send-backs is used up: moving on**\n\nStill not handled.');
+
+  // The mark travels with the ticket into Review, and a new round starts clean.
+  const review = (await agent('POST', `/items/${id}/review`, GOOD_REVIEW)).data;
+  assert.deepEqual([review.status, review.pipeline_step, review.pipeline_returns, review.pipeline_unresolved], ['Review', null, 2, true]);
+  assert.equal((await human('GET', '/api/items?status=Review')).data[0].pipeline_unresolved, true, 'the board can show it on the card');
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Handle the empty case.' });
+  const again = (await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data;
+  assert.deepEqual([again.pipeline_step, again.pipeline_returns, again.pipeline_unresolved], [0, 0, false]);
+
+  // With the limit at 0 nothing is ever sent back.
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0 });
+  await report(0);
+  assert.deepEqual(state(await report(1, 'send_back')), [2, 0, false, true, false, true]);
+});
+
+test('the harness is started again for each pipeline step, and not when a run achieved nothing', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  const id = await itemIn('To Do');
+  const next = async () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  // What a harness container does, played by hand: finish its step and exit cleanly.
+  const containerFinishes = () => {
+    launcher.state = { state: 'exited', exit_code: 0 };
+  };
+
+  await next();
+  assert.equal(launcher.starts.length, 1, 'started for the ticket in To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  let view = await next();
+  assert.deepEqual(view.working, { id, title: 'Item for To Do', project: '', step: 0, steps: 2, step_name: 'Plan', returns: 0 });
+  assert.equal(launcher.starts.length, 1, 'nothing new while it runs');
+
+  // Step 1 done, container gone, To Do empty: the ticket itself is the reason to start again.
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'the plan' });
+  containerFinishes();
+  view = await next();
+  assert.deepEqual([view.todo, launcher.starts.length, view.working.step_name], [0, 2, 'Build']);
+
+  // That container exits cleanly without having completed its step. Starting another would loop.
+  containerFinishes();
+  view = await next();
+  assert.equal(launcher.starts.length, 2);
+  assert.equal(view.state, 'needs_config');
+  assert.match(view.detail, /ended without making progress/);
+  await next();
+  await next();
+  assert.equal(launcher.starts.length, 2, 'and it stays that way');
+
+  // The human looks into it and presses Start.
+  const manual = await human('POST', '/api/harness/start');
+  assert.deepEqual([manual.status, launcher.starts.length], [200, 3]);
+  await agent('POST', `/items/${id}/step`, { step: 1, output: 'built' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  containerFinishes();
+  view = await next();
+  assert.deepEqual([view.working, view.state, launcher.starts.length], [null, 'exited', 3], 'ticket handed over, nothing left to start for');
+
+  // A harness that cannot even be started (say its image cannot be pulled) is not retried every few seconds.
+  const stuck = await itemIn('To Do');
+  launcher.cannotStart = 'Could not pull test/aider: not found.';
+  view = await next();
+  assert.equal(launcher.starts.length, 4);
+  view = await next();
+  assert.deepEqual([launcher.starts.length, view.state], [4, 'needs_config']);
+  assert.match(view.detail, /could not be started: Could not pull test\/aider: not found\./);
+  launcher.cannotStart = null;
+  await human('POST', '/api/harness/start');
+  assert.equal(launcher.starts.length, 5);
+  await human('POST', `/api/items/${stuck}/move`, { status: 'Done' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+
+  // A ticket that failed (held) is not continued automatically either.
+  const other = await itemIn('To Do');
+  await next();
+  await agent('POST', `/items/${other}/claim`, { agent: 'aider' });
+  launcher.state = { state: 'exited', exit_code: 1 };
+  view = await next();
+  assert.deepEqual([view.held, launcher.starts.length], [true, 6]);
+  // Someone else's In Progress ticket is no reason to start the harness.
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await human('POST', `/api/items/${other}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${other}/claim`, { agent: 'another-agent' });
+  await next();
+  assert.equal(launcher.starts.length, 6);
+});
+
+// --- Harness: local LLM server -------------------------------------------------
+
+/** A tiny HTTP server that answers GET requests from a { path: body | status } table. */
+async function fakeLlmServer(t, routes) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url);
+    const answer = routes[req.url];
+    if (answer === undefined || typeof answer === 'number') return res.writeHead(answer ?? 404, { 'Content-Type': 'application/json' }).end('{"error":{"message":"File Not Found"}}');
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(typeof answer === 'string' ? answer : JSON.stringify(answer));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  return { url: `http://127.0.0.1:${server.address().port}`, seen };
+}
+
+test('a local LLM server is recognised by what it answers', async (t) => {
+  // llama.cpp's llama-server: OpenAI-compatible, no Ollama routes.
+  const llamaCpp = await fakeLlmServer(t, {
+    '/v1/models': { object: 'list', data: [{ id: 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', object: 'model', owned_by: 'llamacpp', status: { value: 'unloaded' } }, { id: 'second-model' }] },
+  });
+  assert.deepEqual(await detectLlm(llamaCpp.url), { ok: true, kind: 'openai', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'second-model'], error: null });
+  for (const form of [`${llamaCpp.url}/`, `${llamaCpp.url}/v1`, `${llamaCpp.url}/v1/`]) {
+    assert.equal((await detectLlm(form)).ok, true, `also accepts ${form.replace(llamaCpp.url, '<address>')}`);
+  }
+  assert.ok(llamaCpp.seen.every((path) => path === '/api/tags' || path === '/v1/models'), 'only the two model-list routes are ever requested');
+
+  // Ollama: recognised by its own route, even though it also speaks the OpenAI dialect.
+  const ollama = await fakeLlmServer(t, { '/api/tags': { models: [{ name: 'qwen2.5-coder:14b' }, { name: 'llama3.2:latest' }] }, '/v1/models': { data: [{ id: 'qwen2.5-coder:14b' }] } });
+  assert.deepEqual(await detectLlm(ollama.url), { ok: true, kind: 'ollama', models: ['qwen2.5-coder:14b', 'llama3.2:latest'], error: null });
+
+  // Things that are not a usable LLM server.
+  const web = await fakeLlmServer(t, {});
+  assert.deepEqual(await detectLlm(web.url), { ok: false, kind: null, models: [], error: 'HTTP 404' });
+  const odd = await fakeLlmServer(t, { '/v1/models': { something: 'else' } });
+  assert.match((await detectLlm(odd.url)).error, /not a list of models/);
+  const html = await fakeLlmServer(t, { '/v1/models': '<html>hello</html>' });
+  assert.equal((await detectLlm(html.url)).ok, false);
+  const closed = http.createServer();
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const closedUrl = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  assert.deepEqual(await detectLlm(closedUrl), { ok: false, kind: null, models: [], error: 'ECONNREFUSED' }, 'nothing listening');
+  const empty = await fakeLlmServer(t, { '/v1/models': { data: [] } });
+  assert.deepEqual(await detectLlm(empty.url), { ok: true, kind: 'openai', models: [], error: null });
+  // Model names that could not safely go into an environment variable are dropped.
+  const hostile = await fakeLlmServer(t, { '/v1/models': { data: [{ id: 'good' }, { id: 'two\nlines' }, { id: '' }, { id: 7 }, { id: 'x'.repeat(301) }, null] } });
+  assert.deepEqual((await detectLlm(hostile.url)).models, ['good']);
+
+  // What Aider is told for each kind.
+  assert.deepEqual(llmEnv({ kind: 'openai', model: 'org/model:Q4' }, 'http://host.docker.internal:9931/'), { OPENAI_API_BASE: 'http://host.docker.internal:9931/v1', OPENAI_API_KEY: 'local', AIDER_MODEL: 'openai/org/model:Q4', HARNESS_SERVER_SAMPLING: '1' });
+  assert.deepEqual(llmEnv({ kind: 'openai', model: 'm' }, 'http://h:1/v1', { OPENAI_API_KEY: 'real-key' }).OPENAI_API_KEY, 'real-key', 'a stored key is used if the server wants one');
+  assert.deepEqual(llmEnv({ kind: 'ollama', model: 'qwen2.5-coder:14b' }, 'http://host.docker.internal:11434'), { OLLAMA_API_BASE: 'http://host.docker.internal:11434', AIDER_MODEL: 'ollama_chat/qwen2.5-coder:14b', HARNESS_SERVER_SAMPLING: '1' });
+  assert.deepEqual(llmEnv(null, ''), {});
+  assert.deepEqual(llmEnv({ kind: 'openai', model: null }, 'http://h:1'), {}, 'nothing is set while no model is usable');
+});
+
+test('the harness uses the detected local LLM and waits while that server is down', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const probes = [];
+  let server = { ok: true, kind: 'openai', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'other-model'], error: null };
+  const detect = async (url) => {
+    probes.push(url);
+    return server;
+  };
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock, detect, localhostAlias: 'host.docker.internal' });
+
+  for (const llm_url of ['localhost:9931', 'ftp://localhost:9931', 'http://user:secret@localhost:9931', 'not an address', 'http://a\nb']) {
+    assert.equal((await human('PATCH', '/api/harness/config', { llm_url })).status, 422, llm_url);
+  }
+
+  // The human types the address as they know it; containers are given the name that works for them.
+  const saved = await human('PATCH', '/api/harness/config', { repo: 'alpha', llm_url: ' http://localhost:9931 ', model: 'sonnet' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.llm_url, 'http://localhost:9931');
+  assert.deepEqual(saved.data.llm, { url: 'http://localhost:9931', ok: true, kind: 'openai', model: 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'other-model'], error: null });
+  assert.equal(probes.at(-1), 'http://host.docker.internal:9931');
+
+  await itemIn('To Do');
+  clock += 60_000;
+  let view = await harness.tick();
+  assert.equal(view.state, 'running');
+  assert.equal(view.llm.model, 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL');
+  const env = launcher.starts[0].env;
+  assert.deepEqual([env.AIDER_MODEL, env.OPENAI_API_BASE, env.OPENAI_API_KEY], ['openai/ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'http://host.docker.internal:9931/v1', 'local'], 'the local model wins over the Model field');
+  assert.equal(env.HARNESS_SERVER_SAMPLING, '1', 'and its own sampling settings are to be left alone');
+
+  // A particular model of that server can be chosen; one it does not offer is reported.
+  await runFinished({ human, itemIn }, launcher);
+  await human('PATCH', '/api/harness/config', { llm_model: 'other-model' });
+  clock += 60_000;
+  await harness.tick();
+  assert.equal(launcher.starts.at(-1).env.AIDER_MODEL, 'openai/other-model');
+  await runFinished({ human, itemIn }, launcher);
+  const gone = await human('PATCH', '/api/harness/config', { llm_model: 'deleted-model' });
+  assert.match(gone.data.llm.error, /does not offer the model "deleted-model"/);
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, launcher.starts.length], ['needs_config', 2]);
+  await human('PATCH', '/api/harness/config', { llm_model: '' });
+
+  // The server goes away: tickets wait, with the reason shown, and nothing is started or failed.
+  server = { ok: false, kind: null, models: [], error: 'ECONNREFUSED' };
+  for (let i = 0; i < 3; i++) {
+    clock += 60_000;
+    view = await harness.tick();
+  }
+  assert.equal(view.state, 'needs_config');
+  assert.match(view.detail, /local LLM server at http:\/\/localhost:9931 does not answer \(ECONNREFUSED\)/);
+  assert.equal(launcher.starts.length, 2);
+  const manual = await human('POST', '/api/harness/start');
+  assert.equal(manual.status, 409);
+  assert.match(manual.data.error, /does not answer/);
+  assert.equal((await human('GET', '/api/harness')).data.llm.ok, false);
+
+  // It comes back: the harness continues by itself, without anyone pressing anything.
+  server = { ok: true, kind: 'ollama', models: ['qwen2.5-coder:14b'], error: null };
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.state, launcher.starts.length], ['running', 3]);
+  const ollamaEnv = launcher.starts.at(-1).env;
+  assert.deepEqual([ollamaEnv.AIDER_MODEL, ollamaEnv.OLLAMA_API_BASE, ollamaEnv.OPENAI_API_BASE], ['ollama_chat/qwen2.5-coder:14b', 'http://host.docker.internal:9931', undefined]);
+
+  // Detection is not repeated on every 3-second tick, only when the result is older than 15 seconds or needed.
+  launcher.state = { state: 'running', exit_code: null };
+  const before = probes.length;
+  for (let i = 0; i < 4; i++) {
+    clock += 3_000;
+    await harness.tick();
+  }
+  assert.equal(probes.length, before, 'reused within 15 seconds');
+  clock += 15_000;
+  await harness.tick();
+  assert.equal(probes.length, before + 1);
+
+  // Clearing the address goes back to the Model field.
+  await runFinished({ human, itemIn }, launcher);
+  const cleared = await human('PATCH', '/api/harness/config', { llm_url: '' });
+  assert.equal(cleared.data.llm, null);
+  clock += 60_000;
+  await harness.tick();
+  assert.deepEqual([launcher.starts.at(-1).env.AIDER_MODEL, launcher.starts.at(-1).env.OPENAI_API_BASE], ['sonnet', undefined]);
+});
+
+test('LLM_URL gives the local LLM address a default until one is saved in the board', async (t) => {
+  const launcher = fakeLauncher();
+  const probes = [];
+  const detect = async (url) => (probes.push(url), { ok: true, kind: 'openai', models: ['m1'], error: null });
+  const { human } = await start(t, { launcher, detect, defaultLlmUrl: 'http://localhost:8080' });
+  const config = (await human('GET', '/api/harness/config')).data;
+  assert.deepEqual([config.llm_url, config.llm.model], ['http://localhost:8080', 'm1']);
+  assert.deepEqual(probes, ['http://localhost:8080'], 'without an alias (server not in a container) the address is used as typed');
+  assert.equal((await human('PATCH', '/api/harness/config', { llm_url: '' })).data.llm_url, '', 'the human can still switch it off');
+});
+
+// --- Harness: the script that runs Aider ---------------------------------------
+
+
+test('harness.py does one ticket per run, starts each from scratch, and hands back branches', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  // This test is about one harness run per ticket; the multi-step pipeline has its own test below.
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement the ticket.' }] });
+  const dir = mkdtempSync(join(tmpdir(), 'pm-harness-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  // Keep every git call, including the harness's own, away from the real user configuration.
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+
+  mkdirSync(join(repo, 'docs'), { recursive: true });
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  writeFileSync(join(repo, 'docs', 'CONVENTIONS.md'), 'Be tidy.\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  const mainHead = git('rev-parse', 'HEAD');
+
+  // Plays the part of Aider: reads the prompt, changes files, commits.
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const id = prompt.match(/ticket #(\\d+)/)[1];
+    // What is already lying around when "Aider" starts on this ticket?
+    const history = args[args.indexOf('--chat-history-file') + 1];
+    const leftovers = readdirSync('.').filter((name) => name.startsWith('leftover-') || name.startsWith('.aider'));
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, args, prompt, cwd: process.cwd(), historyExisted: existsSync(history), leftovers }) + '\\n');
+    appendFileSync(history, 'chat about ticket ' + id + '\\n');
+    writeFileSync('leftover-' + id + '.tmp', 'untracked junk from ticket ' + id);
+    writeFileSync('.aider.cache-' + id, 'cache');
+    if (process.env.STUB_MODE === 'fail') { console.log('boom from the stub'); process.exit(3); }
+    if (process.env.STUB_MODE === 'nochange') { console.log('nothing to do'); process.exit(0); }
+    appendFileSync('feature-' + id + '.txt', 'one round of work\\n');
+    if (prompt.includes('with docs')) appendFileSync('docs/NOTES.md', 'notes for ticket ' + id + '\\n');
+    execFileSync('git', ['add', 'feature-' + id + '.txt', 'docs']);
+    execFileSync('git', ['commit', '--quiet', '-m', 'stub: work on ticket ' + id]);
+    console.log('stub aider finished ticket ' + id);
+  `);
+  const runHarness = async (mode, extraEnv = {}) => {
+    const env = {
+      ...gitEnv,
+      PM_URL: base,
+      AGENT_TOKEN: TOKEN,
+      AGENT_NAME: 'aider',
+      HARNESS_REPO_DIR: repo,
+      HARNESS_WORK_DIR: join(dir, 'work'),
+      HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`,
+      STUB_LOG: stubLog,
+      STUB_MODE: mode,
+      ...extraEnv,
+    };
+    try {
+      const { stdout } = await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env });
+      return { code: 0, stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const stubCalls = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+
+  // Nothing to do: it exits straight away.
+  const idle = await runHarness('ok');
+  assert.equal(idle.code, 0, idle.stdout);
+  assert.match(idle.stdout, /To Do is empty/);
+
+  // Two tickets, the more urgent one second in the column.
+  const second = await itemIn('To Do', { title: 'Second thing!', priority: 2 });
+  const first = await itemIn('To Do', { title: 'Add export with docs', priority: 1, acceptance_criteria: '- a file exists' });
+  const run = await runHarness('ok');
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual([(await item(first)).status, (await item(second)).status], ['Review', 'To Do'], 'one run does exactly one ticket, the most urgent');
+  assert.match(run.stdout, /Exiting so that the next step gets a fresh container/);
+  const run2 = await runHarness('ok');
+  assert.equal(run2.code, 0, run2.stdout);
+
+  const [a, b] = [await item(first), await item(second)];
+  assert.deepEqual([a.status, a.claimed_by, b.status, b.claimed_by], ['Review', null, 'Review', null]);
+  assert.deepEqual([a.docs_updated, a.docs_files], [true, ['docs/NOTES.md']], 'doc files are detected from the diff');
+  assert.equal(b.docs_updated, false);
+  assert.match(b.docs_skipped_reason, /No documentation file was changed/);
+  const summary = a.comments.at(-1);
+  assert.equal(summary.author, 'aider');
+  assert.match(summary.body, new RegExp(`Branch: \`pm/${first}-add-export-with-docs\``));
+  assert.match(summary.body, /- stub: work on ticket/);
+  assert.match(summary.body, /- docs\/NOTES\.md\n- feature-\d+\.txt/);
+  assert.match(a.comments[0].body, /^\*\*Step 1\/1 · Write the code\*\*\n\nCommitted to `pm\/\d+-add-export-with-docs`:\n- stub: work on ticket/);
+
+  // Sequential, most urgent first: the first ticket is in Review before the second is claimed.
+  const order = stubCalls().map((call) => Number(call.id));
+  assert.deepEqual(order, [first, second]);
+  const reviewedFirst = a.activity.find((entry) => entry.to_status === 'Review').created_at;
+  const claimedSecond = b.activity.find((entry) => entry.to_status === 'In Progress').created_at;
+  assert.ok(reviewedFirst <= claimedSecond, 'no overlap between tickets');
+
+  // The work arrives as branches; the human's checkout is untouched.
+  assert.deepEqual(git('branch', '--format=%(refname:short)').split('\n').sort(), ['main', `pm/${first}-add-export-with-docs`, `pm/${second}-second-thing`].sort());
+  assert.deepEqual([git('rev-parse', '--abbrev-ref', 'HEAD'), git('rev-parse', 'HEAD'), git('status', '--porcelain')], ['main', mainHead, '']);
+  assert.equal(git('log', '--format=%an|%s', `main..pm/${first}-add-export-with-docs`), 'Test Human|stub: work on ticket ' + first);
+  assert.equal(git('show', `pm/${second}-second-thing:feature-${second}.txt`), 'one round of work');
+  assert.equal(git('rev-list', '--count', `main..pm/${second}-second-thing`), '1', 'each ticket starts from the base branch, not from the previous ticket');
+
+  // How Aider is invoked: unattended, no shell commands, conventions read-only, never inside the mounted repository.
+  const call = stubCalls()[0];
+  for (const flag of ['--yes-always', '--no-suggest-shell-commands', '--no-detect-urls', '--no-gitignore', '--no-check-update']) assert.ok(call.args.includes(flag), flag);
+  assert.equal(call.args[call.args.indexOf('--read') + 1], 'docs/CONVENTIONS.md');
+  assert.ok(!call.cwd.startsWith(repo) && call.cwd.endsWith(join('work', 'repo')), 'works in its own clone');
+  assert.match(call.prompt, /This is step 1 of 1 of the work on this ticket: "Write the code"\.\n\n# Your task in this step\nImplement the ticket\.\n/);
+  assert.match(call.prompt, /# Ticket title\nAdd export with docs\n/);
+  assert.match(call.prompt, /# Acceptance criteria\n- a file exists\n/);
+
+  // Rejected: the next round continues on the same branch and sees the feedback.
+  await human('POST', `/api/items/${first}/move`, { status: 'To Do', comment: 'Please also handle the empty case.' });
+  const again = await runHarness('ok', { HARNESS_AIDER_ARGS: '--model test-model' });
+  assert.equal(again.code, 0, again.stdout);
+  assert.equal((await item(first)).status, 'Review');
+  assert.equal(git('rev-list', '--count', `main..pm/${first}-add-export-with-docs`), '2', 'second commit on top of the first');
+  const round2 = stubCalls().at(-1);
+  assert.match(round2.prompt, /human wrote:\nPlease also handle the empty case\./);
+  assert.deepEqual(round2.args.slice(-2), ['--model', 'test-model'], 'extra Aider arguments are appended');
+
+  // The human has the ticket's branch checked out: git refuses the delivery and the harness says so.
+  git('checkout', '--quiet', `pm/${first}-add-export-with-docs`);
+  await human('POST', `/api/items/${first}/move`, { status: 'To Do', comment: 'One more thing.' });
+  const blocked = await runHarness('ok');
+  assert.equal(blocked.code, 1, blocked.stdout);
+  assert.match((await item(first)).comments.at(-1).body, /The harness stopped on this ticket at step 1\/1 "Write the code": git push .* failed/);
+  assert.equal(git('status', '--porcelain'), '', 'the checked-out branch was not changed under the human');
+  git('checkout', '--quiet', 'main');
+  assert.equal((await runHarness('ok')).code, 0, 'after switching away, Start delivers it');
+  assert.equal((await item(first)).status, 'Review');
+  assert.equal(git('rev-list', '--count', `main..pm/${first}-add-export-with-docs`), '3');
+
+  // Aider fails: the ticket stays In Progress with an explanation, and the harness exits with an error.
+  const third = await itemIn('To Do', { title: 'Third' });
+  const waiting = await itemIn('To Do', { title: 'Waits its turn', priority: 9 });
+  const failed = await runHarness('fail');
+  assert.equal(failed.code, 1, failed.stdout);
+  let c = await item(third);
+  assert.deepEqual([c.status, c.claimed_by], ['In Progress', 'aider']);
+  assert.match(c.comments.at(-1).body, /The harness stopped on this ticket at step 1\/1 "Write the code": Aider exited with code 3\.[\s\S]*boom from the stub/);
+  assert.equal((await item(waiting)).status, 'To Do', 'it stops instead of moving on to the next ticket');
+
+  // Aider "succeeds" without changing anything: also a stop, never an empty review.
+  const empty = await runHarness('nochange');
+  assert.equal(empty.code, 1, empty.stdout);
+  assert.match((await item(third)).comments.at(-1).body, /without committing any change/);
+  assert.equal((await item(third)).status, 'In Progress');
+
+  // Started again, it first resumes its own In Progress ticket, then takes the rest.
+  const resumed = await runHarness('ok');
+  assert.equal(resumed.code, 0, resumed.stdout);
+  assert.match(resumed.stdout, new RegExp(`ticket #${third}: Third, step 1/1`), 'it continues its own In Progress ticket first');
+  c = await item(third);
+  assert.deepEqual([c.status, (await item(waiting)).status], ['Review', 'To Do'], 'the resumed ticket is this run\'s one ticket');
+  assert.equal((await runHarness('ok')).code, 0);
+  assert.equal((await item(waiting)).status, 'Review');
+  assert.deepEqual(stubCalls().slice(-2).map((entry) => Number(entry.id)), [third, waiting]);
+
+  // Every ticket started from scratch: no files, caches or chat history from any earlier ticket.
+  const calls = stubCalls();
+  assert.ok(calls.length >= 9, 'the stub ran many times in the same work directory');
+  assert.deepEqual(calls.filter((entry) => entry.historyExisted || entry.leftovers.length > 0), []);
+  assert.equal(git('ls-files', '--others', '--exclude-standard'), '', 'none of that junk reached the repository');
+  for (const branch of git('branch', '--format=%(refname:short)').split('\n')) {
+    assert.doesNotMatch(git('ls-tree', '-r', '--name-only', branch), /leftover-|\.aider/, `${branch} carries no junk`);
+  }
+
+  // Started for one particular ticket (as PM Tool does), it takes that one, not the most urgent.
+  const urgent = await itemIn('To Do', { title: 'Urgent', priority: 0 });
+  const chosen = await itemIn('To Do', { title: 'Chosen', priority: 9 });
+  const forOne = await runHarness('ok', { HARNESS_TICKET: String(chosen) });
+  assert.equal(forOne.code, 0, forOne.stdout);
+  assert.deepEqual([(await item(chosen)).status, (await item(urgent)).status], ['Review', 'To Do']);
+  // If that ticket is no longer waiting (the human moved it meanwhile), it does nothing rather than take another.
+  const before = stubCalls().length;
+  const stale = await runHarness('ok', { HARNESS_TICKET: String(chosen) });
+  assert.equal(stale.code, 0, stale.stdout);
+  assert.match(stale.stdout, new RegExp(`ticket #${chosen} is not waiting for this agent any more \\(it is Review\\)`));
+  assert.deepEqual([stubCalls().length, (await item(urgent)).status], [before, 'To Do']);
+  await human('POST', `/api/items/${urgent}/move`, { status: 'Done' });
+
+  // Configuration problems are reported as such.
+  const noRepo = await runHarness('ok', { HARNESS_REPO_DIR: join(dir, 'missing') });
+  assert.equal(noRepo.code, 2);
+  assert.match(noRepo.stdout, /CONFIGURATION PROBLEM: .*is not a git repository/);
+  const badToken = await runHarness('ok', { AGENT_TOKEN: 'wrong' });
+  assert.equal(badToken.code, 2);
+  assert.match(badToken.stdout, /rejected the agent token/);
+});
+
+test('harness.py runs one pipeline step per run and passes results on through the ticket', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Plan', kind: 'analyse', prompt: 'Write the plan. PLAN-INSTRUCTIONS' },
+      { name: 'Write the code', kind: 'code', prompt: 'Follow the plan. CODE-INSTRUCTIONS' },
+      { name: 'Review', kind: 'analyse', prompt: 'Review the diff. REVIEW-INSTRUCTIONS' },
+      { name: 'Fix findings', kind: 'code', prompt: 'Fix what the review found. FIX-INSTRUCTIONS' },
+    ],
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'pm-pipeline-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+
+  // Plays Aider. In ask mode it writes an answer into the chat history the way Aider does; otherwise it commits.
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, readFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const id = prompt.match(/ticket #(\\d+)/)[1];
+    const step = Number(prompt.match(/This is step (\\d+) of/)[1]);
+    const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
+    const settingsAt = args.indexOf('--model-settings-file');
+    const settings = settingsAt === -1 ? null : readFileSync(args[settingsAt + 1], 'utf8');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt, settings }) + '\\n');
+    if (process.env.STUB_ANSWERS === 'loop') {
+      // A model stuck in a loop: the same fifteen lines for ever. It must be stopped, not waited for.
+      for (let round = 0; round < 40; round++) for (let n = 0; n < 15; n++) console.log('Potential bug: styles.css has no rule number ' + n + '. yes.\\n');
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+    }
+    const history = args[args.indexOf('--chat-history-file') + 1];
+    const quoted = prompt.split('\\n').map((line) => '#### ' + line + '  ').join('\\n');
+    // Real answers contain markdown that looks like Aider's own markers ("#### " and "> "); it must survive.
+    const report = 'REPORT of step ' + step + ' for ticket ' + id + '.\\n\\n#### A heading inside the answer\\n> and a quoted line\\n\\n1. A first point that is long enough to be a real answer.\\n2. A second point.';
+    const note = 'Yes, please also add the main file.';
+    // A reasoning model's thinking is recorded by Aider inside a tag; it must not end up on the ticket.
+    const thinking = '<thinking-content-7bbeb8e1>\\n\\nLet me think. PRIVATE-THOUGHTS\\n\\n</thinking-content-7bbeb8e1>\\n\\n';
+    const turns = { one: [thinking + report], followup: [report, note], refined: [note, report + '\\n3. Refined after reading the files.'], empty: [], thinkingonly: [thinking] }[process.env.STUB_ANSWERS ?? 'one'];
+    if (ask) {
+      let text = '\\n# aider chat started at 2026-11-29 15:00:00\\n\\n> Aider v0.86.2  \\n> Model: stub with ask edit format  \\n\\n' + quoted + '\\n';
+      for (const turn of turns) text += '\\n' + turn + '\\n\\n> Tokens: 10 sent, 10 received.  \\n> README.md  \\n> Add file to the chat? (Y)es/(N)o [Yes]: y  \\n';
+      appendFileSync(history, text);
+      console.log('stub answered step ' + step);
+    } else if (process.env.STUB_CODE !== 'noop') {
+      appendFileSync('feature-' + id + '.txt', 'work of step ' + step + '\\n');
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: step ' + step + ' of ticket ' + id]);
+    }
+  `);
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const stubCalls = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const branches = () => git('branch', '--format=%(refname:short)').split('\n').sort();
+
+  const id = await itemIn('To Do', { title: 'Add export', acceptance_criteria: '- it exports' });
+  const branch = `pm/${id}-add-export`;
+
+  // Run 1: the plan. A written answer, no code, and the ticket stays with the harness.
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  let ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.claimed_by, ticket.pipeline_step], ['In Progress', 'aider', 1]);
+  assert.deepEqual(ticket.comments.map((c) => [c.author, c.body]), [['aider', `**Step 1/4 · Plan**\n\nREPORT of step 1 for ticket ${id}.\n\n#### A heading inside the answer\n> and a quoted line\n\n1. A first point that is long enough to be a real answer.\n2. A second point.`]]);
+  assert.deepEqual(branches(), ['main'], 'a report step delivers no branch');
+  assert.deepEqual(stubCalls().map((call) => [call.step, call.ask]), [[1, true]], 'exactly one step per run');
+  assert.match(stubCalls()[0].prompt, /# Your task in this step\nWrite the plan\. PLAN-INSTRUCTIONS\n/);
+  assert.match(stubCalls()[0].prompt, /\(no code has been changed for this ticket yet\)/);
+  assert.match(stubCalls()[0].prompt, /Do not change any file\./);
+
+  // Run 2: the code. It is given the plan, commits, and the branch appears.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`^\\*\\*Step 2/4 · Write the code\\*\\*\\n\\nCommitted to \`${branch}\`:\\n- stub: step 2 of ticket ${id}\\n\\nFiles changed in this step:\\n- feature-${id}\\.txt$`));
+  assert.deepEqual(branches(), ['main', branch]);
+  let call = stubCalls().at(-1);
+  assert.deepEqual([call.step, call.ask], [2, false]);
+  assert.match(call.prompt, /Follow the plan\. CODE-INSTRUCTIONS/);
+  assert.match(call.prompt, /aider wrote:\n\*\*Step 1\/4 · Plan\*\*\n\nREPORT of step 1 for ticket/, 'the plan reaches the next step through the ticket');
+  assert.doesNotMatch(call.prompt, /Do not change any file\./);
+
+  // Run 3: the review sees the diff. Aider asked a follow-up question after the answer; the answer is what counts.
+  run = await runHarness({ STUB_ANSWERS: 'followup' });
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(id);
+  assert.equal(ticket.pipeline_step, 3);
+  assert.match(ticket.comments.at(-1).body, /^\*\*Step 3\/4 · Review\*\*\n\nREPORT of step 3 for ticket \d+\.\n\n#### A heading inside the answer\n> and a quoted line\n\n1\. A first point[\s\S]*2\. A second point\.$/);
+  call = stubCalls().at(-1);
+  assert.deepEqual([call.step, call.ask], [3, true]);
+  assert.match(call.prompt, new RegExp(`# Changes made for this ticket so far[^\\n]*\\ndiff --git a/feature-${id}\\.txt b/feature-${id}\\.txt[\\s\\S]*\\n\\+work of step 2\\n`), 'the diff of the branch is in the prompt');
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '1', 'a report step commits nothing');
+
+  // Run 4: the last step finds nothing to fix. That is fine for a later code step, and the ticket is handed over.
+  run = await runHarness({ STUB_CODE: 'noop' });
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.claimed_by, ticket.pipeline_step], ['Review', null, null]);
+  assert.deepEqual(ticket.comments.slice(-2).map((c) => c.body.split('\n')[0]), ['**Step 4/4 · Fix findings**', `Aider finished ticket #${id}: all 4 pipeline steps are done.`]);
+  assert.match(ticket.comments.at(-2).body, /No changes were needed in this step\./);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`Branch: \`${branch}\`[\\s\\S]*Commits on the branch:\\n- stub: step 2 of ticket ${id}\\n[\\s\\S]*- feature-${id}\\.txt`));
+  assert.equal(ticket.docs_updated, false);
+  assert.equal(stubCalls().length, 4);
+  assert.deepEqual([(await runHarness()).code, stubCalls().length], [0, 4], 'nothing left to do');
+
+  // Rejected: the pipeline starts over from step 1, with the feedback and the earlier results in view.
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Handle the empty case too.' });
+  // The model first asks for a file and only then gives the real answer: the later, fuller answer counts.
+  run = await runHarness({ STUB_ANSWERS: 'refined' });
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 1]);
+  assert.match(ticket.comments.at(-1).body, /^\*\*Step 1\/4 · Plan\*\*\n\nREPORT of step 1[\s\S]*3\. Refined after reading the files\.$/);
+  call = stubCalls().at(-1);
+  assert.match(call.prompt, /human wrote:\nHandle the empty case too\./);
+  assert.match(call.prompt, /\+work of step 2\n/, 'the earlier round\'s code is shown to the planner');
+
+  // A code step that is the first of the pipeline must produce a change; the step is retried, not skipped.
+  run = await runHarness({ STUB_CODE: 'noop' });
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 1]);
+  assert.match(ticket.comments.at(-1).body, /The harness stopped on this ticket at step 2\/4 "Write the code": Aider finished without committing any change\./);
+  run = await runHarness();
+  assert.deepEqual([run.code, (await item(id)).pipeline_step], [0, 2]);
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '2', 'the second round continues on the same branch');
+
+  // A report step with no answer fails the same way, whether the model returned nothing or only its thinking.
+  run = await runHarness({ STUB_ANSWERS: 'thinkingonly' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.doesNotMatch(JSON.stringify((await item(id)).comments), /PRIVATE-THOUGHTS/);
+  run = await runHarness({ STUB_ANSWERS: 'empty' });
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(id);
+  assert.equal(ticket.pipeline_step, 2);
+  assert.match(ticket.comments.at(-1).body, /at step 3\/4 "Review": Aider finished without writing an answer\./);
+
+  // A model that keeps printing the same lines is stopped at once instead of being waited for until the time limit.
+  const loopStarted = Date.now();
+  run = await runHarness({ STUB_ANSWERS: 'loop' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.ok(Date.now() - loopStarted < 30_000, 'stopped long before the stand-in would have finished');
+  ticket = await item(id);
+  assert.equal(ticket.pipeline_step, 2, 'the step is not counted as done');
+  assert.match(ticket.comments.at(-1).body, /at step 3\/4 "Review": The model got stuck repeating the same lines over and over and was stopped\./);
+  assert.equal(stubCalls().at(-1).settings, null, 'no sampling override unless a local model server is in use');
+
+  // With a local model server, Aider is told to leave the temperature to that server.
+  run = await runHarness({ HARNESS_SERVER_SAMPLING: '1', AIDER_MODEL: 'openai/org/Model-GGUF:Q4' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(stubCalls().at(-1).settings, '- name: "openai/org/Model-GGUF:Q4"\n  use_temperature: false\n');
+  assert.equal((await item(id)).pipeline_step, 3);
+
+  // The human shortens the pipeline while the ticket is in it: the next run simply hands it over.
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Write the code', kind: 'code', prompt: 'c' }] });
+  const before = stubCalls().length;
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, stubCalls().length - before], ['Review', 0]);
+  assert.match(ticket.comments.at(-1).body, /all 2 pipeline steps are done/);
+});
+
+test('harness.py sends a ticket back a step when a step is not satisfied, within the limit', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  const steps = [
+    { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.' },
+    { name: 'Build', kind: 'code', prompt: 'Follow the plan.' },
+    { name: 'QA', kind: 'analyse', prompt: 'Check the acceptance criteria.' },
+  ];
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 2 });
+  const dir = mkdtempSync(join(tmpdir(), 'pm-loop-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+
+  // Plays Aider. STUB_SEND_BACK names the step numbers that are "not satisfied" in this run.
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, readFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const id = prompt.match(/ticket #(\\d+)/)[1];
+    const step = Number(prompt.match(/This is step (\\d+) of/)[1]);
+    const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
+    const back = (process.env.STUB_SEND_BACK ?? '').split(',').includes(String(step));
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt }) + '\\n');
+    const answer = back
+      ? 'Requirement not met in step ' + step + ': REASON-' + step + '.\\n\\n**STEP RESULT: SEND BACK**'
+      : 'All good in step ' + step + '.\\n\\nSTEP RESULT: DONE';
+    appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt  \\n\\n' + answer + '\\n\\n> Tokens: 1 sent, 1 received.  \\n');
+    if (!ask && !back) {
+      appendFileSync('feature-' + id + '.txt', 'work of step ' + step + '\\n');
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: build ticket ' + id]);
+    }
+  `);
+  const runHarness = async (sendBack = '') => {
+    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const stubCalls = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const where = async (id) => {
+    const ticket = await item(id);
+    return [ticket.status, ticket.pipeline_step, ticket.pipeline_returns];
+  };
+  const ok = async (sendBack) => {
+    const run = await runHarness(sendBack);
+    assert.equal(run.code, 0, run.stdout);
+    return run;
+  };
+
+  const id = await itemIn('To Do', { title: 'Looping ticket' });
+  await ok(); // Plan
+  await ok(); // Build
+  assert.deepEqual(await where(id), ['In Progress', 2, 0]);
+  assert.doesNotMatch(stubCalls()[0].prompt, /# How to finish this step|STEP RESULT/, 'the first step has no step to send back to, so it is not offered');
+  assert.match(stubCalls()[1].prompt, /# How to finish this step[\s\S]*STEP RESULT: DONE[\s\S]*STEP RESULT: SEND BACK\n\s+if they are not met[\s\S]*previous step \("Plan"\)/);
+
+  // QA is not satisfied: the ticket goes back to Build instead of on to Review.
+  let run = await ok('3');
+  assert.match(run.stdout, /step 3\/3 "QA" was not satisfied and sent the ticket back to step 2/);
+  assert.deepEqual(await where(id), ['In Progress', 1, 1]);
+  let ticket = await item(id);
+  assert.equal(ticket.comments.at(-1).body, '**Step 3/3 · QA · sent back to step 2 (Build), send-back 1 of 2**\n\nRequirement not met in step 3: REASON-3.\n\n**STEP RESULT: SEND BACK**');
+
+  // Build runs again, in a fresh run, and is told why.
+  await ok();
+  assert.deepEqual(await where(id), ['In Progress', 2, 1]);
+  const rebuild = stubCalls().at(-1);
+  assert.deepEqual([rebuild.step, rebuild.ask], [2, false]);
+  assert.match(rebuild.prompt, /sent back to step 2 \(Build\), send-back 1 of 2\*\*\n\nRequirement not met in step 3: REASON-3\./);
+  assert.match(rebuild.prompt, /If the latest of them says the ticket was "sent back to step 2", you are repeating this step/);
+  assert.equal(git('rev-list', '--count', `main..pm/${id}-looping-ticket`), '2', 'the repeated step adds to the same branch');
+
+  // A code step can send back too: it changes nothing and says what the plan lacks. That is not a failure.
+  await ok('3'); // QA sends back again (2 of 2)
+  run = await ok('2'); // Build cannot work with the plan
+  assert.deepEqual(await where(id), ['In Progress', 2, 2], 'the limit is used up, so Build could not send it back to Plan and the ticket moved on to QA');
+  ticket = await item(id);
+  assert.match(ticket.comments.at(-1).body, /^\*\*Step 2\/3 · Build · NOT SATISFIED, but the limit of 2 send-backs is used up: moving on\*\*\n\nRequirement not met in step 2: REASON-2\.[\s\S]*No code was changed in this step\.$/);
+  assert.match(run.stdout, /send-back limit is used up; moving on/);
+  assert.equal(ticket.pipeline_unresolved, true);
+
+  // QA, still unhappy, cannot send back any more either: the ticket reaches Review, clearly marked.
+  await ok('3');
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 2, true]);
+  assert.match(ticket.comments.at(-2).body, /^\*\*Step 3\/3 · QA · NOT SATISFIED, but the limit of 2 send-backs is used up: moving on\*\*/);
+  assert.match(ticket.comments.at(-1).body, /all 3 pipeline steps are done\.\n\nWARNING: not every step was satisfied\./);
+  assert.deepEqual(stubCalls().map((call) => call.step), [1, 2, 3, 2, 3, 2, 3], 'one step per run, back and forth');
+
+  // A ticket whose steps are satisfied after one send-back says so, without a warning.
+  const second = await itemIn('To Do', { title: 'Second' });
+  await ok();
+  await ok();
+  await ok('3');
+  await ok();
+  await ok();
+  ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 1, false]);
+  assert.match(ticket.comments.at(-1).body, /The ticket was sent back a step 1 time\(s\) on the way, and every step was satisfied in the end\./);
+  assert.doesNotMatch(ticket.comments.at(-1).body, /WARNING/);
+
+  // Sending back from the first code step when it is allowed: back to Plan, nothing committed, no failure.
+  const third = await itemIn('To Do', { title: 'Third' });
+  await ok();
+  await ok('2');
+  assert.deepEqual(await where(third), ['In Progress', 0, 1]);
+  assert.deepEqual(git('branch', '--list', `pm/${third}-*`), '', 'no branch yet');
+  await human('POST', `/api/items/${third}/move`, { status: 'Done' });
+
+  // With sending back switched off, the verdict is neither asked for nor acted on.
+  await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0 });
+  const fourth = await itemIn('To Do', { title: 'Fourth' });
+  await ok();
+  await ok();
+  await ok('3');
+  ticket = await item(fourth);
+  assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 0, false]);
+  assert.doesNotMatch(stubCalls().at(-1).prompt, /# How to finish this step/);
+});
+
+test('openapi.json documents exactly the routes the server has', async (t) => {
+  const { human } = await start(t);
+  const spec = (await human('GET', '/openapi.json')).data;
+  const documented = Object.entries(spec.paths)
+    .flatMap(([path, methods]) => Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`))
+    .sort();
+
+  const app = createApp({ db: openDb(':memory:'), token: TOKEN });
+  const actual = app.router.stack
+    .filter((layer) => layer.route)
+    .flatMap((layer) =>
+      Object.keys(layer.route.methods).map((method) => `${method.toUpperCase()} ${layer.route.path.replace(/:(\w+)/g, '{$1}')}`),
+    )
+    .sort();
+  assert.deepEqual(documented, actual);
+
+  for (const [path, methods] of Object.entries(spec.paths)) {
+    for (const [method, operation] of Object.entries(methods)) {
+      assert.ok(operation.summary && operation.description, `${method} ${path} has a summary and description`);
+      const needsToken = path.startsWith('/api/agent');
+      assert.equal(Boolean(operation.security?.length), needsToken, `${method} ${path} security matches the server`);
+    }
+  }
+
+  const docsPage = await human('GET', '/docs');
+  assert.equal(docsPage.status, 200);
+  assert.match(docsPage.headers.get('content-type'), /^text\/html/);
+});
+
+test('docs/CODEMAP.md generated section is up to date', () => {
+  execFileSync(process.execPath, [join(ROOT, 'scripts', 'codemap.js'), '--check'], { stdio: 'pipe' });
+});

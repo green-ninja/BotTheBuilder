@@ -1,0 +1,641 @@
+// Harness launcher: the only part of the system that holds the Docker socket.
+//
+// It runs as its own container on a private network that only pm-tool shares.
+// It can do exactly three things to exactly one container, the Aider harness
+// named `pm-harness`: start it, stop it, and report on it (state and logs).
+//
+// What a caller may decide is deliberately narrow:
+//   - which repository the harness works on, but only by NAME, and only among
+//     the git repositories that sit directly inside the one projects folder
+//     mounted into this container. No caller can make it mount another path.
+//   - settings for Aider and the harness script, as environment variables
+//     with allowed names (model, provider keys, base branch, ...).
+//   - the agent token.
+//   - creating a NEW git repository in the projects folder, by name only. It
+//     can never touch a folder that already exists there.
+//   - merging the branch of one ticket (pm/<ticket id>-...) into the base
+//     branch of a repository from the projects folder. No other branch.
+// Image, user, network, privileges and the command that is run come from this
+// process's own configuration (the host's .env), never from a caller.
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import http from 'node:http';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+
+const CONTAINER = 'pm-harness';
+const REPO_INIT_CONTAINER = 'pm-repo-init';
+const REPO_MERGE_CONTAINER = 'pm-repo-merge';
+const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * What the one-off container runs to create a repository. The name arrives in
+ * the environment variable REPO_NAME and is never part of the script text.
+ * `mkdir` without -p fails if anything with that name exists, so an existing
+ * folder cannot be touched.
+ */
+export const CREATE_REPO_SCRIPT = `
+cd "\${PROJECTS_DIR:-/projects}"
+mkdir -- "$REPO_NAME"
+cd -- "$REPO_NAME"
+git init --quiet --initial-branch=main
+printf '# %s\\n' "$REPO_NAME" > README.md
+git add README.md
+git -c user.name="PM Tool" -c user.email="pm-tool@localhost" commit --quiet -m "Initial commit"
+`;
+
+/**
+ * What the one-off container runs to deliver a ticket: it merges the ticket's
+ * branch into the base branch of the repository mounted at /repo. TICKET_ID
+ * and WORK_BASE arrive in the environment. The ticket's branch is found by its
+ * number (pm/<id> or pm/<id>-...), so no branch name comes from outside.
+ *
+ * If the base branch is the one checked out, the merge happens right in the
+ * working tree, so the files appear in the folder; git itself refuses if that
+ * would overwrite uncommitted changes. Otherwise only the base branch is
+ * moved and the working tree is left alone. The last line printed is
+ * "RESULT: merged <branch> into <base>" or "RESULT: nothing".
+ */
+export const MERGE_SCRIPT = `
+cd "\${REPO_DIR:-/repo}"
+git config --global --add safe.directory '*'
+base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
+if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
+branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/pm/$TICKET_ID" "refs/heads/pm/$TICKET_ID-*" | head -n 1)
+if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
+name=$(git config user.name || echo "PM Tool")
+email=$(git config user.email || echo "pm-tool@localhost")
+if git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$base"; then
+  : # everything on the ticket's branch is already in the base branch
+elif [ "$(git symbolic-ref --quiet --short HEAD || true)" = "$base" ]; then
+  if ! git -c user.name="$name" -c user.email="$email" merge --quiet --no-edit "$branch" 2>&1; then
+    git merge --abort 2>/dev/null || true
+    echo "The branch $branch could not be merged into $base (see above). Nothing was changed."
+    exit 5
+  fi
+elif git merge-base --is-ancestor "refs/heads/$base" "refs/heads/$branch"; then
+  git update-ref "refs/heads/$base" "$(git rev-parse "refs/heads/$branch")"
+else
+  if ! tree=$(git merge-tree --write-tree "refs/heads/$base" "refs/heads/$branch" 2>&1); then
+    echo "The branch $branch conflicts with $base and could not be merged. Nothing was changed."
+    exit 5
+  fi
+  commit=$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git commit-tree "$tree" -p "refs/heads/$base" -p "refs/heads/$branch" -m "Merge branch '$branch' into $base")
+  git update-ref "refs/heads/$base" "$commit"
+fi
+git branch -D "$branch" >/dev/null 2>&1 || true
+echo "RESULT: merged $branch into $base"
+`;
+const HARNESS_SCRIPT = join(import.meta.dirname, 'harness.py');
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+/** Reads the launcher configuration from environment variables. */
+export function readConfig(env = process.env) {
+  return {
+    // Optional: a repository pinned on the host by absolute path. Used when the
+    // caller names none; it may lie outside the projects folder.
+    repo: env.HARNESS_REPO || '',
+    // Where the projects folder is mounted in this container, and (optionally)
+    // its path on the host. If the host path is not given it is looked up.
+    projectsMount: env.HARNESS_PROJECTS_MOUNT || '/projects',
+    projectsHostDir: env.HARNESS_PROJECTS_HOST_DIR || '',
+    image: env.HARNESS_IMAGE || 'paulgauthier/aider-full:latest',
+    // Image for the one-off container that creates a repository (needs sh and
+    // git). Default: the image this launcher itself runs in.
+    helperImage: env.HARNESS_HELPER_IMAGE || '',
+    network: env.HARNESS_NETWORK || 'agent-net',
+    user: env.HARNESS_USER || '', // optional "uid:gid" for the harness process
+    pmUrl: env.PM_URL || 'http://pm-tool:8000',
+    agentName: env.AGENT_NAME || 'aider',
+    forwarded: forwardedEnv(env),
+  };
+}
+
+// Settings of the launcher itself; never passed on to the harness.
+const LAUNCHER_ONLY = new Set([
+  'HARNESS_REPO',
+  'HARNESS_IMAGE',
+  'HARNESS_NETWORK',
+  'HARNESS_USER',
+  'HARNESS_FORWARD_ENV',
+  'HARNESS_HELPER_IMAGE',
+  'HARNESS_PROJECTS_DIR',
+  'HARNESS_PROJECTS_MOUNT',
+  'HARNESS_PROJECTS_HOST_DIR',
+]);
+// Harness settings that only the host's .env may set: what is executed, and
+// the paths the harness script works in.
+const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
+
+function isForwardable(name) {
+  return /^(AIDER|HARNESS)_[A-Z0-9_]+$/.test(name) || /^[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION)$/.test(name);
+}
+
+/**
+ * The environment variables from the launcher's own environment (the host's
+ * .env) that are handed on to the harness container: Aider's own settings
+ * (AIDER_*), harness settings (HARNESS_*), provider credentials and endpoints
+ * (*_API_KEY, *_API_BASE, *_API_VERSION), and anything named in
+ * HARNESS_FORWARD_ENV. Nothing else from the launcher's environment leaks in.
+ * Returns a { NAME: value } map.
+ */
+export function forwardedEnv(env) {
+  const extra = new Set((env.HARNESS_FORWARD_ENV || '').split(',').map((name) => name.trim()).filter(Boolean));
+  return Object.fromEntries(
+    Object.entries(env)
+      .filter(([name, value]) => value !== '' && !LAUNCHER_ONLY.has(name))
+      .filter(([name]) => extra.has(name) || isForwardable(name))
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
+/** A request the launcher understands but will not carry out (answered with HTTP 400). */
+export class Refused extends Error {}
+
+/**
+ * Checks the settings a caller wants to add to the harness environment.
+ * Callers may set Aider, harness and provider variables, but nothing that
+ * decides what is executed or mounted.
+ */
+export function callerEnv(env) {
+  if (env === undefined || env === null) return {};
+  if (typeof env !== 'object' || Array.isArray(env)) throw new Refused('env must be an object of NAME: value');
+  for (const [name, value] of Object.entries(env)) {
+    if (!isForwardable(name) || HOST_ONLY.has(name)) throw new Refused(`${name} cannot be set by a caller`);
+    if (typeof value !== 'string' || value.length > 10_000 || /[\0\r\n]/.test(value)) throw new Refused(`${name} must be a single-line string`);
+  }
+  return { ...env };
+}
+
+/** The one container this launcher is able to create. */
+export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
+  const settings = Object.entries({ ...config.forwarded, ...env })
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([name, value]) => `${name}=${value}`);
+  return {
+    Image: config.image,
+    Entrypoint: ['python3', '-u', '/harness/harness.py'],
+    Cmd: [],
+    WorkingDir: '/tmp',
+    ...(config.user ? { User: config.user } : {}),
+    Env: [...settings, `PM_URL=${config.pmUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
+    Labels: { 'pm-tool.role': 'harness' },
+    HostConfig: {
+      Binds: [`${repoPath}:/repo`],
+      NetworkMode: config.network,
+      // Lets Aider reach an LLM server running on this computer (needed on Linux; Docker Desktop has it built in).
+      ExtraHosts: ['host.docker.internal:host-gateway'],
+      Init: true, // so that "stop" ends the harness promptly
+      AutoRemove: false, // kept after exit so its exit code and logs can be read
+      RestartPolicy: { Name: 'no' },
+      Privileged: false,
+      CapDrop: ['ALL'],
+      SecurityOpt: ['no-new-privileges:true'],
+    },
+  };
+}
+
+/**
+ * The one-off container that creates a new repository: the launcher's own
+ * image, no network, a read-only root, no privileges, and the projects folder
+ * as its only mount. It runs CREATE_REPO_SCRIPT and nothing else.
+ */
+export function repoInitSpec(config, { image, hostDir, name }) {
+  return {
+    Image: image,
+    Entrypoint: ['sh', '-euc', CREATE_REPO_SCRIPT],
+    Cmd: [],
+    WorkingDir: '/tmp',
+    // Run as the same user as the harness, so that the harness can write to the new repository.
+    ...(config.user ? { User: config.user } : {}),
+    Env: [`REPO_NAME=${name}`, 'HOME=/tmp'],
+    Labels: { 'pm-tool.role': 'repo-init' },
+    HostConfig: {
+      Binds: [`${hostDir.replace(/\/+$/, '')}:/projects`],
+      NetworkMode: 'none',
+      AutoRemove: false, // kept until its exit code and output have been read
+      ReadonlyRootfs: true,
+      Tmpfs: { '/tmp': '' },
+      Privileged: false,
+      CapDrop: ['ALL'],
+      SecurityOpt: ['no-new-privileges:true'],
+    },
+  };
+}
+
+/**
+ * The one-off container that merges a ticket's branch: like the one that
+ * creates a repository, but its only mount is the one repository concerned.
+ */
+export function mergeSpec(config, { image, repoPath, ticket, base }) {
+  return {
+    Image: image,
+    Entrypoint: ['sh', '-euc', MERGE_SCRIPT],
+    Cmd: [],
+    WorkingDir: '/tmp',
+    ...(config.user ? { User: config.user } : {}),
+    Env: [`TICKET_ID=${ticket}`, `WORK_BASE=${base}`, 'HOME=/tmp'],
+    Labels: { 'pm-tool.role': 'repo-merge' },
+    HostConfig: {
+      Binds: [`${repoPath}:/repo`],
+      NetworkMode: 'none',
+      AutoRemove: false,
+      ReadonlyRootfs: true,
+      Tmpfs: { '/tmp': '' },
+      Privileged: false,
+      CapDrop: ['ALL'],
+      SecurityOpt: ['no-new-privileges:true'],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Docker Engine API over the unix socket
+// ---------------------------------------------------------------------------
+
+/** Minimal Docker Engine API client. `request` resolves to { status, body: Buffer }. */
+export function dockerClient(socketPath) {
+  function request(method, path, { body, type = 'application/json' } = {}) {
+    return new Promise((resolve, reject) => {
+      const payload = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
+      const headers = payload ? { 'Content-Type': type, 'Content-Length': payload.length } : {};
+      const req = http.request({ socketPath, method, path, headers }, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+  }
+  return { request };
+}
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function dockerMessage(response) {
+  const text = response.body.toString().trim();
+  return parseJson(text)?.message ?? (text || `HTTP ${response.status}`);
+}
+
+/** A tar archive holding one directory with one file, for the "put archive" API. */
+export function tarWithFile(directory, name, content) {
+  function header(path, size, type, mode) {
+    const block = Buffer.alloc(512);
+    block.write(path, 0, 100);
+    block.write(`${mode}\0`, 100, 8); // mode
+    block.write('0000000\0', 108, 8); // uid
+    block.write('0000000\0', 116, 8); // gid
+    block.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 12);
+    block.write('00000000000\0', 136, 12); // mtime
+    block.write('        ', 148, 8); // checksum placeholder
+    block.write(type, 156, 1);
+    block.write('ustar\x0000', 257, 8);
+    const sum = block.reduce((total, byte) => total + byte, 0);
+    block.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+    return block;
+  }
+  const data = Buffer.from(content);
+  const padding = Buffer.alloc((512 - (data.length % 512)) % 512);
+  return Buffer.concat([
+    header(`${directory}/`, 0, '5', '0000755'),
+    header(`${directory}/${name}`, data.length, '0', '0000644'),
+    data,
+    padding,
+    Buffer.alloc(1024), // end of archive
+  ]);
+}
+
+/** Docker log streams are framed: 8-byte header (stream, 0, 0, 0, length), then the text. */
+export function demuxLogs(buffer) {
+  const parts = [];
+  let offset = 0;
+  while (offset + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset + 4);
+    parts.push(buffer.subarray(offset + 8, offset + 8 + length));
+    offset += 8 + length;
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+// ---------------------------------------------------------------------------
+// The launcher
+// ---------------------------------------------------------------------------
+
+export function createLauncher({ docker, config, script = () => readFileSync(HARNESS_SCRIPT), selfId = hostname() }) {
+  let projectsHostDir = config.projectsHostDir; // looked up once if not configured
+  let self = null; // this launcher's own container, as Docker describes it (looked up once)
+  let helperBusy = false; // one one-off container (create a repository, merge a branch) at a time
+  let starting = null; // promise while a start is in progress
+  let phase = ''; // what that start is doing right now
+  let lastError = null; // why the last start failed
+  let stoppedOnRequest = false; // the current container was stopped through stop()
+
+  const containerPath = `/containers/${CONTAINER}`;
+
+  /**
+   * The git repositories a caller may choose from: real directories (no
+   * symlinks, no hidden ones) directly inside the mounted projects folder
+   * that contain a `.git` directory.
+   */
+  function listRepos() {
+    if (!existsSync(config.projectsMount)) return [];
+    return readdirSync(config.projectsMount, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.includes(':'))
+      .filter((entry) => lstatSync(join(config.projectsMount, entry.name, '.git'), { throwIfNoEntry: false })?.isDirectory())
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'en'));
+  }
+
+  /** This launcher's own container as Docker describes it, or null outside a container. */
+  async function selfInfo() {
+    if (self) return self;
+    const res = await docker.request('GET', `/containers/${selfId}/json`);
+    if (res.status === 200) self = JSON.parse(res.body.toString());
+    return self;
+  }
+
+  /** The projects folder's path on the host: configured, or read from this container's own mounts. */
+  async function hostProjectsDir() {
+    if (projectsHostDir || !existsSync(config.projectsMount)) return projectsHostDir;
+    const me = await selfInfo();
+    if (!me) return '';
+    const declared = (me.HostConfig?.Mounts ?? []).find((mount) => mount.Target === config.projectsMount)?.Source;
+    const bound = (me.HostConfig?.Binds ?? []).map((bind) => bind.split(':')).find((parts) => parts[1] === config.projectsMount)?.[0];
+    const mounted = (me.Mounts ?? []).find((mount) => mount.Destination === config.projectsMount)?.Source;
+    projectsHostDir = declared ?? bound ?? mounted ?? '';
+    return projectsHostDir;
+  }
+
+  /** What the settings dialog needs to offer a choice of repository. */
+  async function repos() {
+    return { projects_dir: (await hostProjectsDir()) || null, repos: listRepos(), default_repo: config.repo || null };
+  }
+
+  /**
+   * Creates a new, empty git repository (one commit with a README, on branch
+   * main) directly inside the projects folder. The work is done by a one-off
+   * container, because the launcher's own mount of that folder is read-only
+   * and the files must belong to the user the harness runs as. Only a name
+   * that does not exist yet is accepted. Returns the new list of repositories.
+   */
+  async function createRepo(name) {
+    if (typeof name !== 'string' || !NEW_REPO_NAME.test(name)) {
+      throw new Refused('A repository name has 1 to 64 letters, digits, dots, hyphens or underscores and starts with a letter or digit.');
+    }
+    if (!existsSync(config.projectsMount)) throw new Refused('The projects folder is not available to the launcher.');
+    if (lstatSync(join(config.projectsMount, name), { throwIfNoEntry: false })) throw new Refused(`"${name}" already exists in the projects folder.`);
+    const hostDir = await hostProjectsDir();
+    if (!hostDir) throw new Refused('The projects folder is not available to the launcher.');
+    const image = await helperImage();
+    const { exitCode, output } = await runHelper(REPO_INIT_CONTAINER, repoInitSpec(config, { image, hostDir, name }));
+    if (exitCode !== 0) {
+      throw new Refused(`The repository could not be created: ${output || `exit code ${exitCode}`}. If this is a permission problem, set HARNESS_USER to the uid:gid that owns the projects folder.`);
+    }
+    return repos();
+  }
+
+  /** The image for one-off containers: configured, or the one this launcher runs in. */
+  async function helperImage() {
+    const image = config.helperImage || (await selfInfo())?.Config?.Image;
+    if (!image) throw new Refused('The launcher cannot tell which image to use for its helper container. Set HARNESS_HELPER_IMAGE.');
+    return image;
+  }
+
+  /** Runs one one-off container to the end and returns its exit code and output. It is removed afterwards. */
+  async function runHelper(container, spec) {
+    if (helperBusy) throw new Refused('The launcher is busy with another repository operation. Try again in a moment.');
+    helperBusy = true;
+    const path = `/containers/${container}`;
+    try {
+      await docker.request('DELETE', `${path}?force=true`);
+      const created = await docker.request('POST', `/containers/create?name=${container}`, { body: spec });
+      if (created.status !== 201) throw new Error(`Could not create the helper container: ${dockerMessage(created)}`);
+      const started = await docker.request('POST', `${path}/start`);
+      if (started.status !== 204) throw new Error(`Could not start the helper container: ${dockerMessage(started)}`);
+      const waited = await docker.request('POST', `${path}/wait`);
+      const exitCode = parseJson(waited.body.toString())?.StatusCode;
+      const output = demuxLogs((await docker.request('GET', `${path}/logs?stdout=1&stderr=1&tail=40`)).body).trim();
+      return { exitCode, output };
+    } finally {
+      await docker.request('DELETE', `${path}?force=true`).catch(() => {});
+      helperBusy = false;
+    }
+  }
+
+  /**
+   * Merges the branch of one ticket into the base branch of a repository, so
+   * that approved work ends up where the human looks for it. The caller names
+   * the repository (as for a start), the ticket by number and optionally the
+   * base branch; the branch to merge is always that ticket's own pm/ branch.
+   * Returns { merged, branch, base }; merged is false if the ticket has no
+   * branch (nothing to deliver, or already delivered and removed).
+   */
+  async function mergeTicket({ repo, ticket, base = '' } = {}) {
+    if (!Number.isInteger(ticket) || ticket < 1) throw new Refused('ticket must be the number of a ticket');
+    if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
+    const repoPath = await resolveRepo(repo);
+    const image = await helperImage();
+    const { exitCode, output } = await runHelper(REPO_MERGE_CONTAINER, mergeSpec(config, { image, repoPath, ticket, base }));
+    if (exitCode !== 0) throw new Refused(output || `The merge failed with exit code ${exitCode}.`);
+    const result = output.split('\n').at(-1).match(/^RESULT: merged (.+) into (.+)$/);
+    return result ? { merged: true, branch: result[1], base: result[2] } : { merged: false, branch: null, base: base || null };
+  }
+
+  /**
+   * Turns the caller's choice into the host path to mount. A caller can only
+   * name a repository from listRepos(); with no name, the repository pinned in
+   * the launcher's own configuration is used.
+   */
+  async function resolveRepo(name) {
+    if (name === undefined || name === null || name === '') {
+      if (config.repo) return config.repo;
+      throw new Refused('This ticket has no project, and no repository is pinned with HARNESS_REPO, so there is no folder to work in.');
+    }
+    if (typeof name !== 'string' || !listRepos().includes(name)) {
+      throw new Refused(`"${String(name).slice(0, 100)}" is not a git repository directly inside the projects folder.`);
+    }
+    const hostDir = await hostProjectsDir();
+    if (!hostDir) throw new Refused('The projects folder is not available to the launcher.');
+    return `${hostDir.replace(/\/+$/, '')}/${name}`;
+  }
+
+  /**
+   * state: idle | starting | running | exited
+   * (idle = no harness container exists; exited keeps exit_code for the caller).
+   */
+  async function status() {
+    const base = {
+      state: 'idle',
+      image: config.image,
+      agent: config.agentName,
+      default_repo: config.repo || null, // repository pinned in the launcher's configuration
+      env_names: Object.keys(config.forwarded), // settings the host's .env already provides (names only)
+      repo: null, // host path mounted into the current or last harness container
+      exit_code: null,
+      started_at: null,
+      finished_at: null,
+      stopped: false,
+      detail: lastError,
+    };
+    if (starting) return { ...base, state: 'starting', detail: phase };
+    const res = await docker.request('GET', `${containerPath}/json`);
+    if (res.status === 404) return base;
+    if (res.status !== 200) throw new Error(`Docker: ${dockerMessage(res)}`);
+    const { State, HostConfig } = JSON.parse(res.body.toString());
+    base.repo = HostConfig?.Binds?.[0]?.replace(/:\/repo$/, '') ?? null;
+    if (State.Running) return { ...base, state: 'running', started_at: State.StartedAt, detail: null };
+    if (State.Status === 'created') return { ...base, detail: lastError };
+    return {
+      ...base,
+      state: 'exited',
+      exit_code: State.ExitCode,
+      started_at: State.StartedAt,
+      finished_at: State.FinishedAt,
+      stopped: stoppedOnRequest,
+      detail: State.Error || null,
+    };
+  }
+
+  async function pullImage() {
+    phase = `pulling image ${config.image} (this can take several minutes the first time)`;
+    // Without an explicit tag Docker would pull every tag of the repository.
+    const tagged = /:[^/]+$/.test(config.image) || config.image.includes('@') ? config.image : `${config.image}:latest`;
+    const res = await docker.request('POST', `/images/create?fromImage=${encodeURIComponent(tagged)}`);
+    if (res.status !== 200) throw new Error(`Could not pull ${tagged}: ${dockerMessage(res)}`);
+    // The pull reports progress as JSON lines; a failure is a line with an "error" field.
+    const failure = res.body.toString().split('\n').map(parseJson).find((line) => line?.error);
+    if (failure) throw new Error(`Could not pull ${tagged}: ${failure.error}`);
+  }
+
+  async function launch(settings) {
+    phase = 'removing the previous harness container';
+    const removed = await docker.request('DELETE', `${containerPath}?force=true`);
+    if (![204, 404].includes(removed.status)) throw new Error(`Docker: ${dockerMessage(removed)}`);
+
+    phase = 'creating the harness container';
+    const create = () => docker.request('POST', `/containers/create?name=${CONTAINER}`, { body: harnessSpec(config, settings) });
+    let created = await create();
+    if (created.status === 404) {
+      await pullImage();
+      phase = 'creating the harness container';
+      created = await create();
+    }
+    if (created.status !== 201) throw new Error(`Could not create the harness container: ${dockerMessage(created)}`);
+
+    const copied = await docker.request('PUT', `${containerPath}/archive?path=/`, { body: tarWithFile('harness', 'harness.py', script()), type: 'application/x-tar' });
+    if (copied.status !== 200) throw new Error(`Could not copy the harness into the container: ${dockerMessage(copied)}`);
+
+    phase = 'starting the harness container';
+    const started = await docker.request('POST', `${containerPath}/start`);
+    if (![204, 304].includes(started.status)) throw new Error(`Could not start the harness container: ${dockerMessage(started)}`);
+  }
+
+  /**
+   * Starts the harness unless it is already running or starting. Returns the
+   * status. Throws Refused if the request names a repository or a setting the
+   * launcher does not allow.
+   */
+  async function start({ agentToken, repo, env } = {}) {
+    if (typeof agentToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(agentToken)) throw new Refused('agent_token is required');
+    const settings = { agentToken, env: callerEnv(env), repoPath: await resolveRepo(repo) };
+    const current = await status();
+    if (current.state === 'running' || current.state === 'starting') return current;
+    lastError = null;
+    stoppedOnRequest = false;
+    starting = launch(settings)
+      .catch((err) => {
+        lastError = err.message;
+        console.error(`start failed: ${err.message}`);
+      })
+      .finally(() => {
+        starting = null;
+        phase = '';
+      });
+    return status();
+  }
+
+  async function stop() {
+    if (starting) await starting;
+    const res = await docker.request('POST', `${containerPath}/stop?t=10`);
+    if (res.status === 204) stoppedOnRequest = true;
+    else if (![304, 404].includes(res.status)) throw new Error(`Docker: ${dockerMessage(res)}`);
+    return status();
+  }
+
+  async function logs(tail = 200) {
+    const lines = Math.min(Math.max(Number.parseInt(tail, 10) || 200, 1), 5000);
+    const res = await docker.request('GET', `${containerPath}/logs?stdout=1&stderr=1&tail=${lines}`);
+    if (res.status === 404) return '';
+    if (res.status !== 200) throw new Error(`Docker: ${dockerMessage(res)}`);
+    return demuxLogs(res.body);
+  }
+
+  async function readBody(req) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    return parseJson(Buffer.concat(chunks).toString()) ?? {};
+  }
+
+  /** HTTP interface for pm-tool: GET /status, GET /repos, POST /repos, POST /merge, POST /start, POST /stop, GET /logs, GET /healthz. */
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://launcher');
+    const route = `${req.method} ${url.pathname}`;
+    const json = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    };
+    try {
+      if (route === 'GET /healthz') return json(200, { ok: true });
+      if (route === 'GET /status') return json(200, await status());
+      if (route === 'GET /repos') return json(200, await repos());
+      if (route === 'POST /repos') return json(201, await createRepo((await readBody(req)).name));
+      if (route === 'POST /merge') return json(200, await mergeTicket(await readBody(req)));
+      if (route === 'POST /stop') return json(200, await stop());
+      if (route === 'GET /logs') {
+        return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(await logs(url.searchParams.get('tail') ?? undefined));
+      }
+      if (route === 'POST /start') {
+        const body = await readBody(req);
+        return json(200, await start({ agentToken: body.agent_token, repo: body.repo, env: body.env }));
+      }
+      return json(404, { error: `Not found: ${route}` });
+    } catch (err) {
+      return json(err instanceof Refused ? 400 : 500, { error: err.message });
+    }
+  }
+
+  return { status, repos, createRepo, mergeTicket, start, stop, logs, handle };
+}
+
+// ---------------------------------------------------------------------------
+// Startup (only when run directly: `node launcher.js`)
+// ---------------------------------------------------------------------------
+
+if (import.meta.main) {
+  const host = process.env.HOST || '127.0.0.1';
+  const port = Number(process.env.PORT || 8001);
+  const socketPath = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
+  const config = readConfig();
+  const launcher = createLauncher({ docker: dockerClient(socketPath), config });
+
+  const server = http.createServer(launcher.handle).listen(port, host, () => {
+    console.log(`harness launcher listening on http://${host}:${port} (docker: ${socketPath})`);
+    console.log(`harness: image ${config.image}, network ${config.network}, projects folder mounted at ${config.projectsMount}${config.repo ? `, pinned repository ${config.repo}` : ''}`);
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      server.close(() => process.exit(0));
+      server.closeAllConnections();
+    });
+  }
+}

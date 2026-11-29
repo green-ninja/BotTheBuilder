@@ -1,0 +1,19 @@
+{
+  "name": "pm-tool",
+  "version": "1.10.0",
+  "description": "Local-only Kanban board that sits between a human programmer and an AI coding agent",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "codemap": "node scripts/codemap.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}

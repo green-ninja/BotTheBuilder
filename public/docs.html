@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>PM Tool API</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f5f7; --surface: #fff; --text: #1c2026; --muted: #5d6673; --border: #d3d7de; --code: #eef0f3;
+      --get: #1a6e3c; --post: #2459d6; --patch: #8a5a00; --delete: #b3261e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #15171b; --surface: #22262d; --text: #e7e9ee; --muted: #9aa3b1; --border: #363c47; --code: #181b20;
+        --get: #7fd9a0; --post: #7ea2ff; --patch: #f2c063; --delete: #ff8a80;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    h2 { margin: 36px 0 4px; font-size: 17px; }
+    h3 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    p { margin: 6px 0; white-space: pre-wrap; }
+    a { color: var(--post); }
+    .muted { color: var(--muted); }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    code { padding: 1px 5px; border-radius: 4px; background: var(--code); }
+    pre { margin: 6px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--code); overflow-x: auto; }
+    details { margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; padding: 10px 12px; cursor: pointer; }
+    .body { padding: 0 14px 14px; border-top: 1px solid var(--border); }
+    .method { min-width: 58px; font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .get { color: var(--get); } .post { color: var(--post); } .patch { color: var(--patch); } .delete { color: var(--delete); }
+    .path { font: 600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+    .lock { padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .status { font-weight: 700; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main id="root"><p class="muted">Loading /openapi.json…</p></main>
+  <script>
+    // Renders /openapi.json. Everything is inserted with textContent.
+    const root = document.getElementById('root');
+
+    function el(tag, props = {}, ...children) {
+      const node = Object.assign(document.createElement(tag), props);
+      node.append(...children.filter((child) => child !== null && child !== undefined));
+      return node;
+    }
+
+    function render(spec) {
+      // Follows a local "$ref": "#/components/..." pointer.
+      const deref = (node) =>
+        node && node.$ref ? node.$ref.replace(/^#\//, '').split('/').reduce((value, key) => value?.[key], spec) : node;
+
+      const typeOf = (schema) => {
+        if (!schema) return '';
+        if (schema.$ref) return schema.$ref.split('/').pop();
+        if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ');
+        const type = Array.isArray(schema.type) ? schema.type.join(' | ') : schema.type ?? '';
+        return type === 'array' ? `array of ${typeOf(schema.items)}` : type;
+      };
+
+      const table = (headers, rows) =>
+        el(
+          'table',
+          {},
+          el('thead', {}, el('tr', {}, ...headers.map((text) => el('th', { textContent: text })))),
+          el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((text) => el('td', { textContent: text }))))),
+        );
+
+      // Resolves a schema and merges the members of an allOf into one object schema.
+      const flatten = (schema) => {
+        const resolved = deref(schema);
+        if (!resolved?.allOf) return resolved;
+        return resolved.allOf.map(flatten).reduce(
+          (merged, part) => ({
+            properties: { ...merged.properties, ...part?.properties },
+            required: [...merged.required, ...(part?.required ?? [])],
+          }),
+          { properties: {}, required: [] },
+        );
+      };
+
+      const schemaTable = (schema) => {
+        const resolved = flatten(schema);
+        if (!resolved?.properties) return null;
+        const required = resolved.required ?? [];
+        return table(
+          ['Field', 'Type', 'Required', 'Description'],
+          Object.entries(resolved.properties).map(([name, property]) => [
+            name,
+            typeOf(property),
+            required.includes(name) ? 'yes' : 'no',
+            deref(property).description ?? '',
+          ]),
+        );
+      };
+
+      // The example(s) of a media type, as { label, text } pairs.
+      const examplesOf = (media) => {
+        if (!media) return [];
+        const show = (value) => (typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+        if (media.example !== undefined) return [{ label: '', text: show(media.example) }];
+        return Object.entries(media.examples ?? {}).map(([name, example]) => {
+          const resolved = deref(example);
+          return { label: resolved.summary ?? name, text: show(resolved.value) };
+        });
+      };
+
+      const exampleBlocks = (media) =>
+        examplesOf(media).flatMap(({ label, text }) => [label ? el('div', { className: 'muted', textContent: label }) : null, el('pre', { textContent: text })]);
+
+      function operation(method, path, op) {
+        const body = el('div', { className: 'body' });
+        if (op.description) body.append(el('p', { textContent: op.description }));
+
+        const parameters = (op.parameters ?? []).map(deref);
+        if (parameters.length) {
+          body.append(
+            el('h3', { textContent: 'Parameters' }),
+            table(
+              ['Name', 'In', 'Type', 'Required', 'Description'],
+              parameters.map((p) => [p.name, p.in, typeOf(p.schema), p.required ? 'yes' : 'no', p.description ?? '']),
+            ),
+          );
+        }
+
+        const request = deref(op.requestBody);
+        if (request) {
+          const [type, media] = Object.entries(request.content)[0];
+          body.append(el('h3', { textContent: `Request body (${type})` }));
+          if (request.description) body.append(el('p', { textContent: request.description }));
+          body.append(...[schemaTable(media.schema), ...exampleBlocks(media)].filter(Boolean));
+        }
+
+        body.append(el('h3', { textContent: 'Responses' }));
+        for (const [status, raw] of Object.entries(op.responses)) {
+          const response = deref(raw);
+          const [type, media] = Object.entries(response.content ?? {})[0] ?? [];
+          body.append(
+            el('p', {}, el('span', { className: 'status', textContent: status }), ` ${response.description}${type ? ` (${type})` : ''}`),
+            ...exampleBlocks(media).filter(Boolean),
+          );
+        }
+
+        return el(
+          'details',
+          {},
+          el(
+            'summary',
+            {},
+            el('span', { className: `method ${method}`, textContent: method.toUpperCase() }),
+            el('span', { className: 'path', textContent: path }),
+            el('span', { textContent: op.summary ?? '' }),
+            op.security?.length ? el('span', { className: 'lock', textContent: 'bearer token' }) : null,
+          ),
+          body,
+        );
+      }
+
+      document.title = spec.info.title;
+      root.replaceChildren(
+        el('h1', { textContent: `${spec.info.title} ${spec.info.version}` }),
+        el('p', {}, el('a', { href: '/', textContent: 'Back to the board' }), ' · ', el('a', { href: '/openapi.json', textContent: 'openapi.json' })),
+        el('p', { textContent: spec.info.description ?? '' }),
+        el('h3', { textContent: 'Base URLs' }),
+        table(['URL', 'Use'], (spec.servers ?? []).map((server) => [server.url, server.description ?? ''])),
+      );
+
+      for (const tag of spec.tags ?? []) {
+        root.append(el('h2', { textContent: tag.name }), el('p', { className: 'muted', textContent: tag.description ?? '' }));
+        for (const [path, methods] of Object.entries(spec.paths)) {
+          for (const [method, op] of Object.entries(methods)) {
+            if (op.tags?.includes(tag.name)) root.append(operation(method, path, op));
+          }
+        }
+      }
+
+      root.append(el('h2', { textContent: 'Schemas' }));
+      for (const [name, schema] of Object.entries(spec.components?.schemas ?? {})) {
+        const body = el('div', { className: 'body' });
+        if (schema.description) body.append(el('p', { textContent: schema.description }));
+        const fields = schemaTable(schema);
+        if (fields) body.append(fields);
+        root.append(el('details', {}, el('summary', {}, el('span', { className: 'path', textContent: name })), body));
+      }
+    }
+
+    fetch('/openapi.json')
+      .then((res) => res.json())
+      .then(render)
+      .catch((err) => {
+        root.replaceChildren(el('p', { textContent: `Could not load /openapi.json: ${err.message}` }));
+      });
+  </script>
+</body>
+</html>

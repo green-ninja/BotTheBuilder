@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>PM Tool</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>PM Tool</h1>
+    <div id="project-box" class="project-box" hidden>
+      <label for="project">Project</label>
+      <select id="project" title="The board shows the tickets of this project"></select>
+      <button type="button" id="new-project" title="Create a new project folder">New project</button>
+    </div>
+    <span id="offline" class="offline" hidden>Server unreachable, retrying…</span>
+    <div id="harness" class="harness" hidden>
+      <span id="harness-state" class="harness-state" role="status"></span>
+      <label class="check" title="Start the harness automatically whenever To Do has tickets"><input type="checkbox" id="harness-auto"> Auto-start</label>
+      <button type="button" id="harness-start">Start</button>
+      <button type="button" id="harness-stop">Stop</button>
+      <button type="button" id="harness-logs">Log</button>
+      <button type="button" id="harness-pipeline">Pipeline</button>
+      <button type="button" id="harness-settings">Settings</button>
+    </div>
+    <nav>
+      <a href="/docs">API docs</a>
+      <button type="button" id="import-items">Import CSV</button>
+      <button type="button" id="new-item" class="primary">New item</button>
+    </nav>
+  </header>
+
+  <p id="harness-notice" class="notice" role="status" hidden></p>
+
+  <form id="filters" class="filters" aria-label="Filter tickets">
+    <label>Search
+      <input type="search" name="text" placeholder="Words, #id or agent" autocomplete="off">
+    </label>
+    <label>Created from
+      <input type="date" name="createdFrom">
+    </label>
+    <label>Created to
+      <input type="date" name="createdTo">
+    </label>
+    <label>Updated from
+      <input type="date" name="updatedFrom">
+    </label>
+    <label>Updated to
+      <input type="date" name="updatedTo">
+    </label>
+    <label>Priority up to
+      <input type="number" name="maxPriority" min="0" step="1" placeholder="any">
+    </label>
+    <label>Show
+      <select name="archived">
+        <option value="active">Active tickets</option>
+        <option value="archived">Archived tickets</option>
+        <option value="all">Active and archived</option>
+      </select>
+    </label>
+    <button type="button" id="clear-filters" disabled>Clear filters</button>
+    <span id="filter-summary" class="filter-summary" role="status"></span>
+  </form>
+
+  <main id="board" class="board" aria-label="Kanban board"></main>
+
+  <aside id="panel" class="panel" aria-label="Item details" hidden>
+    <header class="panel-head">
+      <h2 id="panel-heading">Item</h2>
+      <button type="button" id="panel-close" class="icon" aria-label="Close panel">&times;</button>
+    </header>
+    <div class="panel-body">
+      <form id="item-form">
+        <label>Title
+          <input name="title" required maxlength="200" autocomplete="off">
+        </label>
+        <label id="project-field">Project
+          <select name="project"></select>
+        </label>
+        <div class="row">
+          <label>Priority (lower = sooner)
+            <input name="priority" type="number" min="0" step="1" required>
+          </label>
+          <label id="status-field">Status
+            <select name="status"></select>
+          </label>
+        </div>
+        <label>Description (markdown)
+          <textarea name="description" rows="6"></textarea>
+        </label>
+        <label>Acceptance criteria (markdown)
+          <textarea name="acceptance_criteria" rows="5"></textarea>
+        </label>
+        <div class="actions">
+          <button type="submit" class="primary">Save</button>
+          <button type="button" id="archive-item">Archive</button>
+          <button type="button" id="delete-item" class="danger">Delete</button>
+        </div>
+      </form>
+
+      <section id="review-box" hidden>
+        <h3>Review</h3>
+        <div id="review-docs"></div>
+        <label class="check"><input type="checkbox" id="docs-checked"> Docs checked</label>
+        <div class="actions">
+          <button type="button" id="approve" class="primary" disabled>Approve &rarr; Done</button>
+          <button type="button" id="reject">Reject &rarr; To Do…</button>
+        </div>
+      </section>
+
+      <section id="delivery-box" hidden>
+        <h3>Delivery</h3>
+        <p id="delivery-status" class="hint"></p>
+        <div class="actions"><button type="button" id="merge-now">Merge the ticket's branch now</button></div>
+      </section>
+
+      <section id="comments-box">
+        <h3>Comments</h3>
+        <ol id="comments" class="comments"></ol>
+        <form id="comment-form">
+          <label class="visually-hidden" for="comment-body">Add a comment</label>
+          <textarea id="comment-body" name="body" rows="3" required placeholder="Add a comment"></textarea>
+          <div class="actions"><button type="submit">Comment</button></div>
+        </form>
+      </section>
+
+      <section id="activity-box">
+        <h3>Activity</h3>
+        <ol id="activity" class="activity"></ol>
+      </section>
+    </div>
+  </aside>
+
+  <dialog id="move-dialog">
+    <form method="dialog" id="move-form">
+      <h2 id="move-heading"></h2>
+      <div id="move-docs"></div>
+      <label id="move-comment-field">What needs to change? The agent reads this comment.
+        <textarea name="comment" rows="5"></textarea>
+      </label>
+      <label id="move-check-field" class="check"><input type="checkbox" name="checked"> Docs checked</label>
+      <div class="actions">
+        <button type="button" id="move-cancel">Cancel</button>
+        <button type="submit" id="move-confirm" class="primary" value="ok">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="import-dialog">
+    <form id="import-form">
+      <h2>Import items from CSV</h2>
+      <p class="hint">Paste CSV text. The first line names the columns: <code>title</code> (required),
+        <code>description</code>, <code>acceptance_criteria</code>, <code>priority</code>. Cells copied from a
+        spreadsheet work too. Every other line becomes an item in Backlog.</p>
+      <label>CSV
+        <textarea name="csv" rows="10" required spellcheck="false" placeholder="title,description,acceptance_criteria,priority&#10;Add CSV export,Users need to export the report table,- Button on the report page,1&#10;Fix login redirect,&quot;After login, the user lands on /undefined&quot;,,2"></textarea>
+      </label>
+      <p id="import-error" class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="import-cancel">Cancel</button>
+        <button type="submit" id="import-confirm" class="primary">Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <form id="settings-form">
+      <h2>Aider harness settings</h2>
+      <p id="settings-error" class="form-error" role="alert" hidden></p>
+
+      <p id="settings-repo-hint" class="hint"></p>
+
+      <label>Local LLM server (optional)
+        <input name="llm_url" type="url" placeholder="for example http://localhost:8080" autocomplete="off" spellcheck="false">
+      </label>
+      <p id="settings-llm-status" class="hint"></p>
+      <label id="settings-llm-model-field">Model on that server
+        <select name="llm_model"></select>
+      </label>
+
+      <div class="row">
+        <label>Model (used when no local LLM server is set)
+          <input name="model" placeholder="for example sonnet" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Time limit per step (minutes)
+          <input name="timeout_minutes" type="number" min="1" max="1440" step="1" required>
+        </label>
+      </div>
+      <div class="row">
+        <label>Base branch
+          <input name="base_branch" placeholder="the branch checked out in the repository" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Read-only context files
+          <input name="read_files" placeholder="docs/CONVENTIONS.md" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <label>Extra Aider arguments
+        <input name="aider_args" placeholder='for example --test-cmd "npm test" --auto-test' autocomplete="off" spellcheck="false">
+      </label>
+      <label class="check"><input type="checkbox" name="merge_on_done"> When I move a ticket to Done, merge its branch into the main branch, so the files appear in the project folder</label>
+      <div class="actions">
+        <button type="submit" class="primary">Save settings</button>
+      </div>
+    </form>
+
+    <section class="settings-section">
+      <h3>API keys and provider settings</h3>
+      <p class="hint">Keys are stored by this tool and passed to Aider. A stored key is never shown again; you can only replace or remove it.</p>
+      <ul id="settings-variables" class="variables"></ul>
+      <p id="settings-env-hint" class="hint"></p>
+      <form id="variable-form" class="variable-form">
+        <label>Name
+          <input name="name" list="variable-names" required placeholder="ANTHROPIC_API_KEY" autocomplete="off" spellcheck="false" pattern="(AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION))">
+        </label>
+        <label>Value
+          <input name="value" type="password" required autocomplete="new-password">
+        </label>
+        <button type="submit">Add or replace</button>
+      </form>
+      <datalist id="variable-names">
+        <option value="ANTHROPIC_API_KEY"></option>
+        <option value="OPENAI_API_KEY"></option>
+        <option value="GEMINI_API_KEY"></option>
+        <option value="OPENROUTER_API_KEY"></option>
+        <option value="DEEPSEEK_API_KEY"></option>
+        <option value="OPENAI_API_BASE"></option>
+        <option value="OLLAMA_API_BASE"></option>
+      </datalist>
+    </section>
+
+    <div class="actions">
+      <button type="button" id="settings-close">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="project-dialog">
+    <form id="project-form">
+      <h2>New project</h2>
+      <p id="project-hint" class="hint"></p>
+      <p id="project-error" class="form-error" role="alert" hidden></p>
+      <label>Name
+        <input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="for example my-new-project" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="actions">
+        <button type="button" id="project-cancel">Cancel</button>
+        <button type="submit" class="primary">Create project</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pipeline-dialog">
+    <form id="pipeline-form">
+      <h2>Pipeline</h2>
+      <p class="hint">Every ticket goes through these steps, top to bottom. Each step runs in its own fresh harness
+        with no memory of the others: what a step produces is posted on the ticket, and that is all the next step
+        knows. A <strong>report</strong> step reads and writes an answer; a <strong>code</strong> step changes the code.</p>
+      <p id="pipeline-error" class="form-error" role="alert" hidden></p>
+      <ol id="pipeline-steps" class="pipeline-steps"></ol>
+      <label>How often a ticket may be sent back a step
+        <input name="max_returns" type="number" min="0" max="20" step="1" required>
+      </label>
+      <p class="hint">Any step after the first can find its requirements unmet and send the ticket back to the step
+        before it, which then runs again. This number is the most send-backs one ticket gets. When it is used up,
+        the ticket moves on anyway and arrives in Review marked "not all steps satisfied". 0 means never send back.</p>
+      <div class="actions spread">
+        <button type="button" id="pipeline-add">Add step</button>
+        <button type="button" id="pipeline-reset">Reset to the default steps</button>
+      </div>
+      <div class="actions">
+        <button type="button" id="pipeline-close">Close</button>
+        <button type="submit" class="primary">Save pipeline</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="logs-dialog">
+    <h2>Aider harness log</h2>
+    <p id="logs-status" class="hint"></p>
+    <pre id="logs-text" class="logs" tabindex="0"></pre>
+    <div class="actions">
+      <button type="button" id="logs-refresh">Refresh</button>
+      <button type="button" id="logs-close" class="primary">Close</button>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
