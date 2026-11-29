@@ -3,6 +3,47 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Images and videos can be attached to tickets
+
+Requested directly by the human, so there is no ticket id: "I want to add
+support for file attachments to the UI. So when I create tickets, I can also
+add images to it" (the model in use accepts images and video).
+
+What changed:
+
+- New table `attachments`. New endpoints `POST /api/items/{id}/attachments`
+  (the file is the request body), `GET` and
+  `DELETE /api/items/{id}/attachments/{attachment}`, and
+  `GET /api/agent/items/{id}/attachments/{attachment}` for the agent. Items
+  have `attachment_count`; a single item lists its `attachments`.
+- Accepted: PNG, JPEG, GIF, WebP, MP4, MOV, WebM, recognised by content. 20 MB
+  per image, 100 MB per video, 10 per ticket.
+- UI: an Attachments section in the ticket panel (choose, paste, drop,
+  preview, remove), also on a ticket that is being created; a file count on
+  the card.
+- The harness gives a ticket's images to the model in every step, read-only
+  and outside the working copy. For a local model, BotTheBuilder asks the LLM
+  server whether the model accepts images (`llm.vision`) and tells Aider so.
+  New setting `images` (auto, on, off). A model that is not shown an
+  attachment is told so.
+- Videos are stored and play in the board but are not sent to the model:
+  Aider cannot send video.
+- "File uploads" is no longer out of scope in `docs/CONVENTIONS.md`.
+- API version is now 1.22.0.
+
+Files touched:
+
+- `db.js` (table `attachments`, `addAttachment`, `getAttachment`,
+  `deleteAttachment`, `listAttachments`, `countAttachments`, `toItem`,
+  `getItemDetail`), `server.js` (`sniffMedia`, `attachmentName`,
+  `sendAttachment`, the routes, `detectLlm`, `imageEnv`, the `images`
+  setting), `harness.py` (`download`, `fetch_attachments`, `build_prompt`,
+  `aider_command`, `run_step`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The product is called BotTheBuilder
 
 Requested directly by the human, so there is no ticket id: "the project

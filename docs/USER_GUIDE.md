@@ -100,7 +100,41 @@ of one project at a time.
    them. Both accept markdown, shown as you typed it.
 3. Set the priority. Lower numbers are done sooner; `0` is the most urgent. The
    default is 3.
-4. Click **Save**. The item appears at the bottom of Backlog.
+4. Add images or videos if they help (see "Attaching images and videos").
+5. Click **Save**. The item appears at the bottom of Backlog.
+
+## Attaching images and videos
+
+A picture often says what words do not: a screenshot of the bug, a sketch of
+the layout you want, a photo of an error message. Every ticket has an
+**Attachments** section in its panel.
+
+- **Adding:** press **Add images or videos…** and choose files; or copy a
+  screenshot and paste it (Ctrl+V or Cmd+V) while the ticket is open; or drag
+  files from your file manager onto the panel. On a new ticket the files are
+  kept until you press **Save**; on an existing ticket they are stored at
+  once.
+- **What can be attached:** PNG, JPEG, GIF and WebP images up to 20 MB each,
+  and MP4, MOV and WebM videos up to 100 MB each. At most ten files per
+  ticket. Other kinds of files are refused.
+- **Looking at them:** each attachment has a small preview; click it to open
+  the file in a new tab. Videos play in the panel.
+- **Removing:** press **Remove** next to the attachment.
+- The card shows how many files a ticket has.
+
+What the agent does with them:
+
+- If the model accepts images, every pipeline step is shown the ticket's
+  images together with its text. With a model on your own computer,
+  BotTheBuilder asks your LLM server whether the model accepts images and
+  tells you in **Settings**, under **Images attached to tickets**.
+- If the model does not accept images, the steps are told that there are
+  attachments they cannot see, so that they do not guess. Describe in words
+  what matters in the picture.
+- Videos are never shown to the model, even if your model could process
+  them: Aider, which talks to the model, cannot send video. Attach a few
+  screenshots of the important moments as well.
+- The images are never added to your repository.
 
 ## Importing many items at once
 
@@ -246,6 +280,7 @@ The other fields are optional:
 | Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
 | Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
 | Extra Aider arguments | Pass further options to Aider, for example to run your tests after each change. |
+| Images attached to tickets | Decide whether the model is shown the images you attach. "Automatic" shows them if the model accepts images, which the line below the field tells you. "Always" is for a local server that does not report it. "Never" keeps them away from the model. |
 | When I move a ticket to Done, merge its branch... | Ticked (the default): approving a ticket puts its files into your project folder. Unticked: tickets stay on their branches and you merge them yourself. |
 
 **Settings of one project.** Projects differ: one is on the branch `develop`,
@@ -773,6 +808,8 @@ Add a comment that explains why.
 | A ticket sits in To Do and the harness says "idle" | Look at the card: if it says "blocked by #n", it waits for that ticket to be Done. Approve that ticket, or empty the "Blocked by" field. |
 | A ticket stays In Progress and nothing happens | Look for the "needs your answer" badge: the agent asked a question and waits. Open the ticket and reply in a comment. |
 | I want to see why an earlier step went wrong | Open the ticket, find the step under **Harness runs** and press **Log**. The output of the newest 300 runs is kept. |
+| The agent ignored the picture I attached | Open **Settings** and read the line under **Images attached to tickets**. If it says the model does not accept images, the steps were not shown them. Use a model that can see, or choose "Always" if you know yours can. A video is never shown to the model. |
+| A file cannot be attached | Only PNG, JPEG, GIF and WebP images and MP4, MOV and WebM videos are accepted, up to 20 MB and 100 MB. The file's content decides, not its name: a renamed PDF is still a PDF. |
 | Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
 | The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
 | Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |

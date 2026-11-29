@@ -9,7 +9,7 @@ A small, local-only Kanban board between a human programmer and an AI coding
 agent. Keep it small. Tickets are grouped by project (a repository folder),
 and the board shows one project at a time; beyond that, out of scope: users
 and login, labels,
-sprints, notifications, file uploads, websockets, migration frameworks,
+sprints, notifications, websockets, migration frameworks,
 TypeScript, front-end frameworks, build steps, CDN assets.
 
 ## Documentation rules

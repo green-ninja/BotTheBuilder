@@ -30,6 +30,10 @@ let harnessConfigured = false; // whether this server can reach a harness launch
 // Projects: each is a repository folder with its own tickets. The board shows one at a time.
 let projects = { current: '', projects_dir: null, projects: [] };
 let projectsText = '';
+// Files chosen for a ticket that does not exist yet; they are uploaded when it is created.
+let pendingFiles = [];
+const ATTACHABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'];
+const MAX_ATTACHMENTS = 10;
 // The side panel: null when closed, { id: null } for a new item, otherwise
 // { id, detail, loaded } where `loaded` holds the field values last shown.
 let open = null;
@@ -123,6 +127,9 @@ function card(item, isNext) {
   }
   if (item.status === 'To Do' && item.resume_step) {
     meta.append(el('span', { className: 'badge step', textContent: `starts at step ${item.resume_step + 1}`, title: 'You sent this ticket back to start again at this pipeline step, not at the first one' }));
+  }
+  if (item.attachment_count > 0) {
+    meta.append(el('span', { className: 'badge files', textContent: `${item.attachment_count} file${item.attachment_count === 1 ? '' : 's'}`, title: 'Images or videos are attached to this ticket' }));
   }
   if (item.question_at) {
     meta.append(el('span', { className: 'badge question', textContent: 'needs your answer', title: 'The agent asked a question about this ticket and waits for your answer. Open the ticket and reply in a comment.' }));
@@ -366,6 +373,8 @@ function showPanel() {
 
 function openNewItem() {
   open = { id: null };
+  pendingFiles = [];
+  renderPendingFiles();
   itemForm.reset();
   itemForm.elements.priority.value = '3';
   itemForm.elements.project.replaceChildren(...projectOptions(projects.current));
@@ -381,6 +390,7 @@ async function openItem(id) {
   try {
     const detail = await api('GET', `/api/items/${id}`);
     open = { id, detail: null, loaded: null, changes: null };
+    pendingFiles = [];
     docsChecked.checked = false;
     commentForm.reset();
     renderChanges();
@@ -454,6 +464,10 @@ function renderPanel(detail) {
   // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
   $('#changes-box').hidden = !harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
 
+  if (JSON.stringify(previous?.attachments) !== JSON.stringify(detail.attachments)) {
+    $('#attachments').replaceChildren(...detail.attachments.map((attachment) => attachmentRow(detail.id, attachment)));
+  }
+
   // Harness runs: one line per container that was started for this ticket.
   const runs = detail.runs ?? [];
   $('#runs-box').hidden = runs.length === 0;
@@ -492,6 +506,103 @@ function describeActivity(entry) {
   if (entry.action === 'archived') return `${who} archived the item`;
   if (entry.action === 'unarchived') return `${who} unarchived the item`;
   return `${who} moved ${entry.from_status} → ${entry.to_status}${entry.detail ? ` (${entry.detail})` : ''}`;
+}
+
+// --- Attachments of a ticket -------------------------------------------------------
+
+function formatSize(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** A picture or a film, small, for the panel. `source` is a URL of this server, or of a file the human has just chosen. */
+function preview(source, mime, name) {
+  if (mime.startsWith('video/')) return el('video', { src: source, controls: true, preload: 'metadata', title: name });
+  return el('img', { src: source, alt: name, loading: 'lazy' });
+}
+
+/** One stored attachment: a preview that opens the file, its name and size, and a button to remove it. */
+function attachmentRow(itemId, attachment) {
+  const url = `/api/items/${itemId}/attachments/${attachment.id}`;
+  const remove = el('button', { type: 'button', textContent: 'Remove' });
+  remove.addEventListener('click', async () => {
+    if (!confirm(`Remove "${attachment.name}" from ticket #${itemId}?`)) return;
+    try {
+      await api('DELETE', url);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    refresh();
+  });
+  return el(
+    'li',
+    {},
+    el('a', { href: url, target: '_blank', rel: 'noopener', className: 'thumb' }, preview(url, attachment.mime, attachment.name)),
+    el('span', { className: 'file-name', textContent: attachment.name }),
+    el('span', { className: 'file-size', textContent: formatSize(attachment.size) }),
+    remove,
+  );
+}
+
+/** The files chosen for a ticket that is still being written. */
+function renderPendingFiles() {
+  if (open?.id != null) return;
+  $('#attachments').replaceChildren(
+    ...pendingFiles.map((file, index) => {
+      const remove = el('button', { type: 'button', textContent: 'Remove' });
+      remove.addEventListener('click', () => {
+        pendingFiles.splice(index, 1);
+        renderPendingFiles();
+      });
+      const shown = preview(URL.createObjectURL(file), file.type, file.name);
+      // A picture is drawn once and its temporary address can go; a film needs it for as long as it may be played.
+      if (!file.type.startsWith('video/')) shown.addEventListener('load', () => URL.revokeObjectURL(shown.src), { once: true });
+      return el('li', {}, el('span', { className: 'thumb' }, shown), el('span', { className: 'file-name', textContent: file.name }), el('span', { className: 'file-size', textContent: formatSize(file.size) }), remove);
+    }),
+  );
+}
+
+/** Sends one file to the server as an attachment of a ticket. The file is the request body. */
+async function uploadFile(itemId, file) {
+  const res = await fetch(`/api/items/${itemId}/attachments?name=${encodeURIComponent(file.name || 'pasted')}`, {
+    method: 'POST',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`${file.name || 'The file'}: ${data?.error ?? `upload failed (${res.status})`}`);
+  return data;
+}
+
+/** Files the human chose, pasted or dropped: stored at once for an existing ticket, kept for a new one until it is created. */
+async function addFiles(files) {
+  const usable = [];
+  for (const file of files) {
+    if (ATTACHABLE.includes(file.type)) usable.push(file);
+    else toast(`${file.name || 'That file'} cannot be attached: only PNG, JPEG, GIF and WebP images and MP4, MOV and WebM videos.`, 'error');
+  }
+  if (usable.length === 0 || !open) return;
+  if (open.id === null) {
+    const room = Math.max(0, MAX_ATTACHMENTS - pendingFiles.length);
+    if (usable.length > room) toast(`A ticket can have at most ${MAX_ATTACHMENTS} attachments.`, 'error');
+    pendingFiles.push(...usable.slice(0, room));
+    renderPendingFiles();
+    return;
+  }
+  const id = open.id;
+  const button = $('#attach-add');
+  button.disabled = true;
+  button.textContent = 'Uploading…';
+  for (const file of usable) {
+    try {
+      await uploadFile(id, file);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+  button.disabled = false;
+  button.textContent = 'Add images or videos…';
+  refresh();
 }
 
 // --- Harness runs of a ticket ------------------------------------------------------
@@ -993,6 +1104,13 @@ function renderSettings(config, { full }) {
     : 'No projects folder is available to the launcher, so tickets have no folder to be worked on in. See the README.';
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
+  if (full) settingsForm.elements.images.value = config.images;
+  // What "automatic" amounts to with the model in use right now.
+  $('#settings-images-status').textContent = !config.llm
+    ? 'With a hosted model, Aider knows whether it accepts images and leaves them out if it does not. Videos are never passed on: Aider cannot send them.'
+    : config.llm.model
+      ? `Your LLM server says the model ${config.llm.model} ${config.llm.vision ? 'accepts images, so "automatic" shows them to it' : 'does not accept images, so "automatic" leaves them out'}. Videos are never passed on: Aider cannot send them.`
+      : 'Whether the model accepts images is known once the LLM server answers. Videos are never passed on: Aider cannot send them.';
 
   savedLlmUrl = config.llm_url;
   const llmStatus = describeLlm(config);
@@ -1281,6 +1399,16 @@ itemForm.addEventListener('submit', async (event) => {
     if (hasProjects()) fields.project = itemForm.elements.project.value;
     if (open.id === null) {
       const created = await api('POST', '/api/items', fields);
+      // The files chosen while writing the ticket are stored now that it exists.
+      const chosen = pendingFiles;
+      pendingFiles = [];
+      for (const file of chosen) {
+        try {
+          await uploadFile(created.id, file);
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      }
       await refresh();
       await openItem(created.id);
       toast(matchesFilters(created, filters) ? `Created #${created.id} in Backlog` : `Created #${created.id} in Backlog (hidden by the current filters)`);
@@ -1379,6 +1507,7 @@ settingsForm.addEventListener('submit', async (event) => {
       read_files: fields.read_files.value,
       aider_args: fields.aider_args.value,
       merge_on_done: fields.merge_on_done.checked,
+      images: fields.images.value,
     },
     { full: true },
   );
@@ -1388,6 +1517,27 @@ variableForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const { name, value } = variableForm.elements;
   if (await saveSettings({ variables: { [name.value.trim()]: value.value } }, { full: false })) variableForm.reset();
+});
+$('#attach-add').addEventListener('click', () => $('#attach-input').click());
+$('#attach-input').addEventListener('change', (event) => {
+  addFiles([...event.target.files]);
+  event.target.value = ''; // so that choosing the same file again is noticed
+});
+// A screenshot pasted while the panel is open, or files dropped onto it, are attached to the ticket in it.
+document.addEventListener('paste', (event) => {
+  const files = [...(event.clipboardData?.files ?? [])];
+  if (!open || files.length === 0 || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  addFiles(files);
+});
+panel.addEventListener('dragover', (event) => {
+  if ([...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault();
+});
+panel.addEventListener('drop', (event) => {
+  const files = [...(event.dataTransfer?.files ?? [])];
+  if (files.length === 0) return;
+  event.preventDefault();
+  addFiles(files);
 });
 $('#suggestions-open').addEventListener('click', showSuggestions);
 $('#suggestions-close').addEventListener('click', () => $('#suggestions-dialog').close());

@@ -128,6 +128,24 @@ with their item.
 | `outcome` | TEXT | `done`, `sent_back`, `question`, `failed`, `stopped`, `no_progress` or `gone` |
 | `log` | TEXT | what the container printed (the last 5000 lines, at most 200,000 characters); NULL for all but the newest 300 runs |
 
+### `attachments`
+
+Images and videos the human attached to an item. Rows are deleted with their
+item.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `item_id` | INTEGER | NOT NULL, references `items`, ON DELETE CASCADE |
+| `name` | TEXT | display name, cleaned, with the extension that matches the content |
+| `mime` | TEXT | the type found in the content: one of four image and three video types |
+| `size` | INTEGER | bytes |
+| `data` | BLOB | the file |
+| `created_at` | TEXT | NOT NULL |
+
+Every item is returned with `attachment_count`; a single item also with
+`attachments` (these columns without `data`).
+
 ### `suggestions`
 
 Follow-up work an agent proposed. A row is never deleted by a decision, so
@@ -233,6 +251,56 @@ together with the project names that items carry, each with its item counts.
 - Delivery merges an item's branch in the repository of its project.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
+
+### Attachments
+
+`POST /api/items/:id/attachments?name=` takes the file as the raw request body
+(`express.raw` on this route only, limit 100 MB); there is no multipart
+parsing.
+
+- `sniffMedia` decides what the file is from its first bytes: PNG, JPEG, GIF,
+  WebP, MP4 (`ftyp`), QuickTime (`ftypqt`), WebM (EBML). The Content-Type
+  header and the name are ignored for this. Anything else is a 422. The type
+  found is stored and is the Content-Type the file is served with, so an
+  upload cannot be delivered to a browser as HTML, SVG or script. Responses
+  also carry `X-Content-Type-Options: nosniff` and a Content-Security-Policy
+  of their own (`ATTACHMENT_CSP`).
+- `attachmentName` keeps the last path segment of the given name, drops
+  control and reserved characters, and sets the extension from the content.
+- Limits: 20 MB per image (413), 100 MB per video (413 from the body parser),
+  10 per item (409).
+- `GET /api/items/:id/attachments/:attachment` (`sendAttachment`) answers
+  `Range: bytes=` requests with 206, which browsers need to play a video. The
+  agent API has the same route for reading; adding and removing are human
+  routes only.
+- The files live in the database (`attachments.data`), so there is still one
+  file to back up and nothing to clean up when an item is deleted. They are
+  never part of a list answer.
+- The board's Content-Security-Policy allows `blob:` for images and media, so
+  that a file chosen for a ticket that is not created yet can be previewed.
+
+Images and the model:
+
+- `detectLlm` also reports `vision`: the models the server says accept images.
+  An OpenAI-compatible server may say so per model in `GET /v1/models`
+  (`architecture.input_modalities`, as llama.cpp's router does); llama.cpp
+  serving one model says so in `GET /props` (`modalities.vision`); for Ollama
+  the first eight models are asked with `POST /api/show` (`capabilities`).
+- `imageEnv(images, llm)` turns the `images` setting and that knowledge into
+  the harness environment: `HARNESS_IMAGES=1` when the images are to be given
+  to the model, plus `HARNESS_VISION=1` when the model is a local one.
+- `harness.py`: `fetch_attachments` downloads the image attachments of the
+  ticket (if `HARNESS_IMAGES`) into `attachments/` beside the clone, where no
+  step can commit them. `aider_command` passes each with `--read`, which is
+  how Aider gives an image to a model that accepts images. Aider decides that
+  from its model database, which knows nothing of a local model, so with
+  `HARNESS_VISION` the harness writes a model metadata file saying
+  `supports_vision` and passes it with `--model-metadata-file`. The prompt
+  lists the images, and separately the attachments the model is not shown
+  (videos always; everything if the model cannot see).
+- Aider 0.86 sends image files only; it has no way to send video. Videos are
+  therefore stored and shown to the human, and named to the model, but never
+  sent.
 
 ### Timings
 
@@ -1051,7 +1119,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Forty-five routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Forty-nine routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
@@ -1081,6 +1149,9 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`); the default image has Python with pytest and Node.js with npm, and anything else has to be added to it. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| Attachments are stored in the database, uploaded as the raw request body | One file to back up and no directory to keep in step with the items. A raw body needs no multipart parser, so no new dependency. The price is that a file is held in memory while it is stored or sent, which a size limit keeps bounded. |
+| An attachment's type is taken from its content | The human API has no login, and file names and Content-Type headers are whatever the sender says. Storing only what is recognisably one of seven image and video formats, and serving it as exactly that, means an upload can never run in the board's origin. |
+| Images are given to Aider read-only, from outside the working copy | Read-only files are what Aider sends to a vision model without ever committing them, and a place outside the clone cannot be swept up by a `git add`. |
 | The agent proposes tickets but cannot create them | The human decides what gets done; that is the first rule of this board. A list the human accepts from keeps that rule and still captures what the agent noticed, which would otherwise be lost in a comment. Decided suggestions are kept so that a discarded idea does not come back with every step. |
 | Conflicts are resolved by merging the base branch into the ticket's branch, in a code step | The alternative, resolving at delivery time in the user's repository, would mean a model editing the working tree of the mounted repository. This way everything happens in the container's clone, the result goes through the remaining pipeline steps and the human's review, and delivery stays a merge that cannot conflict. |
 | The human chooses where a rejected ticket starts again | Only the human knows whether the plan or just the code was wrong. Restarting at the first step every time repeats model runs whose results were fine; a fixed "restart at the code step" would be wrong when the plan was the problem. |

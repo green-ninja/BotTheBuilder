@@ -74,6 +74,14 @@ TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was s
 CLONE = os.path.join(WORK_DIR, "repo")
 CHAT_HISTORY = os.path.join(WORK_DIR, "aider.chat.history.md")
 MODEL_SETTINGS = os.path.join(WORK_DIR, "aider.model.settings.yml")
+MODEL_METADATA = os.path.join(WORK_DIR, "aider.model.metadata.json")
+# Images the human attached to the ticket. They are stored next to the working
+# copy, not in it, so that no step can commit them.
+ATTACHMENTS_DIR = os.path.join(WORK_DIR, "attachments")
+IMAGES = os.environ.get("HARNESS_IMAGES") == "1"  # give attached images to the model
+VISION = os.environ.get("HARNESS_VISION") == "1"  # tell Aider the model accepts images; it cannot know that of a local model
+# The image formats Aider passes on, by the type BotTheBuilder stores for an attachment.
+IMAGE_SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 # A model that is stuck prints the same few lines again and again. If, among
 # the last LOOP_WINDOW substantial lines, no more than LOOP_DISTINCT are
 # different from each other, the step is stopped.
@@ -124,6 +132,42 @@ def api(method, path, body=None):
             last_error = error
             time.sleep(2 * (attempt + 1))
     raise ConfigError("Cannot reach BotTheBuilder at %s: %s" % (BOTTHEBUILDER_URL, last_error))
+
+
+def download(path):
+    """Fetches a file from the agent API. Returns its bytes, or None if the server does not hand it out."""
+    request = urllib.request.Request(BOTTHEBUILDER_URL + "/api/agent" + path)
+    request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.read()
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def fetch_attachments(item):
+    """Gets the images attached to the ticket, for the model to look at.
+
+    Returns (the image files as (path, name as attached); the names of the
+    attachments the model is not shown: videos, which Aider cannot pass on,
+    and every attachment if images are not to be given to this model).
+    """
+    images, unseen = [], []
+    for entry in item.get("attachments") or []:
+        suffix = IMAGE_SUFFIX.get(entry.get("mime"))
+        if not IMAGES or not suffix:
+            unseen.append(entry["name"])
+            continue
+        data = download("/items/%d/attachments/%d" % (item["id"], entry["id"]))
+        if data is None:
+            raise TicketFailed('The attached image "%s" could not be fetched from BotTheBuilder.' % entry["name"])
+        os.makedirs(ATTACHMENTS_DIR, exist_ok=True)
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.splitext(entry["name"])[0]).strip("-.")[:60] or "image"
+        path = os.path.join(ATTACHMENTS_DIR, "%d-%s%s" % (entry["id"], stem, suffix))
+        with open(path, "wb") as handle:
+            handle.write(data)
+        images.append((path, entry["name"]))
+    return images, unseen
 
 
 def parse_json(raw):
@@ -255,7 +299,7 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=()):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=()):
     step = steps[index]
     analyse = step["kind"] == "analyse"
     lines = [
@@ -290,6 +334,23 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=())
     if analyse:
         diff = branch_diff()
         lines += ["", "# Changes made for this ticket so far (diff against the base branch)", diff or "(no code has been changed for this ticket yet)"]
+    if images:
+        lines += [
+            "",
+            "# Images attached to the ticket",
+            "The human attached these images. They are part of this conversation as image files; look at them,",
+            "they belong to the task (a screenshot of the problem, a mock-up of what is wanted, and so on):",
+        ]
+        lines += ['- %s (attached as "%s")' % (os.path.basename(path), name) for path, name in images]
+        lines += ["They are for you to look at. Do not add them to the repository or refer to their path in the code."]
+    if unseen:
+        lines += [
+            "",
+            "# Attachments you cannot see",
+            "These files are attached to the ticket but are not shown to you: %s." % ", ".join(unseen),
+            "Do not guess what they contain. Work from the text of the ticket, and say so in your answer if the",
+            "ticket cannot be done properly without them.",
+        ]
     if conflicts:
         lines += [
             "",
@@ -359,7 +420,7 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=())
     return "\n".join(lines) + "\n"
 
 
-def aider_command(prompt_file, kind, files=()):
+def aider_command(prompt_file, kind, files=(), images=()):
     command = AIDER_CMD + [
         "--message-file", prompt_file,
         "--yes-always",
@@ -391,11 +452,18 @@ def aider_command(prompt_file, kind, files=()):
     for name in READ_FILES:
         if os.path.isfile(os.path.join(CLONE, name)):
             command += ["--read", name]
+    # Attached images are given read-only: Aider sends them to a model that accepts images.
+    for path, _ in images:
+        command += ["--read", path]
+    if images and VISION and model:
+        with open(MODEL_METADATA, "w", encoding="utf-8") as handle:
+            json.dump({model: {"supports_vision": True}}, handle)
+        command += ["--model-metadata-file", MODEL_METADATA]
     # Files named here are added to the chat for editing (used for files with merge conflicts).
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
-def run_aider(item, steps, index, may_send_back, may_ask, conflicts=()):
+def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=()):
     """Runs Aider for one step.
 
     Returns (exit code or None if it was stopped, last output lines, reason it
@@ -404,8 +472,8 @@ def run_aider(item, steps, index, may_send_back, may_ask, conflicts=()):
     """
     prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
     with open(prompt_file, "w", encoding="utf-8") as handle:
-        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts))
-    command = aider_command(prompt_file, steps[index]["kind"], conflicts)
+        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen))
+    command = aider_command(prompt_file, steps[index]["kind"], conflicts, images)
     log("running: " + " ".join(shlex.quote(part) for part in command))
 
     process = subprocess.Popen(command, cwd=CLONE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -588,7 +656,8 @@ def run_step(item, steps, index, max_returns, questions=False):
             # A step that changes code first brings the branch up to date with the base branch.
             behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
             merged = git("rev-parse", "HEAD")
-            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts)
+            images, unseen = fetch_attachments(item)
+            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts, images, unseen)
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:

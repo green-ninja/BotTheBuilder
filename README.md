@@ -34,6 +34,8 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - The agent can suggest follow-up tickets for work it notices outside its
   ticket. Suggestions wait in a list; you add one to the Backlog or discard
   it. The agent never creates tickets itself.
+- Images and videos can be attached to a ticket: a screenshot of the bug, a
+  mock-up of what you want. A model that accepts images is shown the images.
 - Tickets can be archived: hidden from the board and from the agent, but never
   deleted, and they can be brought back at any time.
 
@@ -259,6 +261,30 @@ you define the steps. The built-in default is:
   took, and how often it sent a ticket back, asked or failed. A step that
   takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
+
+### Attachments and models that can see
+
+You can attach images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) to a
+ticket: choose files in the ticket panel, paste a screenshot, or drop files
+onto the panel.
+
+- **Images reach the model.** Every pipeline step of the ticket is given the
+  attached images along with the ticket text, if the model accepts images.
+  The files are placed next to the harness's working copy, not in it, so they
+  never end up in your repository.
+- **Whether a model accepts images is found out for you.** For a local LLM
+  server, BotTheBuilder asks the server (llama.cpp and Ollama both say so);
+  Settings shows the answer. For a hosted model, Aider knows. The setting
+  **Images attached to tickets** lets you override this: "Always" for a local
+  server that does not report it, "Never" to keep images away from the model.
+- **A model that cannot see is told so.** Its instructions name the
+  attachments it is not shown and tell it not to guess what they contain.
+- **Videos are for you, not for the model.** They are stored and play in the
+  ticket, but Aider has no way to pass a video to a model, whatever the model
+  supports.
+- Limits: 20 MB per image, 100 MB per video, 10 attachments per ticket. The
+  files are kept in the database, so the data volume is still the one thing
+  to back up.
 
 ### Test steps and the harness image
 

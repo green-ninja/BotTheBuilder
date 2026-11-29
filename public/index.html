@@ -99,6 +99,16 @@
         <label>Acceptance criteria (markdown)
           <textarea name="acceptance_criteria" rows="5"></textarea>
         </label>
+        <section id="attachments-box" class="attachments-box">
+          <h3>Attachments</h3>
+          <ul id="attachments" class="attachments"></ul>
+          <p id="attachments-hint" class="hint">Images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM). You can also
+            paste a screenshot or drop files here. Images are shown to a model that can see; videos are for you.</p>
+          <div class="actions">
+            <button type="button" id="attach-add">Add images or videos…</button>
+            <input type="file" id="attach-input" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime" multiple hidden>
+          </div>
+        </section>
         <div class="actions">
           <button type="submit" class="primary">Save</button>
           <button type="button" id="archive-item">Archive</button>
@@ -226,6 +236,14 @@
       <label>Extra Aider arguments
         <input name="aider_args" placeholder='for example --test-cmd "npm test" --auto-test' autocomplete="off" spellcheck="false">
       </label>
+      <label>Images attached to tickets
+        <select name="images">
+          <option value="auto">Show them to the model if it can see images (automatic)</option>
+          <option value="on">Always show them to the model</option>
+          <option value="off">Never show them to the model</option>
+        </select>
+      </label>
+      <p id="settings-images-status" class="hint"></p>
       <label class="check"><input type="checkbox" name="merge_on_done"> When I move a ticket to Done, merge its branch into the main branch, so the files appear in the project folder</label>
       <div class="actions">
         <button type="submit" class="primary">Save settings</button>

@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -19,6 +19,17 @@ const TOKEN = 'test-token';
 const python = ['python3', 'python'].find((name) => spawnSync(name, ['--version']).status === 0);
 const hasGit = spawnSync('git', ['--version']).status === 0;
 const GOOD_REVIEW = { summary: 'Done on branch feat/x. Test with npm test.', docs_updated: true, docs_files: ['docs/CHANGELOG.md'] };
+// The first bytes of each kind of file that can be attached, followed by filler: enough to be recognised.
+const filler = Buffer.from(' the rest of the file does not matter here');
+const MEDIA = {
+  png: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), filler]),
+  jpeg: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), filler]),
+  gif: Buffer.concat([Buffer.from('GIF89a'), filler]),
+  webp: Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WEBP', 'latin1'), filler]),
+  mp4: Buffer.concat([Buffer.from('\x00\x00\x00\x18ftypisom', 'latin1'), filler]),
+  mov: Buffer.concat([Buffer.from('\x00\x00\x00\x14ftypqt  ', 'latin1'), filler]),
+  webm: Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), filler]),
+};
 
 async function start(t, { launcher, now, ...harnessOptions } = {}) {
   const db = openDb(':memory:');
@@ -695,6 +706,103 @@ test('timings: per pipeline step, how often it ran, how long it took and how its
   assert.deepEqual((await human('GET', '/api/harness/stats?project=alpha')).data.steps, all.steps);
   assert.deepEqual((await human('GET', '/api/harness/stats?project=beta')).data, { project: 'beta', runs: 0, tickets: 0, seconds: 0, steps: [] });
   assert.equal((await agent('GET', '/harness/stats')).status, 404, 'the agent API has no such route');
+});
+
+test('images and videos can be attached to a ticket; what a file is, is decided by its content', async (t) => {
+  const { human, agent, base, itemIn, db } = await start(t);
+  const id = await itemIn('Backlog', { title: 'Button is misplaced' });
+  const upload = async (name, data, type = 'application/octet-stream', item = id) => {
+    const res = await fetch(`${base}/api/items/${item}/attachments${name === null ? '' : `?name=${encodeURIComponent(name)}`}`, { method: 'POST', headers: { 'Content-Type': type }, body: data });
+    return { status: res.status, data: await res.json() };
+  };
+  assert.deepEqual([(await human('GET', `/api/items/${id}`)).data.attachments, (await human('GET', '/api/items')).data[0].attachment_count], [[], 0]);
+
+  // Each format is recognised by its first bytes, whatever the sender calls it, and gets the matching type and extension.
+  assert.deepEqual(Object.entries(MEDIA).map(([kind, data]) => [kind, sniffMedia(data)?.mime]), [
+    ['png', 'image/png'],
+    ['jpeg', 'image/jpeg'],
+    ['gif', 'image/gif'],
+    ['webp', 'image/webp'],
+    ['mp4', 'video/mp4'],
+    ['mov', 'video/quicktime'],
+    ['webm', 'video/webm'],
+  ]);
+  const shot = await upload('Screen Shot 2026-11-29.png', MEDIA.png, 'image/png');
+  assert.equal(shot.status, 201);
+  assert.deepEqual([shot.data.name, shot.data.mime, shot.data.size, shot.data.item_id, shot.data.data], ['Screen Shot 2026-11-29.png', 'image/png', MEDIA.png.length, id, undefined]);
+  assert.deepEqual([(await upload('photo.png', MEDIA.jpeg, 'image/png')).data.name, (await upload('clip', MEDIA.mp4, 'text/plain')).data.mime], ['photo.jpg', 'video/mp4'], 'the content decides, not the label');
+  // Names: only the last path segment, no control characters, a default if nothing usable is left.
+  assert.deepEqual(
+    [(await upload('../../etc/passwd.gif', MEDIA.gif)).data.name, (await upload('C:\\Users\\me\\a"b<c>.webp', MEDIA.webp)).data.name, (await upload(null, MEDIA.webm)).data.name, (await upload('...', MEDIA.mov)).data.name],
+    ['passwd.gif', 'abc.webp', 'video.webm', 'video.mov'],
+  );
+
+  // What is not one of those formats is not stored, whatever it claims to be.
+  for (const [data, type] of [[Buffer.from('<html><script>alert(1)</script></html>'), 'image/png'], [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'), 'image/svg+xml'], [Buffer.from('%PDF-1.7 and more text here'), 'application/pdf'], [Buffer.from('short'), 'image/png'], [Buffer.alloc(0), 'image/png']]) {
+    const res = await upload('x.png', data, type);
+    assert.equal(res.status, 422, type);
+    assert.match(res.data.error, /Only those can be attached|must be the file itself/);
+  }
+  assert.equal((await human('POST', `/api/items/${id}/attachments`, { name: 'x' })).status, 422, 'a JSON body is not a file');
+  const huge = await upload('huge.png', Buffer.concat([MEDIA.png, Buffer.alloc(20 * 1024 * 1024)]));
+  assert.equal(huge.status, 413);
+  assert.match(huge.data.error, /The image is too large: at most 20 MB/);
+  assert.equal((await upload('x.png', MEDIA.png, 'image/png', 999)).status, 404);
+
+  // The ticket lists its attachments, the card count follows, and the activity log names the files.
+  const detail = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual(detail.attachments.map((entry) => [entry.name, entry.mime]), [
+    ['Screen Shot 2026-11-29.png', 'image/png'],
+    ['photo.jpg', 'image/jpeg'],
+    ['clip.mp4', 'video/mp4'],
+    ['passwd.gif', 'image/gif'],
+    ['abc.webp', 'image/webp'],
+    ['video.webm', 'video/webm'],
+    ['video.mov', 'video/quicktime'],
+  ]);
+  assert.equal((await human('GET', '/api/items')).data[0].attachment_count, 7);
+  assert.equal(detail.activity.at(-1).detail, 'attachments (added video.mov)');
+
+  // Fetching one: the stored bytes, under the type that was found, and never as something a browser would run.
+  const file = await fetch(`${base}/api/items/${id}/attachments/${shot.data.id}`);
+  assert.equal(file.status, 200);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), MEDIA.png);
+  assert.deepEqual([file.headers.get('content-type'), file.headers.get('x-content-type-options'), file.headers.get('accept-ranges')], ['image/png', 'nosniff', 'bytes']);
+  assert.equal(file.headers.get('content-disposition'), "inline; filename*=UTF-8''Screen%20Shot%202026-11-29.png");
+  assert.match(file.headers.get('content-security-policy'), /^default-src 'none'/);
+  // A part of it, as a browser asks for when it plays a video.
+  const part = await fetch(`${base}/api/items/${id}/attachments/${shot.data.id}`, { headers: { Range: 'bytes=2-5' } });
+  assert.deepEqual([part.status, part.headers.get('content-range'), Buffer.from(await part.arrayBuffer())], [206, `bytes 2-5/${MEDIA.png.length}`, MEDIA.png.subarray(2, 6)]);
+  const tail = await fetch(`${base}/api/items/${id}/attachments/${shot.data.id}`, { headers: { Range: 'bytes=-4' } });
+  assert.deepEqual([tail.status, Buffer.from(await tail.arrayBuffer())], [206, MEDIA.png.subarray(-4)]);
+  const open = await fetch(`${base}/api/items/${id}/attachments/${shot.data.id}`, { headers: { Range: 'bytes=10-' } });
+  assert.deepEqual([open.status, (await open.arrayBuffer()).byteLength], [206, MEDIA.png.length - 10]);
+  assert.equal((await fetch(`${base}/api/items/${id}/attachments/${shot.data.id}`, { headers: { Range: 'bytes=999999-' } })).status, 416);
+  const other = await itemIn('Backlog');
+  for (const path of [`/api/items/${other}/attachments/${shot.data.id}`, `/api/items/${id}/attachments/999`, `/api/items/${id}/attachments/abc`]) assert.equal((await human('GET', path)).status, 404, path);
+
+  // The agent can see and fetch them, but not add or remove any.
+  const forAgent = (await agent('GET', `/items/${id}`)).data;
+  assert.deepEqual([forAgent.attachments.length, forAgent.attachment_count, forAgent.attachments[0].name], [7, 7, 'Screen Shot 2026-11-29.png']);
+  const fetched = await fetch(`${base}/api/agent/items/${id}/attachments/${shot.data.id}`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.deepEqual([fetched.status, Buffer.from(await fetched.arrayBuffer())], [200, MEDIA.png]);
+  assert.equal((await fetch(`${base}/api/agent/items/${id}/attachments/${shot.data.id}`)).status, 401);
+  assert.equal((await agent('POST', `/items/${id}/attachments`, {})).status, 404);
+  assert.equal((await agent('DELETE', `/items/${id}/attachments/${shot.data.id}`)).status, 404);
+
+  // At most ten per ticket; removing one makes room.
+  for (let n = 8; n <= 10; n++) assert.equal((await upload(`more-${n}.png`, MEDIA.png)).status, 201);
+  const eleventh = await upload('one-too-many.png', MEDIA.png);
+  assert.equal(eleventh.status, 409);
+  assert.match(eleventh.data.error, /already has 10 attachments\. Remove one first\./);
+  assert.equal((await human('DELETE', `/api/items/${id}/attachments/${shot.data.id}`)).status, 204);
+  assert.equal((await human('DELETE', `/api/items/${id}/attachments/${shot.data.id}`)).status, 404);
+  assert.equal((await human('GET', `/api/items/${id}/attachments/${shot.data.id}`)).status, 404);
+  assert.equal((await upload('room-again.png', MEDIA.png)).status, 201);
+  assert.equal((await human('GET', `/api/items/${id}`)).data.activity.at(-2).detail, 'attachments (removed Screen Shot 2026-11-29.png)');
+  // Deleting the ticket deletes its files.
+  await human('DELETE', `/api/items/${id}`);
+  assert.deepEqual(db.listAttachments(id), []);
 });
 
 test('review payload: docs fields are validated', async (t) => {
@@ -2244,6 +2352,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
     aider_args: '',
     timeout_minutes: 60,
     merge_on_done: true,
+    images: 'auto',
     variables: [],
     repos: ['alpha', 'beta'],
     projects_dir: '/Users/me/code',
@@ -2263,6 +2372,8 @@ test('harness settings are edited in the board, keys are write-only, and they re
     [{ timeout_minutes: 1.5 }, /timeout_minutes/],
     [{ timeout_minutes: '60' }, /timeout_minutes/],
     [{ variables: ['ANTHROPIC_API_KEY'] }, /variables must be an object/],
+    [{ images: 'sometimes' }, /images must be "auto", "on" or "off"/],
+    [{ images: true }, /images must be/],
     [{ variables: { PATH: '/evil' } }, /not an allowed variable name/],
     [{ variables: { HARNESS_AIDER_CMD: 'sh' } }, /not an allowed variable name/],
     [{ variables: { HARNESS_REPO: '/' } }, /not an allowed variable name/],
@@ -2322,6 +2433,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
         HARNESS_READ: 'docs/CONVENTIONS.md,README.md',
         HARNESS_AIDER_ARGS: '--test-cmd "npm test" --auto-test',
         HARNESS_TIMEOUT_MINUTES: '45',
+        HARNESS_IMAGES: '1', // a hosted model: Aider knows whether it can be shown images
         HARNESS_TICKET: String(orphan), // the container is told which ticket it is for
       },
     },
@@ -2937,19 +3049,43 @@ test('a local LLM server is recognised by what it answers', async (t) => {
   const llamaCpp = await fakeLlmServer(t, {
     '/v1/models': { object: 'list', data: [{ id: 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', object: 'model', owned_by: 'llamacpp', status: { value: 'unloaded' } }, { id: 'second-model' }] },
   });
-  assert.deepEqual(await detectLlm(llamaCpp.url), { ok: true, kind: 'openai', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'second-model'], error: null });
+  assert.deepEqual(await detectLlm(llamaCpp.url), { ok: true, kind: 'openai', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'second-model'], vision: [], error: null });
   for (const form of [`${llamaCpp.url}/`, `${llamaCpp.url}/v1`, `${llamaCpp.url}/v1/`]) {
     assert.equal((await detectLlm(form)).ok, true, `also accepts ${form.replace(llamaCpp.url, '<address>')}`);
   }
-  assert.ok(llamaCpp.seen.every((path) => path === '/api/tags' || path === '/v1/models'), 'only the two model-list routes are ever requested');
+  assert.ok(llamaCpp.seen.every((path) => ['/api/tags', '/v1/models', '/props'].includes(path)), 'only the model list and the server properties are ever requested');
 
   // Ollama: recognised by its own route, even though it also speaks the OpenAI dialect.
   const ollama = await fakeLlmServer(t, { '/api/tags': { models: [{ name: 'qwen2.5-coder:14b' }, { name: 'llama3.2:latest' }] }, '/v1/models': { data: [{ id: 'qwen2.5-coder:14b' }] } });
-  assert.deepEqual(await detectLlm(ollama.url), { ok: true, kind: 'ollama', models: ['qwen2.5-coder:14b', 'llama3.2:latest'], error: null });
+  assert.deepEqual(await detectLlm(ollama.url), { ok: true, kind: 'ollama', models: ['qwen2.5-coder:14b', 'llama3.2:latest'], vision: [], error: null });
+
+  // Which models accept images. A server with several models says so per model...
+  const router = await fakeLlmServer(t, {
+    '/v1/models': { data: [{ id: 'sees', architecture: { input_modalities: ['text', 'image', 'video'] } }, { id: 'reads-only', architecture: { input_modalities: ['text'] } }, { id: 'says-nothing' }] },
+    '/props': { modalities: { vision: true } },
+  });
+  assert.deepEqual((await detectLlm(router.url)).vision, ['sees'], 'and then the general properties are not consulted');
+  // ...llama.cpp serving a single model says so in its properties...
+  const single = await fakeLlmServer(t, { '/v1/models': { data: [{ id: 'one-model' }] }, '/props': { modalities: { vision: true, audio: false } } });
+  assert.deepEqual((await detectLlm(single.url)).vision, ['one-model']);
+  const blind = await fakeLlmServer(t, { '/v1/models': { data: [{ id: 'one-model' }] }, '/props': { modalities: { vision: false } } });
+  assert.deepEqual((await detectLlm(blind.url)).vision, []);
+  // ...and Ollama lists it among a model's capabilities.
+  const ollamaSees = await fakeLlmServer(t, { '/api/tags': { models: [{ name: 'llava:latest' }] }, '/api/show': { capabilities: ['completion', 'vision'] } });
+  assert.deepEqual((await detectLlm(ollamaSees.url)).vision, ['llava:latest']);
+
+  // What that means for the harness: images are given to a hosted model (Aider knows what it can see), to a
+  // local model that can see, and to any local model if the human insists; never if the human says no.
+  const hosted = null;
+  const seeing = { model: 'm', vision: true };
+  const notSeeing = { model: 'm', vision: false };
+  assert.deepEqual([imageEnv('auto', hosted), imageEnv('on', hosted), imageEnv('off', hosted)], [{ HARNESS_IMAGES: '1' }, { HARNESS_IMAGES: '1' }, {}]);
+  assert.deepEqual([imageEnv('auto', seeing), imageEnv('auto', notSeeing)], [{ HARNESS_IMAGES: '1', HARNESS_VISION: '1' }, {}]);
+  assert.deepEqual([imageEnv('on', notSeeing), imageEnv('off', seeing)], [{ HARNESS_IMAGES: '1', HARNESS_VISION: '1' }, {}]);
 
   // Things that are not a usable LLM server.
   const web = await fakeLlmServer(t, {});
-  assert.deepEqual(await detectLlm(web.url), { ok: false, kind: null, models: [], error: 'HTTP 404' });
+  assert.deepEqual(await detectLlm(web.url), { ok: false, kind: null, models: [], vision: [], error: 'HTTP 404' });
   const odd = await fakeLlmServer(t, { '/v1/models': { something: 'else' } });
   assert.match((await detectLlm(odd.url)).error, /not a list of models/);
   const html = await fakeLlmServer(t, { '/v1/models': '<html>hello</html>' });
@@ -2958,9 +3094,9 @@ test('a local LLM server is recognised by what it answers', async (t) => {
   await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
   const closedUrl = `http://127.0.0.1:${closed.address().port}`;
   await new Promise((resolve) => closed.close(resolve));
-  assert.deepEqual(await detectLlm(closedUrl), { ok: false, kind: null, models: [], error: 'ECONNREFUSED' }, 'nothing listening');
+  assert.deepEqual(await detectLlm(closedUrl), { ok: false, kind: null, models: [], vision: [], error: 'ECONNREFUSED' }, 'nothing listening');
   const empty = await fakeLlmServer(t, { '/v1/models': { data: [] } });
-  assert.deepEqual(await detectLlm(empty.url), { ok: true, kind: 'openai', models: [], error: null });
+  assert.deepEqual(await detectLlm(empty.url), { ok: true, kind: 'openai', models: [], vision: [], error: null });
   // Model names that could not safely go into an environment variable are dropped.
   const hostile = await fakeLlmServer(t, { '/v1/models': { data: [{ id: 'good' }, { id: 'two\nlines' }, { id: '' }, { id: 7 }, { id: 'x'.repeat(301) }, null] } });
   assert.deepEqual((await detectLlm(hostile.url)).models, ['good']);
@@ -2992,7 +3128,7 @@ test('the harness uses the detected local LLM and waits while that server is dow
   const saved = await human('PATCH', '/api/harness/config', { repo: 'alpha', llm_url: ' http://localhost:9931 ', model: 'sonnet' });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.llm_url, 'http://localhost:9931');
-  assert.deepEqual(saved.data.llm, { url: 'http://localhost:9931', ok: true, kind: 'openai', model: 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'other-model'], error: null });
+  assert.deepEqual(saved.data.llm, { url: 'http://localhost:9931', ok: true, kind: 'openai', model: 'ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', models: ['ggml-org/Qwen3.8-Flash-Next-GGUF:IQ4_NL', 'other-model'], vision: false, error: null });
   assert.equal(probes.at(-1), 'http://host.docker.internal:9931');
 
   await itemIn('To Do');
@@ -3494,7 +3630,12 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
     if (process.env.STUB_RESOLVE !== 'no') {
       for (const file of conflictFiles) writeFileSync(file, readFileSync(file, 'utf8').split('\\n').filter((line) => !/^(<<<<<<<|=======|>>>>>>>)/.test(line)).join('\\n'));
     }
-    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt, conflictFiles }) + '\\n');
+    // What was handed over read-only (the images attached to the ticket), and what Aider is told about the model.
+    const reads = args.flatMap((arg, i) => (arg === '--read' ? [args[i + 1]] : []));
+    const readBytes = reads.map((path) => readFileSync(path).length);
+    const metadataAt = args.indexOf('--model-metadata-file');
+    const metadata = metadataAt === -1 ? null : JSON.parse(readFileSync(args[metadataAt + 1], 'utf8'));
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt, conflictFiles, reads, readBytes, metadata }) + '\\n');
     const proposals = (process.env.STUB_FOLLOW_UP ?? '').split(';;').join('\\n');
     const answer = question
       ? 'Should the export be CSV or JSON? The ticket does not say.\\n\\nSTEP RESULT: QUESTION'
@@ -3667,6 +3808,37 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.equal(answered.step, 2);
   assert.match(answered.prompt, /QUESTION for the human\*\*\n\nShould the export be CSV or JSON\?[\s\S]*\] human wrote:\nCSV, please\./);
   await human('POST', `/api/items/${asking}/move`, { status: 'Done' });
+
+  // Images attached to a ticket are handed to the model, outside the working copy; a video is not, and the model is told so.
+  const pictured = await itemIn('To Do', { title: 'Pictured' });
+  const attach = (name, data) => fetch(`${base}/api/items/${pictured}/attachments?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: data });
+  const image = await (await attach('Screen Shot 1.png', MEDIA.png)).json();
+  await attach('demo.mp4', MEDIA.mp4);
+  stubEnv = { HARNESS_IMAGES: '1', HARNESS_VISION: '1', AIDER_MODEL: 'openai/local-model' };
+  await ok(); // Plan
+  let shown = stubCalls().at(-1);
+  assert.deepEqual(shown.reads, [join(dir, 'work', 'attachments', `${image.id}-Screen-Shot-1.png`)]);
+  assert.deepEqual(shown.readBytes, [MEDIA.png.length], 'the file the human attached, byte for byte in length');
+  assert.deepEqual(shown.metadata, { 'openai/local-model': { supports_vision: true } }, 'Aider is told that this local model accepts images');
+  assert.match(shown.prompt, new RegExp(`# Images attached to the ticket\\n[\\s\\S]*\\n- ${image.id}-Screen-Shot-1\\.png \\(attached as "Screen Shot 1\\.png"\\)\\n`));
+  assert.match(shown.prompt, /# Attachments you cannot see\nThese files are attached to the ticket but are not shown to you: demo\.mp4\.\n/);
+  await ok(); // Build, with the images again: every step starts from nothing
+  shown = stubCalls().at(-1);
+  assert.deepEqual([shown.step, shown.reads.length], [2, 1]);
+  assert.doesNotMatch(git('ls-tree', '-r', '--name-only', `botthebuilder/${pictured}-pictured`), /Screen|attachments/, 'the image did not end up in the repository');
+  // A hosted model: the images are passed on, and Aider is left to know whether the model can see.
+  stubEnv = { HARNESS_IMAGES: '1' };
+  await ok('3'); // QA sends back, so that there is another step to look at
+  shown = stubCalls().at(-1);
+  assert.deepEqual([shown.reads.length, shown.metadata], [1, null]);
+  // A model that cannot see: nothing is fetched, and the prompt says what it is missing.
+  stubEnv = {};
+  await ok();
+  shown = stubCalls().at(-1);
+  assert.deepEqual([shown.reads, shown.metadata], [[], null]);
+  assert.doesNotMatch(shown.prompt, /# Images attached to the ticket/);
+  assert.match(shown.prompt, /not shown to you: Screen Shot 1\.png, demo\.mp4\.\nDo not guess what they contain\./);
+  await human('POST', `/api/items/${pictured}/move`, { status: 'Backlog' });
 
   // What the model proposes as follow-up work becomes suggestions for the human: at most three per step, none twice.
   const noticing = await itemIn('To Do', { title: 'Noticing' });

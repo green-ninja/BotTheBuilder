@@ -189,6 +189,30 @@ How to read it:
 - Address every point in the feedback, then submit again with a summary that
   says what changed since the last round.
 
+## Attachments
+
+The human can attach images and videos to an item: a screenshot of the
+problem, a mock-up of what is wanted. An item you fetch lists them:
+
+```json
+"attachments": [
+  { "id": 4, "item_id": 7, "name": "screenshot.png", "mime": "image/png", "size": 183442, "created_at": "2026-11-29T09:05:00.000Z" }
+]
+```
+
+Fetch a file with:
+
+```sh
+curl -s -H "Authorization: Bearer $AGENT_TOKEN" -o screenshot.png "$BOARD/api/agent/items/7/attachments/4"
+```
+
+- If your model accepts images, look at every image before you start: it is
+  part of the ticket.
+- If you cannot look at an attachment, do not guess what it shows. Work from
+  the text, and say in your summary that you did not see it.
+- Do not commit attachments to the repository.
+- You cannot add or remove attachments.
+
 ## Asking the human a question
 
 If you cannot go on with an item without a decision from the human (the ticket

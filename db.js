@@ -82,6 +82,19 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_by_item ON runs (item_id, id);
 
+-- Images and videos the human attached to an item. The file itself is kept
+-- in the row, so that the database stays the only thing to back up.
+CREATE TABLE IF NOT EXISTS attachments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id    INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  mime       TEXT    NOT NULL,
+  size       INTEGER NOT NULL,
+  data       BLOB    NOT NULL,
+  created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachments_by_item ON attachments (item_id, id);
+
 -- Follow-up work an agent proposed while working on an item. The human turns
 -- a suggestion into a ticket or discards it; either way the row stays, so
 -- that the same thing is not suggested again.
@@ -219,6 +232,7 @@ export function openDb(path = './data.db') {
       docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
       docs_files: JSON.parse(row.docs_files),
       pipeline_unresolved: row.pipeline_unresolved === 1,
+      attachment_count: q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ?').get(row.id).n,
       blocked_by,
       // Those of them that are not Done yet. While there is one, the item is blocked: no agent may take it.
       blockers_open: blocked_by.filter((id) => {
@@ -280,6 +294,7 @@ export function openDb(path = './data.db') {
     const item = getItem(id);
     if (!item) return undefined;
     item.comments = getComments(id);
+    item.attachments = listAttachments(id);
     if (activity) {
       item.activity = q('SELECT * FROM activity WHERE item_id = ? ORDER BY id')
         .all(id)
@@ -541,6 +556,46 @@ export function openDb(path = './data.db') {
     });
   }
 
+  // --- Attachments ----------------------------------------------------------
+
+  /** The files attached to an item, oldest first, without their content. */
+  function listAttachments(itemId) {
+    return q('SELECT id, item_id, name, mime, size, created_at FROM attachments WHERE item_id = ? ORDER BY id').all(itemId).map((row) => ({ ...row }));
+  }
+
+  function countAttachments(itemId) {
+    return q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ?').get(itemId).n;
+  }
+
+  /** Stores a file with an item and notes it in the activity log. `data` is a Buffer. Returns the attachment without its content. */
+  function addAttachment(itemId, { name, mime, data }, actor = 'human') {
+    return tx(() => {
+      const t = now();
+      const { lastInsertRowid } = q('INSERT INTO attachments (item_id, name, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(itemId, name, mime, data.length, data, t);
+      q('UPDATE items SET updated_at = ? WHERE id = ?').run(t, itemId);
+      logActivity(itemId, actor, 'edited', { detail: `attachments (added ${name})` });
+      return { id: Number(lastInsertRowid), item_id: itemId, name, mime, size: data.length, created_at: t };
+    });
+  }
+
+  /** One attachment of an item with its content (`data`, a Buffer), or undefined. */
+  function getAttachment(itemId, id) {
+    const row = q('SELECT * FROM attachments WHERE id = ? AND item_id = ?').get(id, itemId);
+    return row ? { ...row, data: Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength) } : undefined;
+  }
+
+  /** Removes an attachment. Returns false if the item has no such attachment. */
+  function deleteAttachment(itemId, id, actor = 'human') {
+    return tx(() => {
+      const row = q('SELECT name FROM attachments WHERE id = ? AND item_id = ?').get(id, itemId);
+      if (!row) return false;
+      q('DELETE FROM attachments WHERE id = ?').run(id);
+      q('UPDATE items SET updated_at = ? WHERE id = ?').run(now(), itemId);
+      logActivity(itemId, actor, 'edited', { detail: `attachments (removed ${row.name})` });
+      return true;
+    });
+  }
+
   // --- Harness runs ---------------------------------------------------------
 
   function toRun(row) {
@@ -708,6 +763,11 @@ export function openDb(path = './data.db') {
     unarchiveItem,
     addComment,
     lastCommentId,
+    listAttachments,
+    countAttachments,
+    addAttachment,
+    getAttachment,
+    deleteAttachment,
     askQuestion,
     listRuns,
     listEndedRuns,

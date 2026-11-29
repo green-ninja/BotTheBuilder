@@ -21,10 +21,17 @@ const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority
 const MAX_BLOCKERS = 20; // how many other items one item may wait for
 const MAX_SUGGESTIONS_PER_ITEM = 5; // undecided follow-up suggestions one item may have at a time
 const MAX_SUGGESTION_TEXT = 5000;
+const MAX_ATTACHMENTS = 10; // files per item
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_ATTACHMENT_NAME = 120;
 
 // Everything the page needs comes from this origin; nothing inline is allowed
 // on the board, so ticket text can never turn into running script.
-const CSP = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+// blob: lets the page preview an image or video the human has chosen but not uploaded yet.
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+// An attachment opened on its own is a picture or a film and nothing else.
+const ATTACHMENT_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
 // /docs is a single self-contained file, so it needs its inline script and style.
 const DOCS_CSP = "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'";
 
@@ -188,6 +195,42 @@ export function reviewPayload(body) {
     docs_skipped_reason = requiredText(body.docs_skipped_reason, 'docs_skipped_reason', 2000);
   }
   return { summary, docs_updated: body.docs_updated, docs_files, docs_skipped_reason };
+}
+
+// ---------------------------------------------------------------------------
+// Attachments
+// ---------------------------------------------------------------------------
+
+/**
+ * Says what kind of file `data` (a Buffer) is by its first bytes, not by what
+ * the sender claims: { mime, ext, video } for the image and video formats
+ * that may be attached, otherwise null. Only these are ever stored, and they
+ * are served under the type found here, so an upload can never be handed to
+ * a browser as a page or a script.
+ */
+export function sniffMedia(data) {
+  const ascii = (from, to) => data.subarray(from, to).toString('latin1');
+  if (data.length < 12) return null;
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', ext: 'png', video: false };
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg', video: false };
+  if (['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return { mime: 'image/gif', ext: 'gif', video: false };
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return { mime: 'image/webp', ext: 'webp', video: false };
+  if (ascii(4, 8) === 'ftyp') return ascii(8, 12) === 'qt  ' ? { mime: 'video/quicktime', ext: 'mov', video: true } : { mime: 'video/mp4', ext: 'mp4', video: true };
+  if (data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return { mime: 'video/webm', ext: 'webm', video: true };
+  return null;
+}
+
+/** A safe display name for an attachment: the last path segment of what was given, without control characters, with the right extension. */
+function attachmentName(raw, ext, fallback) {
+  const base = String(raw ?? '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[\0-\x1f\x7f"<>|:*?]/g, '')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, MAX_ATTACHMENT_NAME);
+  const stem = base.replace(/\.[A-Za-z0-9]{1,5}$/, '') || fallback;
+  return `${stem}.${ext}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -584,30 +627,66 @@ function llmBase(url) {
  */
 export async function detectLlm(url) {
   const base = llmBase(url);
-  async function get(path) {
-    const res = await fetch(base + path, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(LLM_PROBE_TIMEOUT_MS) });
+  async function request(path, body) {
+    const res = await fetch(base + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(LLM_PROBE_TIMEOUT_MS),
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   }
   // Model names end up in an environment variable: keep only sane single-line strings.
-  const names = (list, key) =>
-    Array.isArray(list)
-      ? list.map((entry) => entry?.[key]).filter((name) => typeof name === 'string' && /^[^\0-\x1f]{1,300}$/.test(name)).slice(0, 100)
-      : null;
+  const sane = (name) => typeof name === 'string' && /^[^\0-\x1f]{1,300}$/.test(name);
+  const names = (list, key) => (Array.isArray(list) ? list.map((entry) => entry?.[key]).filter(sane).slice(0, 100) : null);
   try {
-    const models = names((await get('/api/tags')).models, 'name');
-    if (models) return { ok: true, kind: 'ollama', models, error: null };
+    const models = names((await request('/api/tags')).models, 'name');
+    if (models) {
+      // Ollama says per model what it can do; ask for the first few.
+      const sees = await Promise.all(
+        models.slice(0, 8).map((model) =>
+          request('/api/show', { model })
+            .then((shown) => Array.isArray(shown.capabilities) && shown.capabilities.includes('vision'))
+            .catch(() => false),
+        ),
+      );
+      return { ok: true, kind: 'ollama', models, vision: models.filter((model, index) => sees[index]), error: null };
+    }
   } catch {
     // Not Ollama; try the OpenAI-compatible route.
   }
   try {
-    const models = names((await get('/v1/models')).data, 'id');
+    const list = (await request('/v1/models')).data;
+    const models = names(list, 'id');
     if (!models) throw new Error('the answer is not a list of models');
-    return { ok: true, kind: 'openai', models, error: null };
+    // Which models accept images. A server with several models says so per model ("architecture", as
+    // llama.cpp's router and OpenRouter do); llama.cpp serving one model says so in /props.
+    const described = list.filter((entry) => sane(entry?.id) && Array.isArray(entry.architecture?.input_modalities));
+    let vision = described.filter((entry) => entry.architecture.input_modalities.includes('image')).map((entry) => entry.id);
+    if (described.length === 0 && models.length > 0) {
+      const props = await request('/props').catch(() => null);
+      if (props?.modalities?.vision === true) vision = models;
+    }
+    return { ok: true, kind: 'openai', models, vision, error: null };
   } catch (err) {
     const reason = err.name === 'TimeoutError' ? 'no answer in time' : (err.cause?.code ?? err.cause?.message ?? err.message);
-    return { ok: false, kind: null, models: [], error: reason };
+    return { ok: false, kind: null, models: [], vision: [], error: reason };
   }
+}
+
+/**
+ * What the harness needs in its environment about images attached to
+ * tickets. `images` is the setting: 'off' never gives them to the model;
+ * 'auto' gives them to a hosted model (Aider knows which of those can see)
+ * and to a local model the server reports as able to see; 'on' gives them to
+ * a local model regardless. HARNESS_VISION makes the harness tell Aider that
+ * the model accepts images, which Aider cannot know of a local model.
+ */
+export function imageEnv(images, llm) {
+  if (images === 'off') return {};
+  if (!llm?.model) return { HARNESS_IMAGES: '1' };
+  return images === 'on' || llm.vision ? { HARNESS_IMAGES: '1', HARNESS_VISION: '1' } : {};
 }
 
 /** What Aider needs in its environment to use a detected local LLM server. */
@@ -634,6 +713,7 @@ const HARNESS_DEFAULTS = {
   aider_args: '',
   timeout_minutes: 60,
   merge_on_done: true, // moving a ticket to Done merges its branch into the base branch
+  images: 'auto', // whether images attached to tickets are given to the model: auto, on or off (see imageEnv)
   variables: {}, // provider keys and endpoints, and any other AIDER_* option
 };
 const VARIABLE_NAME = /^(?:AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(?:KEY|BASE|VERSION))$/;
@@ -678,6 +758,10 @@ export function mergeHarnessConfig(current, body, { repos }) {
   if (body.merge_on_done !== undefined) {
     if (typeof body.merge_on_done !== 'boolean') throw new HttpError(422, 'merge_on_done must be true or false');
     next.merge_on_done = body.merge_on_done;
+  }
+  if (body.images !== undefined) {
+    if (!['auto', 'on', 'off'].includes(body.images)) throw new HttpError(422, 'images must be "auto", "on" or "off"');
+    next.images = body.images;
   }
   if (body.variables !== undefined) {
     if (!body.variables || typeof body.variables !== 'object' || Array.isArray(body.variables)) {
@@ -804,7 +888,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (!found.ok) problem = `The local LLM server at ${url} does not answer (${found.error}). Start it, or change the address in Settings.`;
     else if (found.models.length === 0) problem = `The local LLM server at ${url} is running but offers no model.`;
     else if (wanted && !found.models.includes(wanted)) problem = `The local LLM server at ${url} does not offer the model "${wanted}". Choose another one in Settings.`;
-    llm = { url, wanted, ok: found.ok, kind: found.kind, models: found.models, model: problem ? null : wanted || found.models[0], problem };
+    const model = problem ? null : wanted || found.models[0];
+    // vision: whether the server says the chosen model accepts images.
+    llm = { url, wanted, ok: found.ok, kind: found.kind, models: found.models, model, vision: Boolean(model) && (found.vision ?? []).includes(model), problem };
   }
 
   // The harness can be started when none is running and the last one, if any, ended cleanly.
@@ -834,7 +920,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The steps of the project the board shows, which is whose cards carry the step badge.
   const pipelineView = () => loadPipeline(db, currentProject()).steps.map((step) => ({ name: step.name, kind: step.kind }));
   // The local LLM as the outside world may see it.
-  const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, error: llm.problem } : null);
+  const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, vision: llm.vision, error: llm.problem } : null);
 
   function view() {
     if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions() };
@@ -932,7 +1018,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const config = configFor(item.project);
     lastAutoStart = now();
     try {
-      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), HARNESS_TICKET: String(item.id) };
+      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), ...imageEnv(config.images, llm), HARNESS_TICKET: String(item.id) };
       last = await launcher.start({ agentToken: token, repo: item.project || undefined, env });
       refusal = null;
       openRun(item);
@@ -1043,6 +1129,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       aider_args: config.aider_args,
       timeout_minutes: config.timeout_minutes,
       merge_on_done: config.merge_on_done,
+      images: config.images,
       variables: Object.keys(config.variables)
         .sort()
         .map((name) => (SECRET_NAME.test(name) ? { name, secret: true, value: null } : { name, secret: false, value: config.variables[name] })),
@@ -1361,6 +1448,51 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(db.unarchiveItem(existingItem(req).id));
   });
 
+  // The file is the request body itself: no form, no multipart. Anything may be sent; what it is, is decided by its content.
+  app.post('/api/items/:id/attachments', express.raw({ type: () => true, limit: MAX_VIDEO_BYTES }), (req, res) => {
+    const item = existingItem(req);
+    const data = req.body;
+    if (!Buffer.isBuffer(data) || data.length === 0) throw new HttpError(422, 'The request body must be the file itself: an image (PNG, JPEG, GIF or WebP) or a video (MP4, MOV or WebM).');
+    const kind = sniffMedia(data);
+    if (!kind) throw new HttpError(422, 'This is not a PNG, JPEG, GIF or WebP image, nor an MP4, MOV or WebM video. Only those can be attached.');
+    if (!kind.video && data.length > MAX_IMAGE_BYTES) throw new HttpError(413, `The image is too large: at most ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+    if (db.countAttachments(item.id) >= MAX_ATTACHMENTS) throw new HttpError(409, `Item #${item.id} already has ${MAX_ATTACHMENTS} attachments. Remove one first.`);
+    const name = attachmentName(typeof req.query.name === 'string' ? req.query.name : '', kind.ext, kind.video ? 'video' : 'image');
+    res.status(201).json(db.addAttachment(item.id, { name, mime: kind.mime, data }));
+  });
+
+  /** Sends an attachment, whole or the byte range asked for (browsers need ranges to play and seek in a video). */
+  function sendAttachment(req, res) {
+    const item = existingItem(req);
+    const file = /^[1-9]\d{0,14}$/.test(req.params.attachment) ? db.getAttachment(item.id, Number(req.params.attachment)) : undefined;
+    if (!file) throw new HttpError(404, `Item #${item.id} has no attachment ${req.params.attachment.slice(0, 20)}`);
+    res.set({
+      'Content-Type': file.mime,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      'Content-Security-Policy': ATTACHMENT_CSP,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=86400', // an attachment never changes; it can only be removed
+    });
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.get('range') ?? '');
+    if (range && (range[1] || range[2])) {
+      const last = file.size - 1;
+      const start = range[1] ? Number(range[1]) : Math.max(0, file.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), last) : last;
+      if (start > end || start > last) return res.status(416).set('Content-Range', `bytes */${file.size}`).end();
+      return res.status(206).set('Content-Range', `bytes ${start}-${end}/${file.size}`).end(file.data.subarray(start, end + 1));
+    }
+    return res.end(file.data);
+  }
+
+  app.get('/api/items/:id/attachments/:attachment', sendAttachment);
+
+  app.delete('/api/items/:id/attachments/:attachment', (req, res) => {
+    const item = existingItem(req);
+    const removed = /^[1-9]\d{0,14}$/.test(req.params.attachment) && db.deleteAttachment(item.id, Number(req.params.attachment));
+    if (!removed) throw new HttpError(404, `Item #${item.id} has no attachment ${req.params.attachment.slice(0, 20)}`);
+    res.status(204).end();
+  });
+
   app.post('/api/items/:id/comments', (req, res) => {
     const item = existingItem(req);
     // A comment by the human on a ticket whose agent is waiting for an answer is that answer.
@@ -1471,6 +1603,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   app.get('/api/agent/items/:id', (req, res) => {
     res.json(db.getItemDetail(existingItem(req).id));
   });
+
+  // The agent can look at what the human attached; adding and removing attachments is the human's.
+  app.get('/api/agent/items/:id/attachments/:attachment', sendAttachment);
 
   app.post('/api/agent/items/:id/claim', (req, res) => {
     const item = existingItem(req);
@@ -1612,6 +1747,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     let message = err.message;
     if (unexpected) message = 'Internal server error';
     else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
+    else if (err.type === 'entity.too.large') message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
     // conflict: true marks a merge refused because of conflicts, which the board offers to hand back to the agent.
     res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}) });
   });
