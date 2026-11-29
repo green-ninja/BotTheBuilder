@@ -252,6 +252,31 @@ textarea {
   width: min(900px, calc(100vw - 32px));
 }
 
+/* --- Suggested follow-up tickets (dialog) ------------------------------------- */
+
+#suggestions-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+
+.suggestions {
+  max-height: 60vh;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.suggestions li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.suggestions p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- Harness runs of a ticket (panel) ---------------------------------------- */
 
 .runs {

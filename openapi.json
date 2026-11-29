@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.18.0",
+    "version": "1.19.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.18.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.19.0" }, "paths": {} } } }
           }
         }
       }
@@ -66,7 +66,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Projects" },
-                "example": { "current": "my-project", "projects_dir": "/Users/me/code", "projects": [{ "name": "my-project", "exists": true, "tickets": 12, "open": 4 }, { "name": "other-project", "exists": true, "tickets": 0, "open": 0 }] }
+                "example": { "current": "my-project", "projects_dir": "/Users/me/code", "projects": [{ "name": "my-project", "exists": true, "tickets": 12, "open": 4, "suggestions": 1 }, { "name": "other-project", "exists": true, "tickets": 0, "open": 0, "suggestions": 0 }] }
               }
             }
           }
@@ -501,6 +501,41 @@
         }
       }
     },
+    "/api/suggestions": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "List the suggested follow-up tickets",
+        "description": "The follow-up work agents have proposed (POST /api/agent/items/{id}/suggestions) that the human has not decided on yet, oldest first. A suggestion is not a ticket: it becomes one only through POST /api/suggestions/{id}/accept.",
+        "parameters": [{ "name": "project", "in": "query", "required": false, "description": "Only the suggestions made for this project.", "schema": { "type": "string" }, "example": "my-project" }],
+        "responses": {
+          "200": { "description": "The open suggestions", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Suggestion" } }, "example": [{ "id": 3, "item_id": 7, "project": "my-project", "title": "The export has no tests", "description": "reports.js is not covered by any test.", "author": "aider", "status": "pending", "created_at": "2026-11-29T10:12:00.000Z" }] } } }
+        }
+      }
+    },
+    "/api/suggestions/{id}/accept": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Turn a suggestion into a ticket",
+        "description": "Creates an item at the bottom of Backlog from the suggestion's title and description, in the project the suggestion was made for, and takes the suggestion off the list. A line saying who suggested it, and while working on which item, is added to the description. The new item can be edited like any other.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the suggestion.", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": {
+          "201": { "description": "The created item", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" }, "examples": { "created": { "$ref": "#/components/examples/ItemBacklog" } } } } },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/suggestions/{id}": {
+      "delete": {
+        "tags": ["Items (human)"],
+        "summary": "Discard a suggestion",
+        "description": "Takes the suggestion off the list without creating a ticket. It is remembered, so that the same title is not suggested for the project again.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the suggestion.", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": {
+          "204": { "description": "Discarded" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/api/harness": {
       "get": {
         "tags": ["Harness"],
@@ -910,6 +945,33 @@
               }
             }
           },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/agent/items/{id}/suggestions": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Suggest a follow-up ticket",
+        "description": "For work the agent notices while working on an In Progress item but that is outside that item: a bug elsewhere, missing tests, a refactoring. The agent does not do it and cannot create a ticket; it proposes one. The human sees the suggestion on the board and adds it to the Backlog or discards it.\n\nA title the item's project already has, as a ticket or as an earlier suggestion (accepted, discarded or open), is not stored again: the answer is 200 with `stored: false`. One item can have at most 5 undecided suggestions at a time (409 beyond that).",
+        "security": [{ "agentToken": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "maxLength": 200, "description": "Title of the proposed ticket, one line" }, "description": { "type": "string", "maxLength": 5000, "description": "What should be done and why" }, "agent": { "type": "string", "description": "Who suggests it; default: the name that claimed the item" } } },
+              "example": { "title": "The export has no tests", "description": "reports.js is not covered by any test.", "agent": "claude-1" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Stored", "content": { "application/json": { "schema": { "type": "object", "properties": { "stored": { "type": "boolean" }, "suggestion": { "$ref": "#/components/schemas/Suggestion" } } }, "example": { "stored": true, "suggestion": { "id": 3, "item_id": 7, "project": "my-project", "title": "The export has no tests", "description": "reports.js is not covered by any test.", "author": "claude-1", "status": "pending", "created_at": "2026-11-29T10:12:00.000Z" } } } } },
+          "200": { "description": "Not stored, because the project already has a ticket or suggestion with this title", "content": { "application/json": { "schema": { "type": "object", "properties": { "stored": { "type": "boolean" }, "reason": { "type": "string" } } }, "example": { "stored": false, "reason": "The project already has a ticket or a suggestion titled \"The export has no tests\"." } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not In Progress, it is archived, or it already has 5 suggestions waiting", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #7 already has 5 suggestions waiting for the human. Suggest no more for now." } } } },
           "422": { "$ref": "#/components/responses/Invalid" }
         }
       }
@@ -1371,6 +1433,21 @@
           "env_names": { "type": "array", "items": { "type": "string" }, "description": "Names of harness settings the host's .env provides as defaults. Stored settings take precedence" }
         }
       },
+      "Suggestion": {
+        "type": "object",
+        "description": "Follow-up work an agent proposed. Not a ticket until the human accepts it.",
+        "required": ["id", "item_id", "project", "title", "description", "author", "status", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "item_id": { "type": ["integer", "null"], "description": "The item the agent was working on; null if that item was deleted since" },
+          "project": { "type": "string", "description": "The project of that item, and of the ticket an acceptance creates" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "author": { "type": "string", "description": "The agent that suggested it" },
+          "status": { "type": "string", "enum": ["pending", "accepted", "discarded"], "description": "Lists only contain pending ones" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
       "Run": {
         "type": "object",
         "description": "One run of the harness for an item: one container, which does one pipeline step.",
@@ -1434,7 +1511,7 @@
         "properties": {
           "current": { "type": "string", "description": "Name of the current project; empty if none is chosen" },
           "projects_dir": { "type": ["string", "null"], "description": "Path of the projects folder on the host; null without a harness launcher" },
-          "projects": { "type": "array", "description": "The projects, sorted by name", "items": { "type": "object", "required": ["name", "exists", "tickets", "open"], "properties": { "name": { "type": "string", "description": "Project name: the folder name. Empty for items without a project" }, "exists": { "type": "boolean", "description": "Whether the folder is there as a git repository" }, "tickets": { "type": "integer", "description": "How many items the project has" }, "open": { "type": "integer", "description": "How many of them are neither Done nor archived" } } } }
+          "projects": { "type": "array", "description": "The projects, sorted by name", "items": { "type": "object", "required": ["name", "exists", "tickets", "open", "suggestions"], "properties": { "suggestions": { "type": "integer", "description": "How many suggested follow-up tickets wait for a decision in this project" }, "name": { "type": "string", "description": "Project name: the folder name. Empty for items without a project" }, "exists": { "type": "boolean", "description": "Whether the folder is there as a git repository" }, "tickets": { "type": "integer", "description": "How many items the project has" }, "open": { "type": "integer", "description": "How many of them are neither Done nor archived" } } } }
         }
       },
       "HarnessLlm": {

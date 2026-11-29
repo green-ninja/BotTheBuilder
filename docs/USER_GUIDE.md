@@ -32,7 +32,9 @@ agent claims or submits something. You never need to reload.
 - **Project** (left of the top bar): the project whose tickets you are
   looking at, and **New project** to create one (see "Projects").
 - **Top bar:** "API docs" opens the API reference, "Import CSV" creates many
-  tickets at once, and "New item" creates one.
+  tickets at once, and "New item" creates one. **Suggestions (n)** appears
+  when the agent has proposed follow-up tickets for the project on screen
+  (see "Follow-up tickets the agent suggests").
 - **Harness box** (top bar, when the Aider harness is available): what the
   harness is doing, with **Auto-start**, **Start**, **Stop** and **Log** (see
   "Letting Aider do the work").
@@ -594,6 +596,26 @@ waste the whole run. A pipeline step can then stop and ask you.
 - A model that asks too much can be told not to: in **Pipeline**, untick
   **Steps may ask me a question...**. Steps then make an assumption and say
   so, as before.
+
+## Follow-up tickets the agent suggests
+
+While working on a ticket the agent sometimes notices other work: a bug in
+code it was reading, a module without tests, something worth tidying up. It is
+told not to do such work as part of the ticket, and it cannot create tickets.
+It can suggest one.
+
+- When there are suggestions for the project on screen, the top bar shows
+  **Suggestions (n)**. Press it to see them: each has a title, a short
+  description, and which ticket the agent was working on.
+- **Add to Backlog** turns the suggestion into a normal ticket at the bottom
+  of Backlog, in the same project. Its description ends with a line saying who
+  suggested it. Groom it like any other ticket before moving it to To Do.
+- **Discard** removes it. The agent will not suggest the same title for this
+  project again.
+- Nothing is ever added to your board without you: a suggestion that you
+  ignore just stays in the list.
+- One ticket can have at most five suggestions waiting, and one pipeline step
+  proposes at most three, so the list cannot be flooded.
 
 ## Reviewing
 

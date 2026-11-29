@@ -560,6 +560,85 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   assert.deepEqual(db.listRuns(id), []);
 });
 
+test('the agent can suggest follow-up tickets; only the human turns one into a ticket', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+  const id = (await human('POST', '/api/items', { title: 'Add CSV export' })).data.id;
+  const suggest = (body, item = id) => agent('POST', `/items/${item}/suggestions`, body);
+
+  assert.equal((await suggest({ title: 'Too early' })).status, 409, 'only while working on the item');
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  for (const body of [{}, { title: '' }, { title: '  ' }, { title: 'a\nb' }, { title: 'x'.repeat(201) }, { title: 'ok', description: 5 }, { title: 'ok', description: 'x'.repeat(5001) }, { title: 'ok', agent: 'human' }]) {
+    assert.equal((await suggest(body)).status, 422, JSON.stringify(body).slice(0, 50));
+  }
+  assert.equal((await suggest({ title: 'x' }, 999)).status, 404);
+  assert.equal((await human('POST', `/api/agent/items/${id}/suggestions`, { title: 'x' })).status, 401);
+  assert.deepEqual((await human('GET', '/api/suggestions')).data, [], 'none of those was stored');
+
+  const first = await suggest({ title: ' The export has no tests ', description: ' reports.js is not covered by any test. ', agent: 'aider' });
+  assert.equal(first.status, 201);
+  assert.deepEqual([first.data.stored, first.data.suggestion.title, first.data.suggestion.description, first.data.suggestion.author, first.data.suggestion.item_id, first.data.suggestion.project, first.data.suggestion.status], [
+    true,
+    'The export has no tests',
+    'reports.js is not covered by any test.',
+    'aider',
+    id,
+    'alpha',
+    'pending',
+  ]);
+  // The same thing is not stored twice: not as a second suggestion, and not if the project has a ticket of that title.
+  for (const title of ['the export has NO tests', 'Add CSV export']) {
+    const again = await suggest({ title });
+    assert.deepEqual([again.status, again.data.stored], [200, false], title);
+    assert.match(again.data.reason, /already has a ticket or a suggestion titled/);
+  }
+  const second = (await suggest({ title: 'Rename report helpers' })).data.suggestion;
+  assert.equal(second.description, '');
+
+  // The human sees them per project, and in the project list.
+  assert.deepEqual((await human('GET', '/api/suggestions?project=alpha')).data.map((entry) => entry.title), ['The export has no tests', 'Rename report helpers']);
+  assert.deepEqual((await human('GET', '/api/suggestions?project=beta')).data, []);
+  assert.equal((await human('GET', '/api/projects')).data.projects.find((project) => project.name === 'alpha').suggestions, 2);
+  // Nothing has become a ticket by itself, and the agent cannot make it one.
+  assert.equal((await human('GET', '/api/items?project=alpha')).data.length, 1);
+  assert.equal((await agent('POST', `/suggestions/${first.data.suggestion.id}/accept`)).status, 404);
+  assert.equal((await agent('GET', '/suggestions')).status, 404);
+
+  // Accepting creates a Backlog ticket in the project the suggestion was made for, whatever the board shows now.
+  await human('PATCH', '/api/harness/config', { repo: 'beta' });
+  const accepted = await human('POST', `/api/suggestions/${first.data.suggestion.id}/accept`);
+  assert.equal(accepted.status, 201);
+  assert.deepEqual([accepted.data.title, accepted.data.status, accepted.data.project, accepted.data.description], [
+    'The export has no tests',
+    'Backlog',
+    'alpha',
+    `reports.js is not covered by any test.\n\n(Suggested by aider while working on #${id}.)`,
+  ]);
+  assert.equal((await human('POST', `/api/suggestions/${first.data.suggestion.id}/accept`)).status, 404, 'once only');
+  // Discarding removes it from the list for good: it is not suggested again either.
+  assert.equal((await human('DELETE', `/api/suggestions/${second.id}`)).status, 204);
+  assert.equal((await human('DELETE', `/api/suggestions/${second.id}`)).status, 404);
+  for (const path of ['/api/suggestions/999/accept', '/api/suggestions/abc/accept']) assert.equal((await human('POST', path)).status, 404, path);
+  assert.deepEqual((await human('GET', '/api/suggestions')).data, []);
+  assert.deepEqual([(await suggest({ title: 'Rename report helpers' })).data.stored, (await suggest({ title: 'The export has no tests' })).data.stored], [false, false]);
+
+  // At most five undecided suggestions per ticket; a decision makes room again.
+  const stored = [];
+  for (let n = 1; n <= 5; n++) stored.push((await suggest({ title: `Idea ${n}` })).data.suggestion.id);
+  const sixth = await suggest({ title: 'Idea 6' });
+  assert.equal(sixth.status, 409);
+  assert.match(sixth.data.error, /already has 5 suggestions waiting/);
+  await human('DELETE', `/api/suggestions/${stored[0]}`);
+  assert.equal((await suggest({ title: 'Idea 6' })).status, 201);
+  // Deleting the ticket the ideas came from does not delete them.
+  await human('DELETE', `/api/items/${id}`);
+  const orphans = (await human('GET', '/api/suggestions?project=alpha')).data;
+  assert.deepEqual([orphans.length, orphans[0].item_id], [5, null]);
+  assert.match((await human('POST', `/api/suggestions/${orphans[0].id}/accept`)).data.description, /^\(Suggested by aider\.\)$/);
+});
+
 test('review payload: docs fields are validated', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const id = await itemIn('To Do');
@@ -2225,8 +2304,8 @@ test('tickets belong to a project: the board shows one project, the harness work
     current: 'beta',
     projects_dir: '/Users/me/code',
     projects: [
-      { name: 'alpha', exists: true, tickets: 4, open: 4 },
-      { name: 'beta', exists: true, tickets: 3, open: 3 },
+      { name: 'alpha', exists: true, tickets: 4, open: 4, suggestions: 0 },
+      { name: 'beta', exists: true, tickets: 3, open: 3, suggestions: 0 },
     ],
   });
   assert.equal((await agent('GET', '/items')).data.every((item) => typeof item.project === 'string'), true, 'the agent sees each ticket\'s project');
@@ -2261,7 +2340,7 @@ test('tickets belong to a project: the board shows one project, the harness work
   // A project whose folder has disappeared keeps its tickets, and can still be looked at.
   launcher.available = ['beta'];
   const after = (await human('GET', '/api/projects')).data.projects;
-  assert.deepEqual(after.find((project) => project.name === 'alpha'), { name: 'alpha', exists: false, tickets: 4, open: 4 });
+  assert.deepEqual(after.find((project) => project.name === 'alpha'), { name: 'alpha', exists: false, tickets: 4, open: 4, suggestions: 0 });
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'alpha' })).data.repo, 'alpha');
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'never-existed' })).status, 422);
 });
@@ -3294,11 +3373,12 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
       for (const file of conflictFiles) writeFileSync(file, readFileSync(file, 'utf8').split('\\n').filter((line) => !/^(<<<<<<<|=======|>>>>>>>)/.test(line)).join('\\n'));
     }
     appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, step, ask, prompt, conflictFiles }) + '\\n');
+    const proposals = (process.env.STUB_FOLLOW_UP ?? '').split(';;').join('\\n');
     const answer = question
       ? 'Should the export be CSV or JSON? The ticket does not say.\\n\\nSTEP RESULT: QUESTION'
       : back
       ? 'Requirement not met in step ' + step + ': REASON-' + step + '.\\n\\n**STEP RESULT: SEND BACK**'
-      : 'All good in step ' + step + '.\\n\\nSTEP RESULT: DONE';
+      : 'All good in step ' + step + '.\\n' + proposals + '\\nSTEP RESULT: DONE';
     appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt  \\n\\n' + answer + '\\n\\n> Tokens: 1 sent, 1 received.  \\n');
     if (!ask && !back && !question) {
       appendFileSync('feature-' + id + '.txt', 'work of step ' + step + '\\n');
@@ -3306,8 +3386,9 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
       execFileSync('git', ['commit', '--quiet', '-m', 'stub: build ticket ' + id]);
     }
   `);
+  let stubEnv = {}; // further settings for the stand-in, for the next runs
   const runHarness = async (sendBack = '', question = '', resolve = '') => {
-    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question, STUB_RESOLVE: resolve };
+    const env = { ...gitEnv, PM_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_SEND_BACK: sendBack, STUB_QUESTION: question, STUB_RESOLVE: resolve, ...stubEnv };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -3464,6 +3545,21 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.equal(answered.step, 2);
   assert.match(answered.prompt, /QUESTION for the human\*\*\n\nShould the export be CSV or JSON\?[\s\S]*\] human wrote:\nCSV, please\./);
   await human('POST', `/api/items/${asking}/move`, { status: 'Done' });
+
+  // What the model proposes as follow-up work becomes suggestions for the human: at most three per step, none twice.
+  const noticing = await itemIn('To Do', { title: 'Noticing' });
+  stubEnv = { STUB_FOLLOW_UP: 'FOLLOW-UP: Add a changelog | The project has none.;;- **follow-up:** Lint the tests;;FOLLOW-UP: add a CHANGELOG | Again.;;FOLLOW-UP: Fourth idea | Too many.' };
+  run = await ok(); // Plan
+  stubEnv = {};
+  assert.match(stubCalls().at(-1).prompt, /do not do it\. Propose it instead, each on a line of its own, at most 3, in exactly this form:\n  FOLLOW-UP: <short title> \| <one or two sentences on what and why>/);
+  assert.match(run.stdout, /suggested a follow-up ticket: Add a changelog[\s\S]*suggested a follow-up ticket: Lint the tests[\s\S]*follow-up not stored, the project has it already: add a CHANGELOG/);
+  const suggested = (await human('GET', '/api/suggestions')).data;
+  assert.deepEqual(suggested.map((entry) => [entry.title, entry.description, entry.author, entry.item_id]), [
+    ['Add a changelog', 'The project has none.', 'aider', noticing],
+    ['Lint the tests', '', 'aider', noticing],
+  ]);
+  assert.deepEqual(await where(noticing), ['In Progress', 1, 0], 'and the step itself went on as usual');
+  await human('POST', `/api/items/${noticing}/move`, { status: 'Backlog' });
 
   // The main branch moves on while a ticket waits in Review. A code step first merges it into the ticket's branch.
   const clash = await itemIn('To Do', { title: 'Clash' });

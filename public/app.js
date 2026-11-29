@@ -1109,11 +1109,70 @@ async function refreshProjects() {
   if (!listed.some((project) => project.name === projects.current)) listed.push({ name: projects.current, exists: true, tickets: 0, open: 0 });
   select.replaceChildren(...listed.map((project) => el('option', { value: project.name, textContent: projectLabel(project) })));
   select.value = projects.current;
+  // Follow-up tickets the agent proposed for the project on screen (for all, where there are no projects).
+  const suggested = projects.projects.filter((project) => !hasProjects() || project.name === projects.current).reduce((sum, project) => sum + project.suggestions, 0);
+  $('#suggestions-open').hidden = suggested === 0;
+  $('#suggestions-open').textContent = `Suggestions (${suggested})`;
   // The project field of the open ticket offers the same names.
   const field = itemForm.elements.project;
   const chosen = field.value;
   field.replaceChildren(...projectOptions(open?.detail?.project ?? projects.current));
   field.value = chosen;
+}
+
+// --- Suggested follow-up tickets -----------------------------------------------
+
+/** Lists the agent's suggestions for the project on screen, each with "Add to Backlog" and "Discard". */
+async function showSuggestions() {
+  const dialog = $('#suggestions-dialog');
+  const list = $('#suggestions-list');
+  let suggestions;
+  try {
+    suggestions = await api('GET', `/api/suggestions${hasProjects() ? `?project=${encodeURIComponent(projects.current)}` : ''}`);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  if (suggestions.length === 0) {
+    if (dialog.open) dialog.close();
+    return undefined;
+  }
+  const decide = (text, action) => {
+    const button = el('button', { type: 'button', textContent: text });
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await action();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      projectsText = ''; // the count in the top bar has changed
+      await refresh();
+      showSuggestions();
+    });
+    return button;
+  };
+  list.replaceChildren(
+    ...suggestions.map((suggestion) =>
+      el(
+        'li',
+        {},
+        el('strong', { textContent: suggestion.title }),
+        el('p', { className: 'text', textContent: suggestion.description || '(no description)' }),
+        el('p', { className: 'hint', textContent: `Suggested by ${suggestion.author}${suggestion.item_id ? ` while working on #${suggestion.item_id}` : ''}, ${formatTime(suggestion.created_at)}` }),
+        el(
+          'div',
+          { className: 'actions' },
+          decide('Add to Backlog', async () => {
+            const created = await api('POST', `/api/suggestions/${suggestion.id}/accept`);
+            toast(`Created #${created.id} in Backlog from the suggestion.`);
+          }),
+          decide('Discard', () => api('DELETE', `/api/suggestions/${suggestion.id}`)),
+        ),
+      ),
+    ),
+  );
+  if (!dialog.open) dialog.showModal();
+  return undefined;
 }
 
 /** Makes another project the current one: the board then shows its tickets, and new tickets go there. */
@@ -1285,6 +1344,8 @@ variableForm.addEventListener('submit', async (event) => {
   const { name, value } = variableForm.elements;
   if (await saveSettings({ variables: { [name.value.trim()]: value.value } }, { full: false })) variableForm.reset();
 });
+$('#suggestions-open').addEventListener('click', showSuggestions);
+$('#suggestions-close').addEventListener('click', () => $('#suggestions-dialog').close());
 $('#changes-load').addEventListener('click', loadChanges);
 $('#changes-view').addEventListener('click', showDiff);
 $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());

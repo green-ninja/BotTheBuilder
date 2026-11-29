@@ -81,6 +81,7 @@ LOOP_WINDOW = 200
 LOOP_DISTINCT = 30
 LOOP_MIN_LINE = 20
 OUTPUT_TAIL_LINES = 40
+MAX_FOLLOW_UPS = 3  # how many follow-up tickets one step may suggest
 COMMAND_TAIL_LINES = 120  # how much of a test step's output is kept for the ticket
 COMMAND_OUTPUT_CHARS = 6000
 # What a test step's command gets in its environment. The agent token and the
@@ -315,6 +316,12 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=())
             "- Documentation is part of the change: update every documentation file the change affects.",
             "- Add or update tests where the project has tests.",
         ]
+    lines += [
+        "- Stay within this ticket. If you notice other work that should be done (a bug elsewhere, missing tests, a",
+        "  refactoring), do not do it. Propose it instead, each on a line of its own, at most %d, in exactly this form:" % MAX_FOLLOW_UPS,
+        "  FOLLOW-UP: <short title> | <one or two sentences on what and why>",
+        "  The human decides whether it becomes a ticket. Most steps have nothing to propose; then write no such line.",
+    ]
     if may_ask:
         lines += ["- Decide open points yourself wherever you reasonably can: make an assumption and state it."]
     else:
@@ -511,6 +518,24 @@ def written_answer():
     return longest if len(longest) > 1.5 * len(answers[-1]) else answers[-1]
 
 
+def suggest_follow_ups(item_id, answer):
+    """Posts the follow-up work the model proposed ("FOLLOW-UP: title | description" lines) as suggestions for the human."""
+    proposals = re.findall(r"^\W*FOLLOW-UP:[ \t]*(\S.*)$", answer, flags=re.MULTILINE | re.IGNORECASE)
+    for proposal in proposals[:MAX_FOLLOW_UPS]:
+        title, _, description = proposal.partition("|")
+        title = title.strip(" *`\t")[:200]
+        if not title:
+            continue
+        status, body = api("POST", "/items/%d/suggestions" % item_id, {"title": title, "description": description.strip()[:5000], "agent": AGENT_NAME})
+        if status == 201:
+            log("ticket #%d: suggested a follow-up ticket: %s" % (item_id, title))
+        elif status == 200:
+            log("ticket #%d: follow-up not stored, the project has it already: %s" % (item_id, title))
+        else:
+            log("ticket #%d: follow-up not accepted (HTTP %s): %s" % (item_id, status, (body or {}).get("error")))
+            break
+
+
 def step_verdict(answer):
     """How the model ended the step: "done", "send_back" or "question". The last "STEP RESULT:" line counts; none means done."""
     verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK|QUESTION)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
@@ -583,6 +608,8 @@ def run_step(item, steps, index, max_returns, questions=False):
                 log("ticket #%d: %s asked the human a question; the ticket waits for the answer" % (item_id, label))
                 return "asked"
 
+        if step["kind"] != "test":
+            suggest_follow_ups(item_id, answer)
         if step["kind"] == "test":
             pass
         elif step["kind"] == "analyse":

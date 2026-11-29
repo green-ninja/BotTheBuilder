@@ -128,6 +128,21 @@ with their item.
 | `outcome` | TEXT | `done`, `sent_back`, `question`, `failed`, `stopped`, `no_progress` or `gone` |
 | `log` | TEXT | what the container printed (the last 5000 lines, at most 200,000 characters); NULL for all but the newest 300 runs |
 
+### `suggestions`
+
+Follow-up work an agent proposed. A row is never deleted by a decision, so
+that the same title is not proposed again.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `item_id` | INTEGER | the item the agent was working on; set to NULL if that item is deleted |
+| `project` | TEXT | that item's project; an accepted suggestion becomes an item there |
+| `title`, `description` | TEXT | as proposed |
+| `author` | TEXT | the agent's name |
+| `status` | TEXT | `pending`, `accepted` or `discarded` |
+| `created_at` | TEXT | NOT NULL |
+
 ### `settings`
 
 Key/value table.
@@ -218,6 +233,29 @@ together with the project names that items carry, each with its item counts.
 - Delivery merges an item's branch in the repository of its project.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
+
+### Suggestions for follow-up tickets
+
+Agents may not create items. They can propose one:
+`POST /api/agent/items/:id/suggestions {title, description}` while the item is
+In Progress.
+
+- `db.addSuggestion` stores nothing if the item's project already has an item
+  or a suggestion (in any state) with the same title, compared without regard
+  to case; the route then answers 200 with `stored: false`. An item can have
+  at most `MAX_SUGGESTIONS_PER_ITEM` (5) pending suggestions.
+- The human lists the pending ones with `GET /api/suggestions?project=`;
+  `GET /api/projects` carries the count per project, which the board shows as
+  "Suggestions (n)".
+- `POST /api/suggestions/:id/accept` runs `db.decideSuggestion`: in one
+  transaction the suggestion is marked `accepted` and a Backlog item is
+  inserted in the suggestion's project, with a line naming the agent and the
+  original item appended to the description. `DELETE /api/suggestions/:id`
+  marks it `discarded`. Both answer 404 for a suggestion that is not pending.
+- Harness: every model step's prompt tells the model to stay within the
+  ticket and to write other work as lines `FOLLOW-UP: title | description`,
+  at most three. `suggest_follow_ups` in `harness.py` finds those lines in
+  the step's answer and posts them. A step that asks a question posts none.
 
 ### Harness runs and their logs
 
@@ -980,7 +1018,7 @@ README.
 | Decision | Reason |
 | --- | --- |
 | `node:sqlite` instead of `better-sqlite3` | Built into Node 26 and available without a flag; no native module to compile in the image. |
-| Express instead of `node:http` | Forty routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
+| Express instead of `node:http` | Forty-four routes, most with path parameters, JSON bodies and static files; hand-rolling that would be more code than the dependency saves. |
 | Rules in `server.js`, atomic operations in `db.js` | The state machine is readable in one place, while each state change is still a single guarded UPDATE. |
 | Separate agent endpoints per action (`claim`, `review`) instead of a general move | The agent cannot even express a forbidden move. |
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
@@ -1010,6 +1048,7 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| The agent proposes tickets but cannot create them | The human decides what gets done; that is the first rule of this board. A list the human accepts from keeps that rule and still captures what the agent noticed, which would otherwise be lost in a comment. Decided suggestions are kept so that a discarded idea does not come back with every step. |
 | Conflicts are resolved by merging the base branch into the ticket's branch, in a code step | The alternative, resolving at delivery time in the user's repository, would mean a model editing the working tree of the mounted repository. This way everything happens in the container's clone, the result goes through the remaining pipeline steps and the human's review, and delivery stays a merge that cannot conflict. |
 | The human chooses where a rejected ticket starts again | Only the human knows whether the plan or just the code was wrong. Restarting at the first step every time repeats model runs whose results were fine; a fixed "restart at the code step" would be wrong when the plan was the problem. |
 | A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the single harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |

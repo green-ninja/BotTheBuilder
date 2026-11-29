@@ -215,6 +215,27 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
   `GET /api/agent/pipeline` says `"questions": false`, the human does not want
   questions: make an assumption instead.
 
+## Suggesting follow-up work
+
+While you work on an item you may notice other things that should be done: a
+bug elsewhere, missing tests, a refactoring. Stay within your item and propose
+a ticket for the rest:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"title": "The export has no tests", "description": "reports.js is not covered by any test."}' \
+  "$PM/api/agent/items/7/suggestions"
+```
+
+- `201`: stored. The human will see it and add it to the Backlog or discard
+  it. It is not a ticket, and you must not act on it.
+- `200` with `"stored": false`: the project already has a ticket or a
+  suggestion with that title. Nothing to do.
+- `409`: the item is not `In Progress`, or it already has five suggestions
+  waiting. Suggest no more for this item.
+- Suggest only real, concrete work, and only a few things. Do not suggest what
+  your own item already covers.
+
 ## Archived items
 
 If the human archives the item you are working on, your next comment or review
@@ -305,8 +326,9 @@ The full API reference is at `$PM/openapi.json`.
 
 - Do not use any endpoint outside `/api/agent/`. The `/api/items` endpoints are
   for the human only, even though they answer without a token.
-- Do not create, edit or delete items. If you find follow-up work, describe it
-  in a comment; the human creates the ticket.
+- Do not create, edit or delete items. If you find follow-up work, do not do
+  it as part of your item: suggest it (see "Suggesting follow-up work"). The
+  human decides whether it becomes a ticket.
 - Do not touch items in `Backlog` or `Done`: you cannot claim them, comment on
   them or move them.
 - Do not move items backward, and do not move anything to `Done`. Only the

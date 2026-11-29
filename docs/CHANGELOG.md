@@ -3,6 +3,38 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) The agent can suggest follow-up tickets
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Ninth of ten.
+
+What changed:
+
+- New table `suggestions`. New agent endpoint
+  `POST /api/agent/items/{id}/suggestions`; new human endpoints
+  `GET /api/suggestions`, `POST /api/suggestions/{id}/accept` and
+  `DELETE /api/suggestions/{id}`.
+- Accepting creates a Backlog item in the suggestion's project. The agent
+  still cannot create items.
+- No title is suggested twice for a project; at most 5 undecided suggestions
+  per item.
+- `GET /api/projects` reports `suggestions` per project. The board shows a
+  "Suggestions (n)" button with a dialog to add or discard them.
+- `harness.py`: model steps are told to stay within the ticket and to write
+  other work as `FOLLOW-UP:` lines, which are posted as suggestions.
+- API version is now 1.19.0.
+
+Files touched:
+
+- `db.js` (table `suggestions`, `addSuggestion`, `listSuggestions`,
+  `getSuggestion`, `pendingSuggestionsOf`, `decideSuggestion`,
+  `suggestionCounts`), `server.js` (the four routes, `projects`),
+  `harness.py` (`suggest_follow_ups`, `build_prompt`, `run_step`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Merge conflicts can be handed back to the agent
 
 Requested directly by the human ("implement all of the suggestions"), so there

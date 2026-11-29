@@ -28,6 +28,7 @@
     </div>
     <nav>
       <a href="/docs">API docs</a>
+      <button type="button" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden>Suggestions</button>
       <button type="button" id="import-items">Import CSV</button>
       <button type="button" id="new-item" class="primary">New item</button>
     </nav>
@@ -333,6 +334,16 @@
         <button type="submit" class="primary">Save pipeline</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="suggestions-dialog">
+    <h2>Suggested tickets</h2>
+    <p class="hint">Follow-up work the agent noticed while it was working on other tickets of this project. Nothing
+      here is a ticket until you add it to the Backlog.</p>
+    <ul id="suggestions-list" class="suggestions"></ul>
+    <div class="actions">
+      <button type="button" id="suggestions-close" class="primary">Close</button>
+    </div>
   </dialog>
 
   <dialog id="diff-dialog">

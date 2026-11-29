@@ -31,6 +31,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - A ticket can be marked as blocked by other tickets. The agent does not
   take it until those are Done, so work that builds on other work starts from
   a main branch that already contains it.
+- The agent can suggest follow-up tickets for work it notices outside its
+  ticket. Suggestions wait in a list; you add one to the Backlog or discard
+  it. The agent never creates tickets itself.
 - Tickets can be archived: hidden from the board and from the agent, but never
   deleted, and they can be brought back at any time.
 

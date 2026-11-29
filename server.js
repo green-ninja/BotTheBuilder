@@ -19,6 +19,8 @@ const RUN_LOG_LINES = 5000; // how much of a harness run's output is kept with t
 const RUN_LOG_CHARS = 200_000;
 const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority'];
 const MAX_BLOCKERS = 20; // how many other items one item may wait for
+const MAX_SUGGESTIONS_PER_ITEM = 5; // undecided follow-up suggestions one item may have at a time
+const MAX_SUGGESTION_TEXT = 5000;
 
 // Everything the page needs comes from this origin; nothing inline is allowed
 // on the board, so ticket text can never turn into running script.
@@ -1018,11 +1020,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       }
     }
     const counts = db.projectCounts();
+    const suggested = db.suggestionCounts();
     const names = [...new Set([...folders, ...Object.keys(counts)])].filter((name) => name !== '' || counts['']).sort((a, b) => a.localeCompare(b, 'en'));
     return {
       current: currentProject(),
       projects_dir: dir,
-      projects: names.map((name) => ({ name, exists: folders.includes(name), tickets: counts[name]?.total ?? 0, open: counts[name]?.open ?? 0 })),
+      projects: names.map((name) => ({ name, exists: folders.includes(name), tickets: counts[name]?.total ?? 0, open: counts[name]?.open ?? 0, suggestions: suggested[name] ?? 0 })),
     };
   }
 
@@ -1319,6 +1322,29 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body'), { answers: Boolean(item.question_at) }));
   });
 
+  // --- Suggestions for follow-up tickets (human, no auth) -----------------------
+
+  function pendingSuggestion(req) {
+    const suggestion = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getSuggestion(Number(req.params.id)) : undefined;
+    if (!suggestion || suggestion.status !== 'pending') throw new HttpError(404, `There is no open suggestion ${req.params.id.slice(0, 20)}`);
+    return suggestion;
+  }
+
+  app.get('/api/suggestions', (req, res) => {
+    res.json(db.listSuggestions({ project: typeof req.query.project === 'string' ? req.query.project : undefined }));
+  });
+
+  app.post('/api/suggestions/:id/accept', (req, res) => {
+    const item = db.decideSuggestion(pendingSuggestion(req).id, 'accepted');
+    if (!item) throw new HttpError(404, `There is no open suggestion ${req.params.id}`);
+    res.status(201).json(item);
+  });
+
+  app.delete('/api/suggestions/:id', (req, res) => {
+    db.decideSuggestion(pendingSuggestion(req).id, 'discarded');
+    res.status(204).end();
+  });
+
   // --- Harness control (human, no auth) ---------------------------------------
 
   app.get('/api/harness', (req, res) => {
@@ -1422,6 +1448,23 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       throw new HttpError(409, `Agents may not comment on items in "${item.status}".`);
     }
     res.status(201).json(db.addComment(item.id, author, text));
+  });
+
+  app.post('/api/agent/items/:id/suggestions', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const title = singleLine(requiredText(body.title, 'title', MAX_TITLE), 'title', MAX_TITLE);
+    const description = optionalText(body.description, 'description', MAX_SUGGESTION_TEXT)?.trim() ?? '';
+    const author = body.agent === undefined ? (item.claimed_by ?? 'agent') : agentName(body.agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". Follow-up work can only be suggested while working on an item that is "In Progress".`);
+    if (db.pendingSuggestionsOf(item.id) >= MAX_SUGGESTIONS_PER_ITEM) {
+      throw new HttpError(409, `Item #${item.id} already has ${MAX_SUGGESTIONS_PER_ITEM} suggestions waiting for the human. Suggest no more for now.`);
+    }
+    const suggestion = db.addSuggestion(item, { title, description, author });
+    // A title the project already has, as a ticket or as an earlier suggestion, is not stored again.
+    if (!suggestion) return res.json({ stored: false, reason: `The project already has a ticket or a suggestion titled "${title}".` });
+    res.status(201).json({ stored: true, suggestion });
   });
 
   app.post('/api/agent/items/:id/question', (req, res) => {

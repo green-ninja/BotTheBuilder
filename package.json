@@ -1,6 +1,6 @@
 {
   "name": "pm-tool",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "description": "Local-only Kanban board that sits between a human programmer and an AI coding agent",
   "private": true,
   "type": "module",
