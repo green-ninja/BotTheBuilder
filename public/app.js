@@ -669,10 +669,12 @@ function pipelineError(message) {
 /** Copies what is typed in the editor back into pipelineDraft. */
 function readPipelineDraft() {
   pipelineMaxReturns = Number($('#pipeline-form').elements.max_returns.value);
-  pipelineDraft = [...$('#pipeline-steps').children].map((row) => ({
+  // A row shows either instructions or a command, depending on its kind; the one not shown is kept as it was.
+  pipelineDraft = [...$('#pipeline-steps').children].map((row, index) => ({
     name: row.querySelector('[name=name]').value,
     kind: row.querySelector('[name=kind]').value,
-    prompt: row.querySelector('[name=prompt]').value,
+    prompt: row.querySelector('[name=prompt]')?.value ?? pipelineDraft[index]?.prompt ?? '',
+    command: row.querySelector('[name=command]')?.value ?? pipelineDraft[index]?.command ?? '',
   }));
 }
 
@@ -684,9 +686,21 @@ function renderPipelineDraft() {
       { name: 'kind' },
       el('option', { value: 'analyse', textContent: 'Report: reads and writes an answer' }),
       el('option', { value: 'code', textContent: 'Code: changes the code' }),
+      el('option', { value: 'test', textContent: 'Test: runs a command, no model' }),
     );
     kind.value = step.kind;
-    const prompt = el('textarea', { name: 'prompt', value: step.prompt, rows: 5, required: true, maxLength: 8000 });
+    kind.addEventListener('change', () => {
+      readPipelineDraft();
+      renderPipelineDraft();
+    });
+    const body =
+      step.kind === 'test'
+        ? el(
+            'label',
+            { textContent: 'Command (run in the ticket\'s working copy inside the harness container; if it fails, the ticket goes back to the last code step)' },
+            el('input', { name: 'command', value: step.command ?? '', required: true, maxLength: 500, placeholder: 'for example python3 -m unittest', autocomplete: 'off', spellcheck: false }),
+          )
+        : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 }));
     const button = (text, title, action, disabled = false) => {
       const node = el('button', { type: 'button', textContent: text, title, disabled });
       node.addEventListener('click', () => {
@@ -711,7 +725,7 @@ function renderPipelineDraft() {
         button('Remove', 'Remove this step', () => pipelineDraft.splice(index, 1), pipelineDraft.length === 1),
       ),
       el('div', { className: 'row' }, el('label', { textContent: 'Name' }, name), el('label', { textContent: 'Kind' }, kind)),
-      el('label', { textContent: 'Instructions for this step' }, prompt),
+      body,
     );
   });
   $('#pipeline-steps').replaceChildren(...rows);
@@ -998,7 +1012,7 @@ $('#harness-pipeline').addEventListener('click', openPipeline);
 $('#pipeline-close').addEventListener('click', () => pipelineDialog.close());
 $('#pipeline-add').addEventListener('click', () => {
   readPipelineDraft();
-  pipelineDraft.push({ name: '', kind: 'analyse', prompt: '' });
+  pipelineDraft.push({ name: '', kind: 'analyse', prompt: '', command: '' });
   renderPipelineDraft();
   $('#pipeline-steps').lastElementChild.querySelector('[name=name]').focus();
 });

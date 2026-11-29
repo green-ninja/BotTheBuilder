@@ -266,7 +266,9 @@
       <h2>Pipeline</h2>
       <p class="hint">Every ticket goes through these steps, top to bottom. Each step runs in its own fresh harness
         with no memory of the others: what a step produces is posted on the ticket, and that is all the next step
-        knows. A <strong>report</strong> step reads and writes an answer; a <strong>code</strong> step changes the code.</p>
+        knows. A <strong>report</strong> step reads and writes an answer; a <strong>code</strong> step changes the code;
+        a <strong>test</strong> step runs a command (your test suite, say) without the model, and sends the ticket
+        back to the last code step if the command fails.</p>
       <p id="pipeline-error" class="form-error" role="alert" hidden></p>
       <ol id="pipeline-steps" class="pipeline-steps"></ol>
       <label>How often a ticket may be sent back a step

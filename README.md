@@ -195,6 +195,15 @@ you define the steps. The built-in default is:
 
 - A **report** step asks the model for a written answer and changes nothing.
   A **code** step lets the model change the code.
+- A **test** step uses no model: it runs a command you give it, for example
+  your test suite, in the ticket's working copy. If the command fails, the
+  ticket goes back to the last code step together with the command's output,
+  and comes forward again once that step has fixed it. This puts a hard check
+  into the loop instead of the model's opinion. The default pipeline has no
+  test step, because the command depends on your project: add one after
+  "Write the code" or "Fix the review findings" in the Pipeline editor. The
+  command runs inside the harness container, so the tools it calls must be in
+  that image; see "Test steps and the harness image" below.
 - **Every step runs in its own brand-new container** with no memory of the
   other steps. What a step produced is posted on the ticket as a comment
   ("Step 3/6 · Write the code ..."), and those comments plus the ticket's
@@ -221,6 +230,25 @@ you define the steps. The built-in default is:
 - More steps mean more model runs per ticket: six with the default pipeline,
   plus two or so for every send-back.
   With a slow local model, expect a ticket to take correspondingly longer.
+
+### Test steps and the harness image
+
+A test step's command runs inside the harness container, in a fresh clone of
+the project on the ticket's branch. The default image
+(`paulgauthier/aider-full`) has Python, git and make, but no Node.js, npm or
+pytest.
+
+- If your command needs something else, build an image that has both Aider and
+  your tools, and set `HARNESS_IMAGE` in `.env` to it.
+- A command that cannot be started at all (exit code 126 or 127, "not found")
+  does not send the ticket back: the harness stops with an error that says so,
+  because repeating the code step would not help.
+- A command that fails for any other reason sends the ticket back, as often as
+  the send-back limit allows; after that the ticket moves on marked "not all
+  steps satisfied".
+- The command is one line, run with `sh -c`. It gets a minimal environment
+  (`PATH`, `HOME`, `CI=1`, ...) without the agent token or your API keys, and
+  has the time limit of a step.
 
 ### What it does
 

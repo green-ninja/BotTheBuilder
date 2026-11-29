@@ -296,7 +296,23 @@ export function importRows(csv) {
 // ---------------------------------------------------------------------------
 
 const MAX_PIPELINE_STEPS = 12;
-const STEP_KINDS = ['analyse', 'code']; // analyse: reads and writes a report. code: changes the code.
+// analyse: the model reads and writes a report. code: the model changes the code.
+// test: no model; a command is run, and if it fails the ticket goes back to the code step before it.
+const STEP_KINDS = ['analyse', 'code', 'test'];
+const MAX_COMMAND = 500;
+
+/**
+ * The step a ticket returns to when step `index` is not satisfied, or -1 if
+ * there is none. A test step sends the ticket to the nearest code step before
+ * it, since only that can make a failing command pass. Any other step sends
+ * it to the step before it, skipping test steps (running a command again
+ * changes nothing).
+ */
+export function sendBackTarget(steps, index) {
+  const wanted = steps[index]?.kind === 'test' ? (step) => step.kind === 'code' : (step) => step.kind !== 'test';
+  for (let i = index - 1; i >= 0; i--) if (wanted(steps[i])) return i;
+  return -1;
+}
 
 /**
  * The steps every ticket goes through, used until the human defines their
@@ -374,16 +390,20 @@ export function validatePipeline(steps) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_PIPELINE_STEPS) {
     throw new HttpError(422, `steps must be a list of 1 to ${MAX_PIPELINE_STEPS} steps`);
   }
-  return steps.map((step, i) => {
+  const checked = steps.map((step, i) => {
     const where = `step ${i + 1}`;
-    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt`);
-    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report) or "code" (changes the code)`);
-    return {
-      name: singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80),
-      kind: step.kind,
-      prompt: requiredText(step.prompt, `${where}: prompt`, 8000),
-    };
+    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step)`);
+    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
+    const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
+    if (step.kind === 'test') return { name, kind: 'test', command: singleLine(requiredText(step.command, `${where}: command`, MAX_COMMAND), `${where}: command`, MAX_COMMAND) };
+    return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000) };
   });
+  checked.forEach((step, i) => {
+    if (step.kind === 'test' && sendBackTarget(checked, i) < 0) {
+      throw new HttpError(422, `step ${i + 1}: a test step needs a code step somewhere before it, because that is where a failing command sends the ticket back to`);
+    }
+  });
+  return checked;
 }
 
 /** The pipeline in force: the one the human saved, else the default. */
@@ -1205,18 +1225,19 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (step !== current || step >= steps.length) {
       throw new HttpError(409, `Item #${item.id} is at pipeline step ${current + 1} of ${steps.length}; step ${step + 1} cannot be reported now.`);
     }
-    if (result === 'send_back' && step === 0) {
-      throw new HttpError(409, 'The first step of the pipeline has no step before it to send the ticket back to.');
+    const target = sendBackTarget(steps, step);
+    if (result === 'send_back' && target < 0) {
+      throw new HttpError(409, `Step ${step + 1} of the pipeline has no step before it that the ticket could be sent back to.`);
     }
 
-    // A step that is not satisfied sends the ticket back one step, as long as
+    // A step that is not satisfied sends the ticket back a step, as long as
     // the limit allows. Past the limit the ticket moves on, marked unresolved,
     // so that it reaches the human instead of looping forever.
     const sentBack = result === 'send_back' && item.pipeline_returns < max_returns;
     const limitReached = result === 'send_back' && !sentBack;
-    const next = sentBack ? step - 1 : step + 1;
+    const next = sentBack ? target : step + 1;
     let heading = `Step ${step + 1}/${steps.length} · ${steps[step].name}`;
-    if (sentBack) heading += ` · sent back to step ${step} (${steps[step - 1].name}), send-back ${item.pipeline_returns + 1} of ${max_returns}`;
+    if (sentBack) heading += ` · sent back to step ${target + 1} (${steps[target].name}), send-back ${item.pipeline_returns + 1} of ${max_returns}`;
     if (limitReached) heading += ` · NOT SATISFIED, but the limit of ${max_returns} send-backs is used up: moving on`;
     const done = db.completeStep(item.id, step, author, `**${heading}**\n\n${output}`, { next, returned: sentBack, unresolved: limitReached });
     if (!done) throw new HttpError(409, `Item #${item.id} is no longer at pipeline step ${step + 1}.`);

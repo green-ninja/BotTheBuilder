@@ -12,15 +12,18 @@ next container for the next step.
     -> report the step (its result becomes a comment on the ticket)
     -> after the last step: submit the ticket for review
 
-A step is one of two kinds. An "analyse" step asks Aider for a written answer
-(a plan, a review, a QA report) and changes nothing. A "code" step lets Aider
-change the code, and its commits are pushed. What one step produced reaches
-the next only through the ticket's comments and the ticket's branch.
+A step is one of three kinds. An "analyse" step asks Aider for a written
+answer (a plan, a review, a QA report) and changes nothing. A "code" step lets
+Aider change the code, and its commits are pushed. A "test" step does not use
+the model at all: it runs a command (the project's tests, say) in the working
+copy. What one step produced reaches the next only through the ticket's
+comments and the ticket's branch.
 
-A step that finds its requirements unmet can send the ticket back to the
-previous step by ending its answer with "STEP RESULT: SEND BACK". PM Tool
-decides whether that is still allowed (there is a limit per ticket) and which
-step runs next; this script only reports what the step concluded.
+A step that finds its requirements unmet can send the ticket back to an
+earlier step: a model step by ending its answer with "STEP RESULT: SEND BACK",
+a test step by its command failing. PM Tool decides whether that is still
+allowed (there is a limit per ticket) and which step runs next; this script
+only reports what the step concluded.
 
 It never touches the working tree of the mounted repository. It works in its
 own clone and hands the ticket back as a branch `pm/<id>-<title>` pushed into
@@ -39,6 +42,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -71,6 +75,11 @@ LOOP_WINDOW = 200
 LOOP_DISTINCT = 30
 LOOP_MIN_LINE = 20
 OUTPUT_TAIL_LINES = 40
+COMMAND_TAIL_LINES = 120  # how much of a test step's output is kept for the ticket
+COMMAND_OUTPUT_CHARS = 6000
+# What a test step's command gets in its environment. The agent token and the
+# model provider's keys are not passed on to the project's own code.
+COMMAND_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR", "VIRTUAL_ENV")
 DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
 DOC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml")
 
@@ -192,6 +201,16 @@ def branch_diff():
     return diff
 
 
+def send_back_target(steps, index):
+    """The step a ticket returns to when step `index` is not satisfied, or -1. The same rule as sendBackTarget in server.js."""
+    is_test = steps[index]["kind"] == "test"
+    for i in range(index - 1, -1, -1):
+        kind = steps[i]["kind"]
+        if (kind == "code") if is_test else (kind != "test"):
+            return i
+    return -1
+
+
 def build_prompt(item, steps, index, may_send_back):
     step = steps[index]
     analyse = step["kind"] == "analyse"
@@ -242,7 +261,9 @@ def build_prompt(item, steps, index, may_send_back):
         ]
     lines += ["- Do not ask questions. Make reasonable assumptions and state them."]
     if may_send_back:
-        previous = steps[index - 1]["name"]
+        target = send_back_target(steps, index)
+        previous = steps[target]["name"]
+        which = "previous step" if target == index - 1 else "earlier step %d" % (target + 1)
         lines += [
             "",
             "# How to finish this step",
@@ -252,8 +273,8 @@ def build_prompt(item, steps, index, may_send_back):
             "    if the requirements of this step are met. The ticket then moves on to the next step.",
             "",
             "STEP RESULT: SEND BACK",
-            '    if they are not met and cannot be met within this step, because the work of the previous step ("%s")' % previous,
-            "    has to be redone first. Above that line, say precisely what the previous step must do differently.",
+            '    if they are not met and cannot be met within this step, because the work of the %s ("%s")' % (which, previous),
+            "    has to be redone first. Above that line, say precisely what that step must do differently.",
             "    The ticket then returns to that step. Do this only when it is really necessary.",
         ]
     return "\n".join(lines) + "\n"
@@ -339,6 +360,39 @@ def run_aider(item, steps, index, may_send_back):
     return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
 
 
+def run_command(command):
+    """Runs the command of a test step in the working copy.
+
+    Returns (exit code, or None if it ran out of time and was stopped; the
+    last lines it printed).
+    """
+    env = {name: os.environ[name] for name in COMMAND_ENV if name in os.environ}
+    env["CI"] = "1"
+    process = subprocess.Popen(
+        ["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
+    )
+    stopped = []
+
+    def stop():
+        stopped.append(True)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)  # the command and everything it started
+        except OSError:
+            pass
+
+    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop)
+    timer.start()
+    tail = collections.deque(maxlen=COMMAND_TAIL_LINES)
+    try:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            tail.append(line.rstrip())
+        process.wait()
+    finally:
+        timer.cancel()
+    return (None if stopped else process.returncode), "\n".join(tail).strip()
+
+
 def answers_in(history):
     """Splits the text of Aider's chat history file into the answers the model gave.
 
@@ -404,23 +458,45 @@ def run_step(item, steps, index, max_returns):
     step = steps[index]
     label = 'step %d/%d "%s"' % (index + 1, len(steps), step["name"])
     branch = branch_name(item)
-    # Every step but the first may send the ticket back, unless the human switched that off.
-    may_send_back = index > 0 and max_returns > 0
+    # A step with a step to return to may send the ticket back, unless the human switched that off.
+    may_send_back = send_back_target(steps, index) >= 0 and max_returns > 0
     output = ""
     try:
         checkout_ticket_branch(branch)
         start = git("rev-parse", "HEAD")
         log("ticket #%d: %s, %s (branch %s)" % (item_id, item["title"], label, branch))
 
-        code, output, stopped = run_aider(item, steps, index, may_send_back)
-        if stopped:
-            raise TicketFailed(stopped)
-        if code != 0:
-            raise TicketFailed("Aider exited with code %d." % code)
+        if step["kind"] == "test":
+            # No model here: a command decides. Passing moves the ticket on, failing sends it back to the code step.
+            command = step.get("command") or ""
+            log("running the command: " + command)
+            code, output = run_command(command)
+            if code is None:
+                raise TicketFailed("The command `%s` did not finish within %g minutes and was stopped." % (command, TIMEOUT_MINUTES))
+            if code in (126, 127):
+                raise TicketFailed(
+                    "The command `%s` could not be run (exit code %d). It runs inside the harness container, so the program it calls has to be installed in the harness image (HARNESS_IMAGE)."
+                    % (command, code)
+                )
+            shown = "\n\nLast output:\n```\n%s\n```" % output[-COMMAND_OUTPUT_CHARS:] if output else ""
+            send_back = code != 0
+            if send_back:
+                result = "The command `%s` failed with exit code %d.%s\n\nFix the code so that this command passes." % (command, code, shown)
+            else:
+                result = "The command `%s` passed.%s" % (command, shown)
+            answer = ""
+        else:
+            code, output, stopped = run_aider(item, steps, index, may_send_back)
+            if stopped:
+                raise TicketFailed(stopped)
+            if code != 0:
+                raise TicketFailed("Aider exited with code %d." % code)
+            answer = written_answer()
+            send_back = may_send_back and wants_send_back(answer)
 
-        answer = written_answer()
-        send_back = may_send_back and wants_send_back(answer)
-        if step["kind"] == "analyse":
+        if step["kind"] == "test":
+            pass
+        elif step["kind"] == "analyse":
             if not answer:
                 raise TicketFailed("Aider finished without writing an answer.")
             result = answer
@@ -454,7 +530,7 @@ def run_step(item, steps, index, max_returns):
     if status != 200:
         raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
     if body.get("sent_back"):
-        log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, index))
+        log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, (body.get("pipeline_step") or 0) + 1))
         return "back"
     if body.get("limit_reached"):
         log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))

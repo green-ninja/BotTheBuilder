@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.11.0",
+    "version": "1.12.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.11.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.12.0" }, "paths": {} } } }
           }
         }
       }
@@ -660,7 +660,7 @@
       "get": {
         "tags": ["Harness"],
         "summary": "The pipeline",
-        "description": "The steps every ticket goes through when the harness works on it, in order. Each step is run by its own fresh harness container. A step of kind `analyse` asks the model for a written answer (a plan, a review, a QA report) and changes nothing; a step of kind `code` lets the model change the code. What a step produces is posted on the ticket as a comment, and that comment history plus the ticket's branch is all the next step is given.\n\nAny step after the first can find its requirements unmet and send the ticket back to the step before it, which then runs again; `max_returns` is how often that may happen per ticket. When it is used up the ticket moves on anyway and arrives in Review marked `pipeline_unresolved`.\n\nUntil a pipeline is saved, the built-in default applies (`is_default: true`): Plan, Check the plan against the codebase, Write the code, Review the code, Fix the review findings, Quality assurance.",
+        "description": "The steps every ticket goes through when the harness works on it, in order. Each step is run by its own fresh harness container. A step of kind `analyse` asks the model for a written answer (a plan, a review, a QA report) and changes nothing; a step of kind `code` lets the model change the code; a step of kind `test` uses no model and runs a command instead (for example the project's tests). What a step produces is posted on the ticket as a comment, and that comment history plus the ticket's branch is all the next step is given.\n\nAny step after the first can find its requirements unmet and send the ticket back to the step before it, which then runs again. A test step whose command fails sends the ticket back to the nearest code step before it, and other steps skip over test steps when they send back; `max_returns` is how often that may happen per ticket. When it is used up the ticket moves on anyway and arrives in Review marked `pipeline_unresolved`.\n\nUntil a pipeline is saved, the built-in default applies (`is_default: true`): Plan, Check the plan against the codebase, Write the code, Review the code, Fix the review findings, Quality assurance.",
         "responses": {
           "200": {
             "description": "The pipeline in force",
@@ -676,7 +676,7 @@
       "put": {
         "tags": ["Harness"],
         "summary": "Define the pipeline",
-        "description": "Replaces the whole pipeline with the given steps (1 to 12) and the send-back limit `max_returns` (0 to 20; 3 if left out). `{\"steps\": null}` puts the built-in default back. The new pipeline applies from the next step that starts; a ticket that is part-way through continues at the same position in the new list, and is handed over for review if the new list is shorter than where it stands.\n\nThe first `code` step of a pipeline must produce a change or it fails; later `code` steps may find nothing to do. An `analyse` step fails if the model writes no answer.",
+        "description": "Replaces the whole pipeline with the given steps (1 to 12) and the send-back limit `max_returns` (0 to 20; 3 if left out). `{\"steps\": null}` puts the built-in default back. A `test` step needs a `command` instead of a `prompt`, and a code step somewhere before it (422 otherwise). The new pipeline applies from the next step that starts; a ticket that is part-way through continues at the same position in the new list, and is handed over for review if the new list is shorter than where it stands.\n\nThe first `code` step of a pipeline must produce a change or it fails; later `code` steps may find nothing to do. An `analyse` step fails if the model writes no answer.",
         "requestBody": {
           "required": true,
           "content": {
@@ -706,7 +706,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
-                "example": { "error": "step 2: kind must be \"analyse\" (writes a report) or \"code\" (changes the code)" }
+                "example": { "error": "step 2: kind must be \"analyse\" (writes a report), \"code\" (changes the code) or \"test\" (runs a command)" }
               }
             }
           }
@@ -921,7 +921,7 @@
       "post": {
         "tags": ["Agent"],
         "summary": "Report the outcome of a pipeline step",
-        "description": "Records the outcome of pipeline step `step` of an In Progress item. `output` is stored as a comment by the agent under the heading \"Step n/m · name\". `step` must equal the item's current `pipeline_step`, otherwise the answer is 409 and nothing changes, so a step is reported once and only while the item is on it. The item stays In Progress and claimed.\n\nWith `result: \"done\"` (the default) the item moves to the next step; after the last step (`pipeline_done: true`) the agent submits it with POST /api/agent/items/{id}/review.\n\nWith `result: \"send_back\"` the step says its requirements are not met and the previous step must be redone. If the item has been sent back fewer than `max_returns` times since it was claimed, it returns to the previous step (`sent_back: true`), which then runs again, with the output as its instructions. If that limit is used up, the item moves forward instead (`limit_reached: true`) and is marked `pipeline_unresolved`, so that it reaches the human rather than looping forever. The first step cannot send back (409).",
+        "description": "Records the outcome of pipeline step `step` of an In Progress item. `output` is stored as a comment by the agent under the heading \"Step n/m · name\". `step` must equal the item's current `pipeline_step`, otherwise the answer is 409 and nothing changes, so a step is reported once and only while the item is on it. The item stays In Progress and claimed.\n\nWith `result: \"done\"` (the default) the item moves to the next step; after the last step (`pipeline_done: true`) the agent submits it with POST /api/agent/items/{id}/review.\n\nWith `result: \"send_back\"` the step says its requirements are not met and an earlier step must be redone: the step before it (test steps are skipped), or, when the reporting step is itself a test step, the nearest code step before it. If the item has been sent back fewer than `max_returns` times since it was claimed, it returns to the previous step (`sent_back: true`), which then runs again, with the output as its instructions. If that limit is used up, the item moves forward instead (`limit_reached: true`) and is marked `pipeline_unresolved`, so that it reaches the human rather than looping forever. The first step cannot send back (409).",
         "security": [{ "agentToken": [] }],
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "requestBody": {
@@ -1202,11 +1202,12 @@
       "PipelineStep": {
         "type": "object",
         "description": "One step of the pipeline.",
-        "required": ["name", "kind", "prompt"],
+        "required": ["name", "kind"],
         "properties": {
           "name": { "type": "string", "maxLength": 80, "description": "Short name, shown on the card and in the heading of the step's comment" },
-          "kind": { "type": "string", "enum": ["analyse", "code"], "description": "analyse: the model reads and writes an answer, which becomes the step's comment; no file is changed. code: the model changes the code; its commits are pushed to the ticket's branch" },
-          "prompt": { "type": "string", "maxLength": 8000, "description": "The instructions for this step. The harness adds the ticket, its comment history and, for analyse steps, the diff of the ticket's branch" }
+          "kind": { "type": "string", "enum": ["analyse", "code", "test"], "description": "analyse: the model reads and writes an answer, which becomes the step's comment; no file is changed. code: the model changes the code; its commits are pushed to the ticket's branch. test: no model is used; `command` is run in the ticket's working copy, and if it fails the ticket is sent back to the nearest code step before it" },
+          "prompt": { "type": "string", "maxLength": 8000, "description": "Required for analyse and code steps: the instructions for this step. The harness adds the ticket, its comment history and, for analyse steps, the diff of the ticket's branch. Not stored for test steps" },
+          "command": { "type": "string", "maxLength": 500, "description": "Required for test steps, absent otherwise: one line, run with `sh -c` inside the harness container, in the ticket's working copy. Exit code 0 means passed. For example `python3 -m unittest`" }
         }
       },
       "Pipeline": {

@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, llmEnv, parseCsv, resolveToken, sendBackTarget } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -2037,6 +2037,12 @@ test('the pipeline is the default six steps until the human defines their own', 
     [{ steps: [{ ...step, name: 'two\nlines' }] }, /step 1: name/],
     [{ steps: [{ ...step, prompt: '' }] }, /step 1: prompt/],
     [{ steps: [{ ...step, prompt: 'x'.repeat(8001) }] }, /step 1: prompt/],
+    [{ steps: [step, { name: 'Tests', kind: 'test' }] }, /step 2: command/],
+    [{ steps: [step, { name: 'Tests', kind: 'test', command: ' ' }] }, /step 2: command/],
+    [{ steps: [step, { name: 'Tests', kind: 'test', command: 'npm test\nrm -rf x' }] }, /step 2: command/],
+    [{ steps: [step, { name: 'Tests', kind: 'test', command: 'x'.repeat(501) }] }, /step 2: command/],
+    [{ steps: [{ name: 'Tests', kind: 'test', command: 'npm test' }, step] }, /step 1: a test step needs a code step somewhere before it/],
+    [{ steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Tests', kind: 'test', command: 'npm test' }] }, /step 2: a test step needs a code step/],
     [{ steps: [step], max_returns: -1 }, /max_returns/],
     [{ steps: [step], max_returns: 21 }, /max_returns/],
     [{ steps: [step], max_returns: 1.5 }, /max_returns/],
@@ -2120,6 +2126,44 @@ test('pipeline steps are completed one at a time, in order, and recorded on the 
   assert.equal((await human('GET', `/api/items/${id}`)).data.pipeline_step, 1, 'archiving kept its place');
   const moved = await human('POST', `/api/items/${id}/move`, { status: 'Backlog' });
   assert.equal(moved.data.pipeline_step, null);
+});
+
+test('a test step runs a command: its failure sends the ticket to the code step, and other steps skip over it', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const steps = [
+    { name: 'Plan', kind: 'analyse', prompt: 'Plan it.' },
+    { name: 'Build', kind: 'code', prompt: 'Build it.' },
+    { name: 'Lint', kind: 'test', command: ' make lint ', prompt: 'ignored for a test step' },
+    { name: 'Tests', kind: 'test', command: 'python3 -m unittest' },
+    { name: 'QA', kind: 'analyse', prompt: 'Check it.' },
+  ];
+  const saved = await human('PUT', '/api/harness/pipeline', { steps, max_returns: 5 });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.steps[2], { name: 'Lint', kind: 'test', command: 'make lint' }, 'a test step has a command and no prompt');
+  assert.deepEqual((await agent('GET', '/pipeline')).data.steps[3], { name: 'Tests', kind: 'test', command: 'python3 -m unittest' }, 'the agent is given the command');
+  assert.deepEqual((await human('GET', '/api/harness')).data.pipeline[2], { name: 'Lint', kind: 'test' });
+  assert.deepEqual([0, 1, 2, 3, 4].map((index) => sendBackTarget(saved.data.steps, index)), [-1, 0, 1, 1, 1]);
+
+  const id = await itemIn('To Do');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  const report = (step, result, output = 'x') => agent('POST', `/items/${id}/step`, { step, result, output });
+  await report(0);
+  await report(1);
+  await report(2);
+  // The second command fails: back to Build, two steps up, not to the command before it.
+  let res = await report(3, 'send_back', 'The command `python3 -m unittest` failed with exit code 1.');
+  assert.deepEqual([res.status, res.data.pipeline_step, res.data.sent_back, res.data.pipeline_returns], [200, 1, true, 1]);
+  assert.equal(res.data.comments.at(-1).body, '**Step 4/5 · Tests · sent back to step 2 (Build), send-back 1 of 5**\n\nThe command `python3 -m unittest` failed with exit code 1.');
+  // Build again, both commands again, then QA is not satisfied: that goes to Build too, since a command cannot fix anything.
+  await report(1);
+  await report(2);
+  await report(3);
+  res = await report(4, 'send_back', 'Criterion 2 is not met.');
+  assert.deepEqual([res.data.pipeline_step, res.data.pipeline_returns], [1, 2]);
+  assert.match(res.data.comments.at(-1).body, /^\*\*Step 5\/5 · QA · sent back to step 2 \(Build\), send-back 2 of 5\*\*/);
+  // Build itself still sends back to the step before it.
+  res = await report(1, 'send_back', 'The plan is wrong.');
+  assert.deepEqual([res.data.pipeline_step, res.data.pipeline_returns], [0, 3]);
 });
 
 test('a step can send the ticket back one step, up to a limit, after which it moves on marked unresolved', async (t) => {
@@ -2913,6 +2957,39 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.deepEqual(await where(third), ['In Progress', 0, 1]);
   assert.deepEqual(git('branch', '--list', `pm/${third}-*`), '', 'no branch yet');
   await human('POST', `/api/items/${third}/move`, { status: 'Done' });
+
+  // A test step runs a command instead of the model. While the command fails, the ticket returns to the code step.
+  const command = 'echo "checking as CI=$CI"; test -z "$AGENT_TOKEN$STUB_LOG" && test "$(cat feature-*.txt | wc -l)" -ge 2';
+  await human('PUT', '/api/harness/pipeline', { steps: [steps[1], { name: 'Run the tests', kind: 'test', command }], max_returns: 2 });
+  const tested = await itemIn('To Do', { title: 'Tested' });
+  await ok(); // Build
+  const modelRuns = stubCalls().length;
+  run = await ok(); // the command fails: one line of work is not enough
+  assert.match(run.stdout, /running the command: echo "checking[\s\S]*checking as CI=1[\s\S]*sent the ticket back to step 1/);
+  assert.deepEqual(await where(tested), ['In Progress', 0, 1]);
+  ticket = await item(tested);
+  assert.equal(
+    ticket.comments.at(-1).body,
+    `**Step 2/2 · Run the tests · sent back to step 1 (Build), send-back 1 of 2**\n\nThe command \`${command}\` failed with exit code 1.\n\nLast output:\n\`\`\`\nchecking as CI=1\n\`\`\`\n\nFix the code so that this command passes.`,
+  );
+  assert.equal(stubCalls().length, modelRuns, 'a test step does not run the model');
+  await ok(); // Build again, told why
+  assert.match(stubCalls().at(-1).prompt, /failed with exit code 1\.[\s\S]*Fix the code so that this command passes\./);
+  await ok(); // now the command passes, and that was the last step
+  ticket = await item(tested);
+  assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 1, false]);
+  assert.match(ticket.comments.at(-2).body, /^\*\*Step 2\/2 · Run the tests\*\*\n\nThe command `.*` passed\.\n\nLast output:\n```\nchecking as CI=1\n```$/);
+  assert.equal(stubCalls().length, modelRuns + 1);
+
+  // A command that cannot be run at all is a setup problem, not something to send back and loop on.
+  await human('PUT', '/api/harness/pipeline', { steps: [steps[1], { name: 'Run the tests', kind: 'test', command: 'no-such-test-runner --all' }], max_returns: 2 });
+  const broken = await itemIn('To Do', { title: 'Broken setup' });
+  await ok();
+  const failed = await runHarness();
+  assert.equal(failed.code, 1, failed.stdout);
+  assert.deepEqual(await where(broken), ['In Progress', 1, 0], 'it stays on the test step');
+  assert.match((await item(broken)).comments.at(-1).body, /could not be run \(exit code 127\)\. It runs inside the harness container, so the program it calls has to be installed in the harness image/);
+  await human('POST', `/api/items/${broken}/move`, { status: 'Done' });
 
   // With sending back switched off, the verdict is neither asked for nor acted on.
   await human('PUT', '/api/harness/pipeline', { steps, max_returns: 0 });

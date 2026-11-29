@@ -210,8 +210,15 @@ submit for review, as described above.
 If you want to work step by step, the item tells you where it stands:
 
 - `GET /api/agent/pipeline` returns the steps, in order. Each has a `name`, a
-  `kind` (`analyse`: write an answer, change nothing; `code`: change the code)
-  and a `prompt` with the human's instructions for that step.
+  `kind` and, depending on the kind, a `prompt` or a `command`:
+  - `analyse`: write an answer, change nothing. `prompt` has the human's
+    instructions.
+  - `code`: change the code. `prompt` has the human's instructions.
+  - `test`: do not use your own judgement. Run `command` in your working copy
+    of the ticket's branch. Exit code 0: report the step as `done`. Any other
+    exit code: report `send_back` with the command's output. The item then
+    returns to the nearest `code` step before it (see `pipeline_step` in the
+    answer), not simply to the previous step.
 - Every item has `pipeline_step`: the index (0 = first) of the step it is on.
   A claim sets it to 0.
 - When you finish a step, report it. The `output` is stored as a comment
@@ -230,7 +237,7 @@ If you want to work step by step, the item tells you where it stands:
   - `200`: recorded. The answer has the new `pipeline_step` and
     `pipeline_done` (`true` once the item is past the last step).
     - After `send_back`, `sent_back: true` means the item is now on the
-      previous step: run that step again, following the reasons in the latest
+      step named in `pipeline_step` (usually the previous one): run that step again, following the reasons in the latest
       step comment, then come forward again.
     - `limit_reached: true` means the item had already been sent back as
       often as the human allows (`max_returns` of the pipeline). It was moved

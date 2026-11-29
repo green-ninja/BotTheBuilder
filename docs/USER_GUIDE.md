@@ -270,6 +270,12 @@ the ticket's branch.
     comment on the ticket. It changes no code. Use it for planning, checking,
     reviewing and quality assurance.
   - Kind "Code" means the step changes the code and commits it.
+  - Kind "Test" means the step runs a **command** instead of asking the model,
+    for example `python3 -m unittest` or `make test`. It has a command field
+    in place of the instructions. If the command succeeds the ticket moves
+    on. If it fails, the ticket goes back to the last Code step before it,
+    with the command's output, so that step can fix what is broken. A Test
+    step must come somewhere after a Code step.
 - Use ↑ and ↓ to reorder steps, **Remove** to delete one, **Add step** for a
   new one, then **Save pipeline**. You can have 1 to 12 steps.
 - **Reset to the default steps** brings back the six steps above.
@@ -282,6 +288,17 @@ the ticket's branch.
 
 Things to know:
 
+- **A Test step is the one hard check in the pipeline.** Every other step is
+  the model's judgement. Put a Test step right after a Code step ("Write the
+  code", "Fix the review findings") with the command that runs your project's
+  tests. On the ticket you see, for example, "Step 4/7 · Run the tests · sent
+  back to step 3 (Write the code)" with the failing output, then step 3 and
+  the tests again.
+- **The command runs inside the harness container**, in a fresh copy of the
+  project. The standard harness image has Python, git and make, but not
+  Node.js or npm. If the command's program is not installed, the harness stops
+  with an error that says so (it does not send the ticket back); the README
+  explains how to use an image that has your tools.
 - **Steps can send a ticket back.** Each step after the first checks whether
   its own requirements are met. If they are not, and it cannot put that right
   itself, it sends the ticket back one step and says what is wrong. The
@@ -595,6 +612,7 @@ Add a comment that explains why.
 | I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back with **Project** in the top bar. The number next to each project says how many open tickets it has. |
 | A ticket is in the wrong project | Open it, choose the right **Project** and save. |
 | The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Switch **Project** to "(no project)", open each one and choose its project. |
+| A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |
 | Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
 | The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
 | Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |

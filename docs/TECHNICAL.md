@@ -451,8 +451,10 @@ code, Review the code, Fix the review findings, Quality assurance). The human
 edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
 `GET /api/agent/pipeline`.
 
-- Kinds: `analyse` (the model writes an answer; nothing is changed) and `code`
-  (the model changes the code).
+- Kinds: `analyse` (the model writes an answer; nothing is changed), `code`
+  (the model changes the code) and `test` (no model: the step's `command` is
+  run; it has no `prompt`). A `test` step is only accepted if a `code` step
+  comes before it.
 - Position: `items.pipeline_step` is the index of the step the item is on. It
   is set to 0 by a claim, raised by one by each step that is done, lowered by
   one by a send-back, and cleared whenever the item leaves In Progress
@@ -468,7 +470,9 @@ edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
   steps) and the ticket's branch. Nothing else survives from one step to the
   next, because each step runs in a new container.
 - Send-backs: a step can report `result: "send_back"` instead of `done`. The
-  step route then puts the item on the previous step (`next = step - 1`) and
+  step route then puts the item on the step `sendBackTarget` names (the step
+  before it, skipping `test` steps; for a `test` step the nearest `code` step
+  before it; `harness.py` has the same rule in `send_back_target`) and
   counts it in `items.pipeline_returns`, as long as that count is below the
   pipeline's `max_returns` (default 3, 0 to 20; 0 disables sending back). The
   comment heading says so ("... · sent back to step n (name), send-back k of
@@ -551,6 +555,17 @@ Per step:
   several answers: the last one is used, unless an earlier one is more than
   one and a half times as long (a real answer followed by a brief
   follow-up). No answer at all is a failure.
+- A `test` step (`run_command`): the command runs with `sh -c` in the clone,
+  on the ticket's branch, in its own process group, with the step's time
+  limit. Its environment is a short allow-list (`COMMAND_ENV`: `PATH`, `HOME`
+  and a few more) plus `CI=1`; the agent token and provider keys are not
+  passed on. That keeps them out of the way of the project's code; it is not a
+  security boundary, since that code runs as the same user in the same
+  container. Exit code 0 reports the step as done; any other code reports
+  `send_back` with the last output, whatever the send-back limit (the server
+  applies the limit); 126 and 127 (the program cannot be run) and a timeout
+  are failures of the run instead (exit code 1, the harness is held), because
+  repeating the code step cannot fix them.
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
@@ -837,6 +852,8 @@ README.
 | One harness, enforced by a fixed container name | "At most one" then rests on Docker's unique names, not on bookkeeping that could drift. Sequential work follows: one harness, one ticket at a time. |
 | Projects are folders, not rows | The folders already exist and are what the human thinks in. A project table would have to be kept in step with the disk; listing the folders, plus the names tickets carry, cannot drift. |
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
+| A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
+| A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
 | A pipeline of steps, each in its own container | Planning, checking, coding, reviewing, fixing and QA are different jobs. Separate runs give each a focused prompt and a clean context, and a reviewer that has not seen the author's reasoning. One container per step extends the "nothing carries over" guarantee from tickets to steps. |
 | Steps hand over through ticket comments | The human can read exactly what each step was given and produced, it survives restarts, and it needs no extra storage or files in the repository. |
 | Two step kinds, report and code | Aider's ask mode cannot change files and its code mode commits, so the kind is enforced by the tool, not by hoping the model obeys "do not write code". |

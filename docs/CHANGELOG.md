@@ -3,6 +3,41 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Pipeline steps can run a command (kind "test")
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Second of ten.
+
+What changed:
+
+- New step kind `test`: the step has a `command` instead of a `prompt`. The
+  harness runs it in the ticket's working copy without using the model. Exit
+  code 0 moves the ticket on; a failure sends it back with the output.
+- A failing test step sends the ticket to the nearest code step before it,
+  and the other kinds skip test steps when they send a ticket back
+  (`sendBackTarget` in `server.js`, `send_back_target` in `harness.py`). A
+  test step is only accepted after a code step.
+- A command that cannot be run (exit code 126 or 127) or runs out of time
+  stops the harness with an error instead of sending the ticket back.
+- The command gets a reduced environment without the agent token and API
+  keys.
+- The Pipeline editor offers the kind "Test" with a command field.
+- API version is now 1.12.0.
+
+Known limit: the command runs in the harness image, which by default has
+Python, git and make but no Node.js. Documented in the README.
+
+Files touched:
+
+- `server.js` (`STEP_KINDS`, `sendBackTarget`, `validatePipeline`, the step
+  route), `harness.py` (`run_command`, `send_back_target`, `run_step`,
+  `build_prompt`)
+- `public/index.html`, `public/app.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`,
+  `.env.example`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) The changes of a ticket are shown on the board
 
 Requested directly by the human ("implement all of the suggestions"), so there
