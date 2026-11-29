@@ -286,10 +286,15 @@ and its output with it. The supervisor therefore keeps a record.
   exit code and the outcome. Because this happens before `launch`, the output
   is saved before the container is replaced. If the output cannot be fetched
   the row is closed without it.
-- `runOutcome` judges the run by where the item stands afterwards: stopped
-  by the human, a non-zero exit code, no longer In Progress (`done` if it is
-  in Review, else `gone`), waiting for an answer, more send-backs than at the
-  start, a later step than at the start, or none of these (`no_progress`).
+- The outcome: the step, question and review routes note what the agent
+  reports on the open row of that item as it happens (`db.noteRunOutcome`:
+  `done`, `sent_back`, `question`). `runOutcome` puts a stop by the human and
+  a non-zero exit code first, then uses that note. Only a run in which the
+  agent reported nothing is judged by where the item stands afterwards: no
+  longer In Progress (`done` if it is in Review, else `gone`), waiting for an
+  answer, more send-backs or a later step than at the start, or none of these
+  (`no_progress`). Noting it at the time matters because the supervisor looks
+  only every three seconds, and the human may have moved the item by then.
 - `db.finishRun` also clears the `log` of all but the newest 300 runs, so
   the database does not grow without bound; the rows themselves stay.
 - `GET /api/items/:id` includes `runs` (without the output);
@@ -732,7 +737,7 @@ Per step:
   `max_returns` above 0), the harness appends a fixed section to the prompt
   that asks the model to end with the line `STEP RESULT: DONE` or `STEP RESULT:
   SEND BACK`, naming the previous step and telling it to say above that line
-  what must be done differently. `wants_send_back` reads the model's answer
+  what must be done differently. `step_verdict` reads the model's answer
   from the chat history and takes the last line that starts with such a
   verdict; no verdict line counts as done, so a model that forgets the line
   cannot cause a loop. The harness only reports the verdict; whether the

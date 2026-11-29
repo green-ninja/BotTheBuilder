@@ -534,6 +534,8 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   await human('POST', '/api/harness/start');
   await agent('POST', `/items/${id}/step`, { step: 1, output: 'built' });
   await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  // The human is quick and moves the ticket on before the supervisor has looked again: the run is still "done".
+  await human('POST', `/api/items/${id}/move`, { status: 'Backlog' });
   exits();
   await next();
   assert.deepEqual([(await runs()).at(-1).step_name, (await runs()).at(-1).outcome], ['Build', 'done']);

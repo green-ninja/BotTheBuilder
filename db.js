@@ -567,6 +567,16 @@ export function openDb(path = './data.db') {
     return Number(lastInsertRowid);
   }
 
+  /**
+   * Notes on the run that is under way for an item what the agent has just
+   * reported (a step done, a send-back, a question). Recorded when it
+   * happens, so that it does not depend on where the item stands by the time
+   * the container has exited.
+   */
+  function noteRunOutcome(itemId, outcome) {
+    q('UPDATE runs SET outcome = ? WHERE item_id = ? AND ended_at IS NULL').run(outcome, itemId);
+  }
+
   /** The run that has not ended yet, if any (there is one harness container at a time). */
   function openRun() {
     const row = q('SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').get();
@@ -697,6 +707,7 @@ export function openDb(path = './data.db') {
     listRuns,
     listEndedRuns,
     startRun,
+    noteRunOutcome,
     openRun,
     finishRun,
     getRunLog,

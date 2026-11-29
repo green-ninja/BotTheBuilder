@@ -883,11 +883,17 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     });
   }
 
-  /** How the run that just ended turned out, judged by where its ticket stands now. */
+  /**
+   * How the run that just ended turned out. A stop or an error says so
+   * itself. Otherwise it is what the agent reported during the run (noted by
+   * the step, question and review routes); only if it reported nothing is the
+   * run judged by where its ticket stands now.
+   */
   function runOutcome(run, item) {
     if (last.state !== 'exited') return 'failed'; // the container never came up
     if (last.stopped) return 'stopped';
     if (last.exit_code !== 0) return 'failed';
+    if (run.outcome) return run.outcome;
     if (!item || item.status !== 'In Progress') return item?.status === 'Review' ? 'done' : 'gone';
     if (item.question_at) return 'question';
     if (item.pipeline_returns > run.returns) return 'sent_back';
@@ -1525,6 +1531,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (!db.askQuestion(item.id, author, `**${where}QUESTION for the human**\n\n${question}`)) {
       throw new HttpError(409, `Item #${item.id} is no longer "In Progress".`);
     }
+    db.noteRunOutcome(item.id, 'question');
     res.json(db.getItemDetail(item.id));
   });
 
@@ -1569,6 +1576,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (limitReached) heading += ` · NOT SATISFIED, but the limit of ${max_returns} send-backs is used up: moving on`;
     const done = db.completeStep(item.id, step, author, `**${heading}**\n\n${output}`, { next, returned: sentBack, unresolved: limitReached });
     if (!done) throw new HttpError(409, `Item #${item.id} is no longer at pipeline step ${step + 1}.`);
+    db.noteRunOutcome(item.id, sentBack ? 'sent_back' : 'done');
     res.json({ ...db.getItemDetail(item.id), pipeline_done: next >= steps.length, sent_back: sentBack, limit_reached: limitReached });
   });
 
@@ -1582,6 +1590,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     }
     // Note that an agent's work is waiting on this ticket's branch, in its project's repository.
     db.recordWork(item.id, item.project);
+    db.noteRunOutcome(item.id, 'done');
     res.json(db.getItemDetail(item.id));
   });
 

@@ -135,6 +135,9 @@ What changed:
   ticket's newest comment instead of a timestamp, which could repeat within
   one millisecond.
 - Output is kept for the newest 300 runs.
+- A run's outcome is noted the moment the agent reports it (`noteRunOutcome`),
+  not judged afterwards from where the ticket stands (added later the same
+  day, after a live check showed a quick move by the human could mislabel it).
 - API version is now 1.16.0.
 
 Files touched:
