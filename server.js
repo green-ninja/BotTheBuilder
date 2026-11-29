@@ -16,6 +16,7 @@ const AUTO_START_GAP_MS = 5_000; // never auto-start more often than this
 const LLM_CHECK_MS = 15_000; // how long a detected local LLM is trusted before it is probed again
 const LLM_PROBE_TIMEOUT_MS = 4_000;
 const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority'];
+const MAX_BLOCKERS = 20; // how many other items one item may wait for
 
 // Everything the page needs comes from this origin; nothing inline is allowed
 // on the board, so ticket text can never turn into running script.
@@ -126,6 +127,13 @@ function itemFields(body, { partial }) {
   if (body.project !== undefined) {
     if (typeof body.project !== 'string' || !/^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$/.test(body.project)) throw new HttpError(422, 'project must be the name of a project folder (or empty for none)');
     fields.project = body.project;
+  }
+  if (body.blocked_by !== undefined) {
+    const ids = body.blocked_by;
+    if (!Array.isArray(ids) || ids.some((id) => !Number.isInteger(id) || id < 1) || ids.length > MAX_BLOCKERS) {
+      throw new HttpError(422, `blocked_by must be a list of at most ${MAX_BLOCKERS} item ids`);
+    }
+    fields.blocked_by = [...new Set(ids)].sort((a, b) => a - b);
   }
   return fields;
 }
@@ -669,7 +677,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   let stalled = null; // set when a harness run ended cleanly but nothing moved forward
 
   const autoStart = () => db.getSetting('harness_auto_start') !== '0';
-  const waiting = () => db.listItems({ status: 'To Do' }).length;
+  // A ticket that waits for another ticket to be Done is not taken.
+  const ready = (item) => item.blockers_open.length === 0;
+  // How many To Do tickets could be taken now.
+  const waiting = () => db.listItems({ status: 'To Do' }).filter(ready).length;
   // The ticket the harness is in the middle of: In Progress and claimed by the
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
@@ -683,7 +694,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
    * the middle of, else the most urgent To Do ticket that has a folder.
    */
   function nextWork() {
-    return working() ?? db.listItems({ status: 'To Do', byPriority: true }).find(runnable);
+    return working() ?? db.listItems({ status: 'To Do', byPriority: true }).find((item) => ready(item) && runnable(item));
   }
   // Identifies the next piece of work. If a harness run ends cleanly and this
   // has not changed, that run achieved nothing and must not be repeated blindly.
@@ -1096,6 +1107,28 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(db.listItems({ status: statusFilter(req.query.status), archived: archivedFilter(req.query.archived), project }));
   });
 
+  /**
+   * Checks the items an item is to wait for: each must exist, none may be the
+   * item itself, and none may in turn be waiting for it (directly or through
+   * others), or neither would ever be taken.
+   */
+  function assertBlockers(ids, itemId) {
+    for (const id of ids ?? []) {
+      if (id === itemId) throw new HttpError(422, `Item #${id} cannot be blocked by itself`);
+      if (!db.getItem(id)) throw new HttpError(422, `blocked_by: item #${id} does not exist`);
+      const seen = new Set();
+      const reaches = (from) => {
+        if (from === itemId) return true;
+        if (seen.has(from)) return false;
+        seen.add(from);
+        return (db.getItem(from)?.blocked_by ?? []).some(reaches);
+      };
+      if (itemId !== undefined && reaches(id)) {
+        throw new HttpError(422, `blocked_by: #${id} is itself waiting for #${itemId} (directly or through other items), so neither could ever start`);
+      }
+    }
+  }
+
   // A new ticket belongs to the project named in the request, else to the current project.
   async function projectFor(body) {
     const { project } = itemFields({ project: body.project }, { partial: true });
@@ -1107,6 +1140,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   app.post('/api/items', async (req, res) => {
     const body = bodyOf(req);
     const fields = itemFields(body, { partial: false });
+    assertBlockers(fields.blocked_by);
     res.status(201).json(db.createItem({ ...fields, project: await projectFor(body) }));
   });
 
@@ -1129,6 +1163,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       if (item.status === 'In Progress') throw new HttpError(409, `Item #${item.id} is In Progress in the project "${item.project}". Move it out of In Progress before changing its project.`);
       await harness.assertProject(fields.project);
     }
+    assertBlockers(fields.blocked_by, item.id);
     res.json(db.updateItem(item.id, fields));
   });
 
@@ -1268,6 +1303,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const item = existingItem(req);
     const agent = agentName(bodyOf(req).agent);
     assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status === 'To Do' && item.blockers_open.length > 0) {
+      throw new HttpError(409, `Item #${item.id} cannot be claimed yet: it is blocked by ${item.blockers_open.map((id) => `#${id}`).join(', ')}, which must be Done first. Poll for the next item.`);
+    }
     if (checkTransition('agent', item.status, 'In Progress') || !db.claimItem(item.id, agent)) {
       const holder = item.claimed_by ? ` and claimed by "${item.claimed_by}"` : '';
       throw new HttpError(409, `Item #${item.id} cannot be claimed: it is in "${item.status}"${holder}. Agents can only claim unclaimed items in "To Do".`);

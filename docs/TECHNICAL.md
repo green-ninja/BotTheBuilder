@@ -49,7 +49,8 @@ the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
 (1.6), add `items.pipeline_returns` and `items.pipeline_unresolved` (1.7), and
 add `items.work_repo` and `items.merged_at` (1.9), and add `items.project`
 (1.10), filling it for existing items with the repository their work was done
-in, else the repository selected at the time of the upgrade.
+in, else the repository selected at the time of the upgrade; add
+`items.blocked_by` (1.14).
 
 ### `items`
 
@@ -73,6 +74,7 @@ in, else the repository selected at the time of the upgrade.
 | `pipeline_unresolved` | INTEGER | NOT NULL, default 0 | 1 if a step was not satisfied but the send-back limit was used up, so the item moved on; reset by a claim. A boolean in the API |
 | `work_repo` | TEXT | nullable | Repository the item's work was done in, noted when an agent submits it for review: a name from the projects folder, or `''` for the repository pinned on the host |
 | `merged_at` | TEXT | nullable | When the item's branch was merged into the base branch; reset by a new review submission |
+| `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
 
 Index: `items_by_column (status, position)`.
@@ -196,6 +198,30 @@ together with the project names that items carry, each with its item counts.
 - Delivery merges an item's branch in the repository of its project.
 - A project whose folder has disappeared keeps its items and stays in the
   list with `exists: false`; the launcher refuses to start in it.
+
+### Dependencies between items
+
+An item can wait for other items: `blocked_by` is a list of item ids, set by
+the human with `POST /api/items` or `PATCH /api/items/:id`.
+
+- Every item is returned with `blockers_open`: those ids of `blocked_by`
+  whose item exists and is not Done (`toItem` in `db.js`). The item is blocked
+  while that list is not empty. It is computed on every read, so moving a
+  blocker in or out of Done takes effect at once, in both directions.
+- A blocked item is not offered or given to an agent: `nextItem` passes over
+  it, the claim route answers 409 naming the open blockers, and the
+  supervisor's `nextWork` and `waiting` ignore it (so `todo` in
+  `GET /api/harness` counts only items that could be taken). The human's moves
+  are not restricted.
+- `assertBlockers` validates a new list: at most 20 ids, each an existing
+  item, not the item itself, and none from which the item can be reached by
+  following `blocked_by` links (that would be a circle). Duplicates are
+  dropped and the list is stored sorted.
+- `deleteItem` removes the deleted id from the lists of other items in the
+  same transaction.
+- Blockers may belong to other projects. With `merge_on_done` on, Done
+  implies merged, which is what makes the dependency useful: the waiting
+  item's branch starts from a base branch that contains the blocker's work.
 
 ### Settings of one project
 
@@ -880,6 +906,7 @@ README.
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`), and the default image has no Node.js. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
 | A failing command sends the ticket to the nearest code step | Only a code step can make it pass. Sending it one step back, as the other kinds do, would land on a report step or another command and loop without changing anything. |
+| A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
 | A pipeline of steps, each in its own container | Planning, checking, coding, reviewing, fixing and QA are different jobs. Separate runs give each a focused prompt and a clean context, and a reviewer that has not seen the author's reasoning. One container per step extends the "nothing carries over" guarantee from tickets to steps. |
 | Steps hand over through ticket comments | The human can read exactly what each step was given and produced, it survives restarts, and it needs no extra storage or files in the repository. |

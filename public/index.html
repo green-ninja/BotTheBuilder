@@ -88,6 +88,10 @@
             <select name="status"></select>
           </label>
         </div>
+        <label>Blocked by (ticket numbers; the agent waits until those are Done)
+          <input name="blocked_by" placeholder="for example 3, 5" autocomplete="off" spellcheck="false" pattern="[\s,#0-9]*">
+        </label>
+        <p id="blocked-status" class="hint" hidden></p>
         <label>Description (markdown)
           <textarea name="description" rows="6"></textarea>
         </label>

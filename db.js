@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS items (
   pipeline_unresolved INTEGER NOT NULL DEFAULT 0,
   work_repo           TEXT,
   merged_at           TEXT,
-  project             TEXT    NOT NULL DEFAULT ''
+  project             TEXT    NOT NULL DEFAULT '',
+  blocked_by          TEXT    NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `;
 
-const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project'];
+const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project', 'blocked_by'];
 
 // Upgrades a database created by an earlier version. Every step looks at the
 // actual schema first, so running it on a current database changes nothing.
@@ -99,6 +100,11 @@ function migrate(db) {
       // No readable settings: existing items stay without a project.
     }
     db.prepare("UPDATE items SET project = COALESCE(NULLIF(work_repo, ''), ?)").run(String(selected));
+  }
+
+  // 1.14: the items an item waits for (a JSON list of ids)
+  if (!itemColumns.some((column) => column.name === 'blocked_by')) {
+    db.exec("ALTER TABLE items ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'");
   }
 
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
@@ -155,11 +161,18 @@ export function openDb(path = './data.db') {
 
   function toItem(row) {
     if (!row) return undefined;
+    const blocked_by = JSON.parse(row.blocked_by);
     return {
       ...row,
       docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
       docs_files: JSON.parse(row.docs_files),
       pipeline_unresolved: row.pipeline_unresolved === 1,
+      blocked_by,
+      // Those of them that are not Done yet. While there is one, the item is blocked: no agent may take it.
+      blockers_open: blocked_by.filter((id) => {
+        const status = q('SELECT status FROM items WHERE id = ?').get(id)?.status;
+        return status !== undefined && status !== 'Done';
+      }),
     };
   }
 
@@ -242,22 +255,24 @@ export function openDb(path = './data.db') {
       .map(toItem);
   }
 
-  /** The To Do item the agent should take next: lowest priority number, then top of the column. */
+  /**
+   * The To Do item the agent should take next: lowest priority number, then
+   * top of the column. Items that wait for another item to be Done are passed
+   * over.
+   */
   function nextItem() {
-    const row = q(
-      "SELECT id FROM items WHERE status = 'To Do' AND archived_at IS NULL ORDER BY priority, position, id LIMIT 1",
-    ).get();
-    return row ? getItemDetail(row.id) : undefined;
+    const item = listItems({ status: 'To Do', byPriority: true }).find((candidate) => candidate.blockers_open.length === 0);
+    return item ? getItemDetail(item.id) : undefined;
   }
 
   // New items always go to the bottom of Backlog of their project. Call inside a transaction.
-  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '' }, actor) {
+  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '', blocked_by = [] }, actor) {
     const t = now();
     const { lastInsertRowid } = q(
-      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, position, created_at, updated_at)
-       VALUES (?, ?, ?, 'Backlog', ?, ?,
+      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, blocked_by, position, created_at, updated_at)
+       VALUES (?, ?, ?, 'Backlog', ?, ?, ?,
                (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Backlog' AND project = ?), ?, ?)`,
-    ).run(title, description, acceptance_criteria, priority, project, project, t, t);
+    ).run(title, description, acceptance_criteria, priority, project, JSON.stringify(blocked_by), project, t, t);
     const id = Number(lastInsertRowid);
     logActivity(id, actor, 'created', { to: 'Backlog' });
     return getItem(id);
@@ -277,10 +292,12 @@ export function openDb(path = './data.db') {
     return tx(() => {
       const item = getItem(id);
       if (!item) return undefined;
-      const changed = EDITABLE.filter((key) => fields[key] !== undefined && fields[key] !== item[key]);
+      // Lists are stored, and compared, as JSON text.
+      const stored = (value) => (Array.isArray(value) ? JSON.stringify(value) : value);
+      const changed = EDITABLE.filter((key) => fields[key] !== undefined && stored(fields[key]) !== stored(item[key]));
       if (changed.length === 0) return item;
       q(`UPDATE items SET ${changed.map((key) => `${key} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(
-        ...changed.map((key) => fields[key]),
+        ...changed.map((key) => stored(fields[key])),
         now(),
         id,
       );
@@ -291,8 +308,15 @@ export function openDb(path = './data.db') {
     });
   }
 
+  /** Deletes an item. Items that were waiting for it no longer are. */
   function deleteItem(id) {
-    return q('DELETE FROM items WHERE id = ?').run(id).changes > 0;
+    return tx(() => {
+      for (const row of q("SELECT id, blocked_by FROM items WHERE blocked_by != '[]'").all()) {
+        const rest = JSON.parse(row.blocked_by).filter((other) => other !== id);
+        if (rest.length !== JSON.parse(row.blocked_by).length) q('UPDATE items SET blocked_by = ? WHERE id = ?').run(JSON.stringify(rest), row.id);
+      }
+      return q('DELETE FROM items WHERE id = ?').run(id).changes > 0;
+    });
   }
 
   /**

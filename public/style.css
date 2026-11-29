@@ -252,6 +252,12 @@ textarea {
   width: min(900px, calc(100vw - 32px));
 }
 
+/* A ticket that waits for another ticket to be Done. */
+.badge.blocked {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
 /* --- A ticket's changes: file list in the panel, diff in a dialog ------------ */
 
 #diff-dialog {

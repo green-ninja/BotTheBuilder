@@ -175,6 +175,33 @@ cards with the same priority it takes the one highest in the column. The
 To change the order, edit a card's priority or drag cards up and down within
 To Do.
 
+A card that is **blocked** is passed over, however urgent it is; see the next
+section.
+
+## Tickets that depend on each other
+
+Sometimes one ticket builds on another: the user interface needs the data
+model first. The agent starts every ticket from the main branch, so work that
+is still waiting in Review is not there yet. Tell the board about the
+dependency and it keeps the order for you.
+
+- Open the ticket that has to wait and fill in **Blocked by** with the
+  numbers of the tickets it needs, for example `3, 5`, then **Save**. You can
+  also fill it in when you create a ticket.
+- The card shows **blocked by #3**. You can move it to To Do right away: it
+  waits there, and the agent takes other tickets in the meantime.
+- The ticket is released when every ticket it waits for is **Done**. Done is
+  when the work is merged into the main branch, so the waiting ticket then
+  starts from code that contains it. (If you switched "merge on Done" off in
+  the settings, merge the branch yourself before the next ticket starts.)
+- If a ticket it waits for is moved out of Done again, it is blocked again.
+- To remove a dependency, empty the field and save. Deleting a ticket removes
+  it from the "Blocked by" lists of the others.
+- Tickets can wait for tickets of another project.
+- The board refuses a circle (#3 waits for #5 and #5 for #3), because neither
+  could ever start.
+- You can still move a blocked ticket by hand; only the agent is held back.
+
 ## Letting Aider do the work
 
 PM Tool can run the agent for you: an Aider "harness" that picks up To Do
@@ -645,6 +672,7 @@ Add a comment that explains why.
 | A ticket is in the wrong project | Open it, choose the right **Project** and save. |
 | The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Switch **Project** to "(no project)", open each one and choose its project. |
 | A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |
+| A ticket sits in To Do and the harness says "idle" | Look at the card: if it says "blocked by #n", it waits for that ticket to be Done. Approve that ticket, or empty the "Blocked by" field. |
 | Harness says "not set up" | Read the yellow line: it names the reason. The waiting tickets have no project, the project's folder is missing, or your local LLM server is not answering. |
 | The yellow line says the local LLM server "does not answer" | Your LLM server is not running, or the address in **Settings** is wrong. Tickets wait and nothing fails; as soon as the server answers, work continues without you pressing anything. |
 | Aider stops at once with an authentication error | The API key is missing or wrong. Press **Settings**, add the key again under the right name, then press **Start**. |

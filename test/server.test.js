@@ -313,6 +313,70 @@ test('next returns the highest-priority To Do item, then by position, with comme
   assert.equal((await agent('GET', '/items?status=Nope')).status, 422);
 });
 
+test('a ticket that is blocked by another is not taken until that one is Done', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 0;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const base = await itemIn('To Do', { title: 'Data model', priority: 5 });
+  const ui = await itemIn('To Do', { title: 'UI on top of it', priority: 1, blocked_by: [base] });
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual([(await item(ui)).blocked_by, (await item(ui)).blockers_open, (await item(base)).blocked_by], [[base], [base], []]);
+
+  // Validation: a list of existing items, not the item itself, and no circles.
+  for (const blocked_by of ['3', [0], [1.5], ['1'], [-1], Array.from({ length: 21 }, (_, i) => i + 1)]) {
+    assert.equal((await human('PATCH', `/api/items/${ui}`, { blocked_by })).status, 422, JSON.stringify(blocked_by));
+  }
+  assert.match((await human('PATCH', `/api/items/${ui}`, { blocked_by: [999] })).data.error, /item #999 does not exist/);
+  assert.match((await human('POST', '/api/items', { title: 'x', blocked_by: [999] })).data.error, /item #999 does not exist/);
+  assert.match((await human('PATCH', `/api/items/${ui}`, { blocked_by: [ui] })).data.error, /cannot be blocked by itself/);
+  const circle = await human('PATCH', `/api/items/${base}`, { blocked_by: [ui] });
+  assert.equal(circle.status, 422);
+  assert.match(circle.data.error, new RegExp(`#${ui} is itself waiting for #${base}`));
+  const third = await itemIn('Backlog', { title: 'Docs', blocked_by: [ui, ui, base] });
+  assert.deepEqual((await item(third)).blocked_by, [base, ui], 'stored once each, in order');
+  assert.equal((await human('PATCH', `/api/items/${base}`, { blocked_by: [third] })).status, 422, 'a circle through a third item is found too');
+  assert.deepEqual((await item(base)).blocked_by, []);
+
+  // The agent is offered the unblocked ticket although the blocked one is more urgent, and cannot claim the blocked one.
+  assert.equal((await agent('GET', '/next')).data.id, base);
+  const early = await agent('POST', `/items/${ui}/claim`, { agent: 'aider' });
+  assert.equal(early.status, 409);
+  assert.match(early.data.error, new RegExp(`cannot be claimed yet: it is blocked by #${base}, which must be Done first`));
+  assert.deepEqual((await agent('GET', '/items?status=To%20Do')).data.map((entry) => [entry.id, entry.blockers_open]), [[ui, [base]], [base, []]], 'the agent can see why');
+
+  // The harness takes the unblocked one, and with only blocked tickets left it simply waits.
+  clock += 60_000;
+  let view = await harness.tick();
+  assert.deepEqual([view.todo, launcher.starts.length, launcher.starts[0].env.HARNESS_TICKET], [1, 1, String(base)]);
+  await agent('POST', `/items/${base}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${base}/review`, GOOD_REVIEW);
+  launcher.state = { state: 'exited', exit_code: 0 };
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([view.todo, view.state, launcher.starts.length], [0, 'exited', 1], 'the blocker is only in Review: nothing to start, and nothing to complain about');
+  assert.equal((await agent('GET', '/next')).status, 204);
+  assert.equal((await human('POST', '/api/harness/start')).status, 409);
+
+  // Done unblocks.
+  await human('POST', `/api/items/${base}/move`, { status: 'Done' });
+  assert.deepEqual([(await item(ui)).blocked_by, (await item(ui)).blockers_open], [[base], []], 'the link stays; it just no longer blocks');
+  assert.equal((await agent('GET', '/next')).data.id, ui);
+  clock += 60_000;
+  view = await harness.tick();
+  assert.deepEqual([launcher.starts.length, launcher.starts[1].env.HARNESS_TICKET], [2, String(ui)]);
+  // Moving the blocker out of Done blocks again; the human, being the admin, can still move the blocked ticket by hand.
+  await human('POST', `/api/items/${base}/move`, { status: 'Review' });
+  assert.deepEqual((await item(ui)).blockers_open, [base]);
+  assert.equal((await human('POST', `/api/items/${ui}/move`, { status: 'In Progress' })).status, 200);
+
+  // Clearing the list, and deleting a ticket others wait for.
+  assert.deepEqual((await human('PATCH', `/api/items/${ui}`, { blocked_by: [] })).data.blocked_by, []);
+  await human('DELETE', `/api/items/${ui}`);
+  assert.deepEqual((await item(third)).blocked_by, [base], 'a deleted ticket blocks nothing');
+  const edited = (await item(third)).activity.filter((entry) => entry.action === 'edited');
+  assert.deepEqual(edited, [], 'that clean-up is not an edit by the human');
+});
+
 test('review payload: docs fields are validated', async (t) => {
   const { human, agent, itemIn } = await start(t);
   const id = await itemIn('To Do');
@@ -634,6 +698,7 @@ test('a database from before archiving is upgraded in place and keeps its data',
     );
     assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
     );
+    assert.deepEqual([before.blocked_by, before.blockers_open], [[], []], 'and wait for nothing');
     assert.equal(before.project, 'webGame', 'tickets from before projects existed go to the project that was selected'
     );
     assert.deepEqual(before.comments.map((comment) => [comment.id, comment.body]), [[9, 'Working on it.']]);

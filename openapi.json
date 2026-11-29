@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PM Tool API",
-    "version": "1.13.0",
+    "version": "1.14.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nPM Tool can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.13.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "PM Tool API", "version": "1.14.0" }, "paths": {} } } }
           }
         }
       }
@@ -235,7 +235,7 @@
       "patch": {
         "tags": ["Items (human)"],
         "summary": "Edit an item",
-        "description": "Updates any of title, description, acceptance_criteria, priority and project. Fields that are left out stay as they are. The project of an item that is In Progress cannot be changed (409), because its work is on a branch in that project's repository. The status cannot be changed here; use the move endpoint. Changed fields are recorded in the activity log.",
+        "description": "Updates any of title, description, acceptance_criteria, priority, project and blocked_by. Fields that are left out stay as they are. The project of an item that is In Progress cannot be changed (409), because its work is on a branch in that project's repository. The status cannot be changed here; use the move endpoint. Changed fields are recorded in the activity log.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "requestBody": {
           "required": true,
@@ -796,7 +796,7 @@
       "get": {
         "tags": ["Agent"],
         "summary": "Next item to work on",
-        "description": "The To Do item with the lowest priority number, across all projects; ties are broken by position (top of the column first). Its `project` names the repository folder it belongs to. Includes the full comment history, so rejection feedback from earlier rounds is visible. This does not claim the item. Archived items are skipped. Returns 204 with no body when To Do is empty.",
+        "description": "The To Do item with the lowest priority number, across all projects, among those that are not blocked (see `blockers_open`); ties are broken by position (top of the column first). Its `project` names the repository folder it belongs to. Includes the full comment history, so rejection feedback from earlier rounds is visible. This does not claim the item. Archived items are skipped. Returns 204 with no body when To Do is empty.",
         "security": [{ "agentToken": [] }],
         "responses": {
           "200": {
@@ -888,7 +888,7 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": {
-            "description": "The item is not an unclaimed To Do item, or it is archived",
+            "description": "The item is not an unclaimed To Do item, it is archived, or it is blocked by an item that is not Done yet",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
@@ -988,7 +988,7 @@
             "content": {
               "application/json": {
                 "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to the previous step" }, "limit_reached": { "type": "boolean", "description": "true if the step asked to send back but the limit was used up, so the item moved on marked unresolved" } } }] },
-                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
+                "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
               }
             }
           },
@@ -1138,7 +1138,7 @@
       "Item": {
         "type": "object",
         "description": "A ticket on the board.",
-        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project"],
+        "required": ["id", "title", "description", "acceptance_criteria", "status", "priority", "position", "claimed_by", "docs_updated", "docs_files", "docs_skipped_reason", "created_at", "updated_at", "archived_at", "pipeline_step", "pipeline_returns", "pipeline_unresolved", "work_repo", "merged_at", "project", "blocked_by", "blockers_open"],
         "properties": {
           "id": { "type": "integer", "description": "Unique id" },
           "title": { "type": "string", "description": "Short title, at most 200 characters" },
@@ -1159,7 +1159,9 @@
           "pipeline_unresolved": { "type": "boolean", "description": "true if a step was not satisfied but could not send the item back because the limit was used up, so the item moved on anyway. Reset when the item is claimed again" },
           "work_repo": { "type": ["string", "null"], "description": "Set to the item's project when an agent submits it for review; null if no agent has submitted it. It marks that there is agent work to deliver when the item is moved to Done" },
           "merged_at": { "type": ["string", "null"], "format": "date-time", "description": "When the item's branch was merged into the base branch; null if it has not been. Reset when the item is submitted for review again" },
-          "project": { "type": "string", "description": "The project the item belongs to: the name of a repository folder in the projects folder, or an empty string for none. The board shows one project at a time, and the harness works on an item in its project's folder" }
+          "project": { "type": "string", "description": "The project the item belongs to: the name of a repository folder in the projects folder, or an empty string for none. The board shows one project at a time, and the harness works on an item in its project's folder" },
+          "blocked_by": { "type": "array", "items": { "type": "integer" }, "description": "Ids of the items this item waits for. While one of them is not Done, no agent may take this item. Set by the human" },
+          "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that are not Done yet. Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" }
         }
       },
       "ItemWithComments": {
@@ -1224,7 +1226,8 @@
           "description": { "type": "string", "description": "Markdown. Default empty" },
           "acceptance_criteria": { "type": "string", "description": "Markdown. Default empty" },
           "priority": { "type": "integer", "minimum": 0, "description": "Lower = sooner. Default 3" },
-          "project": { "type": "string", "description": "Project to create the item in; must exist. Default: the current project" }
+          "project": { "type": "string", "description": "Project to create the item in; must exist. Default: the current project" },
+          "blocked_by": { "type": "array", "items": { "type": "integer" }, "maxItems": 20, "description": "Ids of existing items that must be Done before an agent may take this one" }
         }
       },
       "HarnessStatus": {
@@ -1236,7 +1239,7 @@
           "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, or the configured local LLM server cannot be used right now (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
           "auto_start": { "type": "boolean", "description": "Whether the harness is started automatically when To Do has tickets" },
           "held": { "type": "boolean", "description": "true after an error or a manual stop: no automatic start until POST /api/harness/start" },
-          "todo": { "type": "integer", "description": "Tickets waiting in To Do (not archived)" },
+          "todo": { "type": "integer", "description": "Tickets in To Do that could be taken now: not archived and not blocked by a ticket that is not Done" },
           "exit_code": { "type": ["integer", "null"], "description": "For state exited. 0: its pipeline step was completed, or there was nothing to do. 1: the step failed (the ticket stays In Progress at that step, with a comment). 2: configuration problem. 137 or 143: stopped" },
           "stopped": { "type": "boolean", "description": "true if the harness was stopped with POST /api/harness/stop" },
           "detail": { "type": ["string", "null"], "description": "More about the state: what a start is doing, why it failed, or what is missing" },
@@ -1435,7 +1438,8 @@
           "description": { "type": "string", "description": "New description (markdown)" },
           "acceptance_criteria": { "type": "string", "description": "New acceptance criteria (markdown)" },
           "priority": { "type": "integer", "minimum": 0, "description": "New priority, lower = sooner" },
-          "project": { "type": "string", "description": "Move the item to this project (it joins the bottom of its column there). Not possible while the item is In Progress" }
+          "project": { "type": "string", "description": "Move the item to this project (it joins the bottom of its column there). Not possible while the item is In Progress" },
+          "blocked_by": { "type": "array", "items": { "type": "integer" }, "maxItems": 20, "description": "Replaces the list of items this item waits for; an empty list unblocks it. Each must exist, none may be the item itself, and none may itself be waiting for this item (422)" }
         }
       },
       "MoveRequest": {
@@ -1593,7 +1597,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project"
+          "project": "my-project", "blocked_by": [], "blockers_open": []
         }
       },
       "ImportedItems": {
@@ -1619,7 +1623,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project"
+            "project": "my-project", "blocked_by": [], "blockers_open": []
           },
           {
             "id": 10,
@@ -1641,7 +1645,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project"
+            "project": "my-project", "blocked_by": [], "blockers_open": []
           }
         ]
       },
@@ -1706,7 +1710,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project"
+          "project": "my-project", "blocked_by": [], "blockers_open": []
         }
       },
       "ItemToDo": {
@@ -1731,7 +1735,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project"
+          "project": "my-project", "blocked_by": [], "blockers_open": []
         }
       },
       "ItemList": {
@@ -1757,7 +1761,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project"
+            "project": "my-project", "blocked_by": [], "blockers_open": []
           },
           {
             "id": 8,
@@ -1779,7 +1783,7 @@
             "pipeline_unresolved": false,
             "work_repo": null,
             "merged_at": null,
-            "project": "my-project"
+            "project": "my-project", "blocked_by": [], "blockers_open": []
           }
         ]
       },
@@ -1805,7 +1809,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project",
+          "project": "my-project", "blocked_by": [], "blockers_open": [],
           "comments": []
         }
       },
@@ -1831,7 +1835,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project",
+          "project": "my-project", "blocked_by": [], "blockers_open": [],
           "comments": [
             {
               "id": 14,
@@ -1865,7 +1869,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project",
+          "project": "my-project", "blocked_by": [], "blockers_open": [],
           "comments": [
             {
               "id": 14,
@@ -1906,7 +1910,7 @@
           "pipeline_unresolved": false,
           "work_repo": null,
           "merged_at": null,
-          "project": "my-project",
+          "project": "my-project", "blocked_by": [], "blockers_open": [],
           "comments": [
             {
               "id": 14,

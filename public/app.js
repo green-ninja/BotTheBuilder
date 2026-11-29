@@ -5,7 +5,7 @@ import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } f
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
-const FIELDS = ['title', 'priority', 'description', 'acceptance_criteria', 'project'];
+const FIELDS = ['title', 'priority', 'description', 'acceptance_criteria', 'project', 'blocked_by'];
 
 const $ = (selector) => document.querySelector(selector);
 const board = $('#board');
@@ -120,6 +120,10 @@ function card(item, isNext) {
   if (isNext) {
     meta.append(el('span', { className: 'badge next', textContent: 'next', title: 'The agent will pick this item next' }));
   }
+  if (item.blockers_open.length > 0 && item.status !== 'Done') {
+    const waitsFor = item.blockers_open.map((id) => `#${id}`).join(', ');
+    meta.append(el('span', { className: 'badge blocked', textContent: `blocked by ${waitsFor}`, title: `The agent does not take this ticket until ${waitsFor} ${item.blockers_open.length === 1 ? 'is' : 'are'} Done` }));
+  }
   if (item.status === 'In Progress' && item.claimed_by && item.pipeline_step !== null && pipelineSteps.length > 0) {
     const step = Math.min(item.pipeline_step, pipelineSteps.length - 1);
     const again = item.pipeline_returns > 0 ? `, sent back ${item.pipeline_returns}×` : '';
@@ -166,7 +170,7 @@ function card(item, isNext) {
 function renderBoard() {
   // Same order the server uses for GET /api/agent/next: priority, then position.
   const next = items
-    .filter((item) => item.status === 'To Do' && item.archived_at === null)
+    .filter((item) => item.status === 'To Do' && item.archived_at === null && item.blockers_open.length === 0)
     .sort((a, b) => a.priority - b.priority || a.position - b.position || a.id - b.id)[0];
   const shown = items.filter((item) => matchesFilters(item, filters));
   for (const column of board.children) {
@@ -296,7 +300,12 @@ function ask(mode, item) {
 // ---------------------------------------------------------------------------
 
 function fieldValues(source) {
-  return Object.fromEntries(FIELDS.map((name) => [name, String(source[name])]));
+  return Object.fromEntries(FIELDS.map((name) => [name, name === 'blocked_by' ? source.blocked_by.join(', ') : String(source[name])]));
+}
+
+/** The ticket numbers typed into "Blocked by": "3, #5 7" gives [3, 5, 7]. */
+function parseTicketNumbers(text) {
+  return [...new Set((text.match(/\d+/g) ?? []).map(Number))];
 }
 
 function markSelected() {
@@ -326,7 +335,7 @@ function openNewItem() {
   itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
   $('#project-field').hidden = !hasProjects();
   $('#panel-heading').textContent = 'New item';
-  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'comments-box', 'activity-box']) $(`#${id}`).hidden = true;
+  for (const id of ['status-field', 'archive-item', 'delete-item', 'review-box', 'delivery-box', 'changes-box', 'comments-box', 'activity-box', 'blocked-status']) $(`#${id}`).hidden = true;
   showPanel();
   itemForm.elements.title.focus();
 }
@@ -391,6 +400,13 @@ function renderPanel(detail) {
     : detail.status === 'Done'
       ? "This ticket's work has not been merged: it is still only on the ticket's branch."
       : "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
+
+  const blockedStatus = $('#blocked-status');
+  blockedStatus.hidden = detail.blocked_by.length === 0;
+  blockedStatus.textContent =
+    detail.blockers_open.length > 0
+      ? `Blocked: the agent will not take this ticket until ${detail.blockers_open.map((id) => `#${id}`).join(', ')} ${detail.blockers_open.length === 1 ? 'is' : 'are'} Done.`
+      : 'Not blocked any more: every ticket it waited for is Done.';
 
   // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
   $('#changes-box').hidden = !harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
@@ -1032,6 +1048,7 @@ itemForm.addEventListener('submit', async (event) => {
     priority: Number(itemForm.elements.priority.value),
     description: itemForm.elements.description.value,
     acceptance_criteria: itemForm.elements.acceptance_criteria.value,
+    blocked_by: parseTicketNumbers(itemForm.elements.blocked_by.value),
   };
   try {
     if (hasProjects()) fields.project = itemForm.elements.project.value;

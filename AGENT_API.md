@@ -74,8 +74,14 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
 ```
 
 - `200`: the item is yours and now `In Progress`.
-- `409`: someone else claimed it first, or the human moved it. Do not work on
-  it. Go back to step 1.
+- `409`: someone else claimed it first, the human moved it, or it is blocked
+  (see below). Do not work on it. Go back to step 1.
+
+The human can make an item wait for others. Such an item lists them in
+`blocked_by`, and `blockers_open` names those that are not `Done` yet. While
+`blockers_open` is not empty the item is blocked: `next` never returns it and
+a claim answers `409`. You do not need to do anything about it; it is offered
+once the items it waits for are done.
 
 Never start work on an item you have not successfully claimed.
 

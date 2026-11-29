@@ -3,6 +3,35 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-11-29 · (no ticket id) Tickets can be blocked by other tickets
+
+Requested directly by the human ("implement all of the suggestions"), so there
+is no ticket id. Fourth of ten.
+
+What changed:
+
+- Items have `blocked_by` (ids of the items they wait for, set by the human)
+  and the computed `blockers_open` (those not Done yet).
+- A blocked item is passed over by `GET /api/agent/next`, cannot be claimed
+  (409) and is not started by the harness. `todo` in `GET /api/harness` counts
+  only tickets that could be taken.
+- The server refuses unknown ids, an item blocking itself and circles (422).
+  Deleting an item removes it from the lists of others.
+- UI: a "Blocked by" field in the ticket panel and a "blocked by #n" badge on
+  the card; the "next" badge skips blocked cards.
+- Existing databases get the new column on startup.
+- API version is now 1.14.0.
+
+Files touched:
+
+- `db.js` (`blocked_by` column and `migrate`, `toItem`, `nextItem`,
+  `insertItem`, `updateItem`, `deleteItem`), `server.js` (`itemFields`,
+  `assertBlockers`, the claim route, `ready` in `createHarnessControl`)
+- `public/index.html`, `public/app.js`, `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-29 · (no ticket id) Settings and pipeline per project
 
 Requested directly by the human ("implement all of the suggestions"), so there

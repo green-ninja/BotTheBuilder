@@ -25,6 +25,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - A ticket's changes can be read on the board: the files its branch changes
   and the diff, so a ticket in Review can be reviewed without leaving the
   board.
+- A ticket can be marked as blocked by other tickets. The agent does not
+  take it until those are Done, so work that builds on other work starts from
+  a main branch that already contains it.
 - Tickets can be archived: hidden from the board and from the agent, but never
   deleted, and they can be brought back at any time.
 
