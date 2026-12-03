@@ -48,7 +48,9 @@ CREATE TABLE IF NOT EXISTS items (
   hold_kind           TEXT,
   hold_reason         TEXT,
   round_run           INTEGER NOT NULL DEFAULT 0,
-  budget_grants       INTEGER NOT NULL DEFAULT 0
+  budget_grants       INTEGER NOT NULL DEFAULT 0,
+  retries             INTEGER NOT NULL DEFAULT 0,
+  retry_at            TEXT
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -221,6 +223,12 @@ function migrate(db) {
     db.exec('ALTER TABLE items ADD COLUMN hold_reason TEXT');
     db.exec('ALTER TABLE items ADD COLUMN round_run INTEGER NOT NULL DEFAULT 0');
     db.exec('ALTER TABLE items ADD COLUMN budget_grants INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // 1.28: how often the step an item is on has been tried again after a passing failure, and when the next try is due
+  if (!itemColumns.some((column) => column.name === 'retries')) {
+    db.exec('ALTER TABLE items ADD COLUMN retries INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE items ADD COLUMN retry_at TEXT');
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -470,7 +478,7 @@ export function openDb(path = './data.db') {
         // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
         q(
           `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ?,
-                  hold_kind = NULL, hold_reason = NULL,
+                  hold_kind = NULL, hold_reason = NULL, retries = 0, retry_at = NULL,
                   assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
             WHERE id = ?`,
         ).run(to, resumeStep, now(), to, id);
@@ -497,7 +505,7 @@ export function openDb(path = './data.db') {
         `UPDATE items
             SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?,
                 round_run = (SELECT COALESCE(MAX(id), 0) FROM runs WHERE item_id = items.id AND ended_at IS NOT NULL),
-                hold_kind = NULL, hold_reason = NULL, budget_grants = 0,
+                hold_kind = NULL, hold_reason = NULL, budget_grants = 0, retries = 0, retry_at = NULL,
                 pipeline_step = ?, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
@@ -518,6 +526,7 @@ export function openDb(path = './data.db') {
       const { changes } = q(
         `UPDATE items
             SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ?, hold_kind = NULL, hold_reason = NULL,
+                retries = 0, retry_at = NULL,
                 docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
           WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`,
@@ -546,7 +555,7 @@ export function openDb(path = './data.db') {
     return tx(() => {
       const { changes } = q(
         `UPDATE items
-            SET pipeline_step = ?, pipeline_returns = pipeline_returns + ?,
+            SET pipeline_step = ?, pipeline_returns = pipeline_returns + ?, retries = 0, retry_at = NULL,
                 pipeline_unresolved = MAX(pipeline_unresolved, ?), updated_at = ?
           WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND question_at IS NULL AND COALESCE(pipeline_step, 0) = ?`,
       ).run(next, returned ? 1 : 0, unresolved ? 1 : 0, now(), id, step);
@@ -632,7 +641,7 @@ export function openDb(path = './data.db') {
   /**
    * Puts an In Progress item on hold: the harness sets it aside and works on
    * other items until the human resumes it. `kind` says what kind of reason
-   * it is ('budget'), `reason` is the sentence shown to the human, and
+   * it is ('budget', 'failed' or 'stalled'), `reason` is the sentence shown to the human, and
    * `comment`, if given, is posted on the item by `author`. One conditional
    * UPDATE; false if the item is not In Progress or is on hold already.
    */
@@ -656,10 +665,28 @@ export function openDb(path = './data.db') {
     return tx(() => {
       const item = getItem(id);
       if (!item?.hold_reason) return undefined;
-      q('UPDATE items SET hold_kind = NULL, hold_reason = NULL, budget_grants = budget_grants + ?, updated_at = ? WHERE id = ?').run(item.hold_kind === 'budget' ? 1 : 0, now(), id);
+      q('UPDATE items SET hold_kind = NULL, hold_reason = NULL, retries = 0, retry_at = NULL, budget_grants = budget_grants + ?, updated_at = ? WHERE id = ?').run(
+        item.hold_kind === 'budget' ? 1 : 0,
+        now(),
+        id,
+      );
       logActivity(id, actor, 'edited', { detail: `taken off hold (${item.hold_kind})` });
       return getItem(id);
     });
+  }
+
+  /**
+   * Notes that the step an In Progress item is on failed in a way that may
+   * pass (the model provider had trouble) and is to be tried again at `at`.
+   * Returns false if the item is not In Progress or is on hold.
+   */
+  function scheduleRetry(id, at) {
+    return q("UPDATE items SET retries = retries + 1, retry_at = ? WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND hold_reason IS NULL").run(at, id).changes > 0;
+  }
+
+  /** Forgets every pause before a retry: the human wants work to go on now. */
+  function clearRetryTimes() {
+    q('UPDATE items SET retry_at = NULL WHERE retry_at IS NOT NULL').run();
   }
 
   // --- Attachments ----------------------------------------------------------
@@ -772,6 +799,11 @@ export function openDb(path = './data.db') {
   /** What all harness runs that started at or after `since` (an ISO time) have used. */
   function spendSince(since) {
     return { ...q(`SELECT ${SPEND} FROM runs WHERE started_at >= ?`).get(since) };
+  }
+
+  /** The newest `count` runs that have ended, newest first, without their output. */
+  function lastEndedRuns(count) {
+    return q(`SELECT ${RUN_COLUMNS} FROM runs WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT ?`).all(count).map(toRun);
   }
 
   /** The runs that have not ended yet, oldest first: one per harness container that is at work. */
@@ -914,6 +946,9 @@ export function openDb(path = './data.db') {
     spendSince,
     holdItem,
     resumeItem,
+    scheduleRetry,
+    clearRetryTimes,
+    lastEndedRuns,
     openRuns,
     finishRun,
     getRunLog,

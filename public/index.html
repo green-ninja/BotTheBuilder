@@ -282,6 +282,29 @@
         </div>
         <p id="settings-budget-hint" class="hint"></p>
       </fieldset>
+      <fieldset class="budgets">
+        <legend>When something goes wrong, or needs you</legend>
+        <label>Try a step again by itself when the model provider had trouble, this many times
+          <input name="retry_limit" type="number" min="0" max="5" step="1" required>
+        </label>
+        <p class="hint">Too many requests, an overloaded service, no connection: such failures usually pass. The
+          harness waits (1 minute, then 5, 15, 30 and 60) and tries the step again. After that many tries, and after
+          any other failure, the ticket is put on hold and the harness goes on with other tickets. 0 means never.</p>
+        <label>Send a message to this address when a ticket needs me
+          <input name="notify_url" type="url" placeholder="https://… (an address that takes a JSON POST)" autocomplete="off" spellcheck="false">
+        </label>
+        <p id="settings-notify-status" class="hint"></p>
+        <div class="checks">
+          <label class="check"><input type="checkbox" name="notify_question"> an agent asks me a question</label>
+          <label class="check"><input type="checkbox" name="notify_review"> a ticket is ready for review</label>
+          <label class="check"><input type="checkbox" name="notify_hold"> a ticket was put on hold</label>
+          <label class="check"><input type="checkbox" name="notify_stopped"> the harness stopped</label>
+        </div>
+        <div class="actions">
+          <button type="button" id="settings-notify-test">Send a test message</button>
+          <button type="button" id="settings-notify-browser"></button>
+        </div>
+      </fieldset>
       <label>Images attached to tickets
         <select name="images">
           <option value="auto">Show them to the model if it can see images (automatic)</option>

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.27.0",
+    "version": "1.28.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.27.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.28.0" }, "paths": {} } } }
           }
         }
       }
@@ -886,6 +886,18 @@
         }
       }
     },
+    "/api/harness/notify-test": {
+      "post": {
+        "tags": ["Harness"],
+        "summary": "Send a test notification",
+        "description": "Sends a message to the notification address of the harness settings now, whatever events are switched on, and says whether it was accepted. A notification is an HTTP POST with a JSON body: `event` (question, review, hold, stopped, or test), `title`, `message`, `text` (the message with the product name in front, which is the field chat services read) and `ticket` (id, title and project, or null). No request body.",
+        "responses": {
+          "200": { "description": "The address accepted the message", "content": { "application/json": { "schema": { "type": "object", "properties": { "sent": { "type": "boolean" } } }, "example": { "sent": true } } } },
+          "409": { "description": "No notification address is set", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "No notification address is set. Enter one in the settings and save first." } } } },
+          "502": { "description": "The address did not accept the message in time", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The notification could not be sent: HTTP 404" } } } }
+        }
+      }
+    },
     "/api/harness/logs": {
       "get": {
         "tags": ["Harness"],
@@ -1401,8 +1413,10 @@
           "blocked_by": { "type": "array", "items": { "type": "integer" }, "description": "Ids of the items this item waits for. While one of them is not Done, no agent may take this item. Set by the human" },
           "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that are not Done yet. Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" },
           "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
-          "hold_kind": { "type": ["string", "null"], "enum": ["budget", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
+          "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
           "hold_reason": { "type": ["string", "null"], "description": "The reason in words, for example how much of the budget was used" },
+          "retries": { "type": "integer", "description": "How often the step the item is on has been tried again by itself after a failure that may pass. Reset when the step is done" },
+          "retry_at": { "type": ["string", "null"], "format": "date-time", "description": "When the next such try is due; nothing is started before then" },
           "budget_grants": { "type": "integer", "description": "How often the human has resumed the item after it used up its budget, since it was last claimed. Each time allows the budget per ticket once more" },
           "round_run": { "type": "integer", "description": "Internal: the id of the item's last harness run that had ended when it was last claimed. The budget per ticket counts the runs after that one" },
           "resume_step": { "type": ["integer", "null"], "description": "For an item in To Do: the index of the pipeline step it starts at when it is claimed next, if the human chose one when sending it back (`restart_step` of the move). null: it starts at the first step. Cleared by the claim and by any other move" },
@@ -1484,11 +1498,14 @@
         "required": ["configured", "state", "auto_start", "held", "todo", "pipeline"],
         "properties": {
           "configured": { "type": "boolean", "description": "false if this server runs without a launcher (LAUNCHER_URL is not set)" },
-          "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, the configured local LLM server cannot be used right now, or the budget for 24 hours is used up (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
+          "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "waiting", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, or the configured local LLM server cannot be used right now (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. waiting: nothing is wrong, but nothing is started for now, and it passes by itself: the budget for 24 hours is used up, or the model provider had trouble and the pause before the next try is not over (see detail). idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
           "auto_start": { "type": "boolean", "description": "Whether the harness is started automatically when To Do has tickets" },
-          "held": { "type": "boolean", "description": "true after an error or a manual stop: no automatic start until POST /api/harness/start" },
+          "held": { "type": "boolean", "description": "true while nothing is started automatically, until POST /api/harness/start: after a manual stop, after a harness container ended with an error that is not one ticket's (a configuration problem, exit code 2), or after three runs in a row have failed (`held_reason`). An ordinary failure of a step does not hold the harness: its ticket is put on hold instead" },
+          "held_reason": { "type": ["string", "null"], "description": "Set when everything is held because the last three harness runs all failed" },
+          "retrying": { "type": "array", "description": "The In Progress items whose step failed because the model provider had trouble and will be tried again by itself: id, title, project, retry_at (when) and retries (how often it has been tried again so far)", "items": { "type": "object" } },
+          "notify_error": { "type": ["string", "null"], "description": "Why the last notification could not be sent; null if it was, or none was due" },
           "todo": { "type": "integer", "description": "Tickets in To Do that could be taken now: not archived and not blocked by a ticket that is not Done" },
-          "exit_code": { "type": ["integer", "null"], "description": "For state exited. 0: its pipeline step was completed, or there was nothing to do. 1: the step failed (the ticket stays In Progress at that step, with a comment). 2: configuration problem. 137 or 143: stopped" },
+          "exit_code": { "type": ["integer", "null"], "description": "For state exited. 0: its pipeline step was completed, or there was nothing to do. 1: the step failed (the ticket stays In Progress at that step, with a comment, and is put on hold). 2: configuration problem. 3: the step failed because the model provider had trouble; it is tried again after a pause. 137 or 143: stopped" },
           "stopped": { "type": "boolean", "description": "true if the harness was stopped with POST /api/harness/stop" },
           "detail": { "type": ["string", "null"], "description": "More about the state: what a start is doing, why it failed, or what is missing" },
           "started_at": { "type": ["string", "null"], "description": "When the current or last harness container started" },
@@ -1575,6 +1592,9 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "How often a step is tried again by itself when it failed because the model provider had trouble (rate limit, overload, no connection). The waits are 1, 5, 15, 30 and 60 minutes. After that many tries the ticket is put on hold. Default 2; 0: never" },
+          "notify_url_set": { "type": "boolean", "description": "Whether a notification address is stored. The address itself is never returned: whoever has it can post there" },
+          "notify_events": { "type": "array", "items": { "type": "string", "enum": ["question", "review", "hold", "stopped"] }, "description": "What a notification is sent for. question: an agent asks the human a question. review: a ticket was submitted for review. hold: a ticket was put on hold. stopped: the harness holds everything (not after a stop by the human). Default: all four" },
           "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets the harness works on at the same time, each in a harness container of its own. Default 1: one ticket after the other" },
           "max_parallel_limit": { "type": "integer", "description": "The highest value max_parallel can take here: how many harness containers the launcher runs at most (HARNESS_MAX_PARALLEL in .env, default 8)" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether the images attached to a ticket are given to the model. auto: to a hosted model (Aider leaves them out if the model does not accept images) and to a local model that the LLM server reports as accepting images (`llm.vision`). on: also to a local model the server does not report as such. off: never. Videos are never passed on" },
@@ -1766,6 +1786,9 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "See the same field in the answer" },
+          "notify_url": { "type": ["string", "null"], "description": "Where notifications are sent: an http or https address that takes a JSON POST (see POST /api/harness/notify-test for the body). Empty or null: none. Write-only" },
+          "notify_events": { "type": "array", "items": { "type": "string", "enum": ["question", "review", "hold", "stopped"] }, "description": "Which events to send" },
           "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets to work on at the same time; at most max_parallel_limit (422 otherwise). Lowering it stops nothing that is running" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether attached images are given to the model; see the same field in the answer" },
           "merge_on_done": { "type": "boolean", "description": "Merge an item's branch into the base branch when it is moved to Done" },

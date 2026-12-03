@@ -280,6 +280,8 @@ The other fields are optional:
 | --- | --- |
 | Coding tool | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
 | Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
+| Try a step again by itself... | How often a step is repeated without you when the model provider had trouble. See "When a step fails" below. |
+| Send a message to this address... | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
 | Tickets worked on at the same time | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
 | Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
@@ -542,7 +544,7 @@ that says so; switch to another branch and press **Start**.
 | Control | What it does |
 | --- | --- |
 | **Auto-start** | Ticked (the default): a harness starts by itself for each ticket in To Do. Unticked: tickets wait until you press Start, and each press does one ticket. |
-| **Start** | Starts a harness now, for one pipeline step. Also the way to continue after it stopped with an error or after you stopped it; the step it stopped on is tried again. |
+| **Start** | Starts a harness now, for one pipeline step. Also the way to continue after you stopped it, after it stopped altogether with an error, and when you do not want to wait for a pause to end. A ticket that is on hold is continued with **Resume** in the ticket, not with Start. |
 | **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
 | **Pipeline** | Opens the pipeline editor: the steps every ticket goes through. |
 | **Settings** | Opens the harness settings: repository, model, API keys and the optional fields above. |
@@ -550,8 +552,9 @@ that says so; switch to another branch and press **Start**.
 
 Whenever tickets are waiting in To Do but will not be picked up by
 themselves, a yellow line under the top bar says why and what to do: the
-harness is not set up, it stopped with an error, you stopped it, or
-Auto-start is off.
+harness is not set up, it stopped with an error, you stopped it, it is
+waiting, or Auto-start is off. The same line names tickets that wait for
+your answer and tickets that are on hold.
 
 Once you have read it you can close the line with the **×** at its right end.
 
@@ -575,29 +578,65 @@ The status text tells you where things stand:
 | starting… | Being started. The very first time this can take minutes. |
 | running | Working on a ticket. |
 | stopped by you | You pressed Stop. It stays stopped until you press Start. |
-| stopped with an error | Something went wrong (see below). It stays stopped until you press Start. |
+| stopped with an error | Something is wrong with the setup, or three runs in a row failed (see below). It stays stopped until you press Start. |
+| waiting | Nothing is wrong: the budget for 24 hours is used up, or the model provider had trouble and the harness is pausing before it tries again. It goes on by itself. |
 | not set up | No repository is chosen yet, the chosen one can no longer be used, or your local LLM server is not answering. The yellow line says which. For the first two press **Settings**; for the last, start your LLM server and the harness carries on by itself. |
 | launcher unreachable | The part that starts the harness is not running. |
 
-### When the harness stops with an error
+### When a step fails
 
-The harness stops, instead of carrying on, when a step fails: Aider fails or
-takes too long, the model gets stuck repeating the same lines or writes
-without end, a report step ends without an answer, or the first code step
-finishes without changing anything. It then:
+A step fails when the coding tool fails or takes too long, the model gets
+stuck repeating the same lines or writes without end, a report step ends
+without an answer, or the first code step finishes without changing anything.
+The harness then:
 
 - leaves the ticket In Progress, at the step that failed,
-- adds a comment to the ticket that says what happened, with Aider's last
-  output,
-- waits for you. It will not start again by itself.
+- adds a comment to the ticket that says what happened, with the last output,
+- puts the ticket **on hold**: the card gets an "on hold" badge and the
+  yellow line names it,
+- and goes on with the other tickets.
 
-Open the ticket and read the comment. Then either fix the cause (for example a
-wrong API key), or add a comment with guidance, and press **Start**: the step
-that failed is tried again, and the steps already done are kept. Or drag the ticket away (back to To Do or Backlog) if Aider should not
-work on it.
+Open the ticket and read the comment. Then either fix the cause, or add a
+comment with guidance, and press **Resume**: the step that failed is tried
+again, and the steps already done are kept. Or drag the ticket away (back to
+To Do or Backlog) if the agent should not work on it.
 
 This is deliberate: a ticket that cannot be done is never retried over and
-over while you are away.
+over while you are away, and it does not keep the others from being done.
+
+Some failures are nobody's fault and pass by themselves: the model provider
+is overloaded, you have sent too many requests in a minute, the connection
+dropped. The harness recognises these, waits, and tries the step again by
+itself: after one minute, then after five, fifteen, thirty and sixty. The
+status says "waiting" and until when; nothing else is started meanwhile.
+How often it tries is the setting "Try a step again by itself..." (2 unless
+you change it; 0 switches it off). Press **Start** if you do not want to
+wait. When the tries are used up, the ticket is put on hold like any other
+failed one.
+
+The harness stops altogether, until you press **Start**, in three cases: you
+pressed **Stop**; the setup is wrong (the status says "stopped with an
+error", and **Log** shows why); or three runs in a row have failed, which
+usually means the model or a key is wrong rather than the tickets. The
+yellow line says which.
+
+### Being told when you are needed
+
+You do not have to watch the board. In **Settings**, under "When something
+goes wrong, or needs you":
+
+- **A message to an address of yours.** Enter an address that accepts a
+  message (many chat and notification services give you one, often called an
+  "incoming webhook") and tick what you want to hear about: a question from
+  the agent, a ticket ready for review, a ticket put on hold, the harness
+  having stopped. **Send a test message** tells you whether it arrives. The
+  address is kept like a key and never shown again; type a new one to replace
+  it, or a single `-` to remove it. The message contains the ticket's number
+  and title and what happened, nothing else.
+- **A notification in this browser.** Press **Notify me in this browser** and
+  allow it when the browser asks. You then get a notification on this
+  computer for the same events, as long as the board is open in a tab, also
+  when you are in another window.
 
 ### Seeing where the time goes
 
@@ -926,7 +965,9 @@ Add a comment that explains why.
 | A red message says a rejection requires a comment | You moved a card from Review to To Do without text. Do it again and fill in the comment. |
 | The agent never picks up a card | Is the card in To Do (not Backlog)? Is the agent running, and does it have the right token and address? Is another card ahead of it (look for the `next` badge)? |
 | The agent reports "401" or "invalid token" | The agent's token does not match. The README explains where to find the current token. |
-| Harness says "stopped with an error" | Open the ticket that is In Progress and read the last comment, or press **Log**. Fix the cause, then press **Start**. |
+| A card says "on hold" | Open it: the note above the comments says why (a failed step, a used-up budget, a run that got nowhere). Read the last comment, put right what you can, and press **Resume**. |
+| Harness says "stopped with an error" | Read the yellow line and press **Log**. Either the setup is wrong (a repository or branch that is not there), or three runs in a row failed, which points at the model or an API key. Fix the cause, then press **Start**. |
+| Harness says "waiting" | Nothing to do: it goes on by itself when the pause or the 24 hours are over. **Start** ends a pause before a retry at once; a used-up daily budget has to be raised in **Settings**. |
 | Creating a repository fails with "Permission denied" | The folder could not be written with the user the harness runs as. This can happen on Linux; the README explains the `HARNESS_USER` setting. |
 | I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back with **Project** in the top bar. The number next to each project says how many open tickets it has. |
 | A ticket is in the wrong project | Open it, choose the right **Project** and save. |
@@ -945,7 +986,7 @@ Add a comment that explains why.
 | I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge the ticket's branch now**. |
 | A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: answer OK when the board offers to send the ticket back to the agent. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
-| The yellow line says the last run "ended without making progress" | A harness finished without completing its step, so it was not started again. Press **Log** to see what happened, then **Start**. |
+| A ticket is on hold because a run "ended without making progress" | A harness finished without completing its step, so it was not started again for that ticket. Open the ticket, press **Log** on its last harness run to see what happened, then **Resume**. |
 | A ticket keeps going back and forth between two steps | A step keeps finding its requirements unmet. It stops by itself when the send-back limit is used up, and the ticket then reaches Review marked "not all steps satisfied". To stop it sooner press **Stop**, read the latest "sent back" comment, and either add a comment with guidance and press **Start**, or loosen that step's requirement in **Pipeline**. |
 | A card in Review says "not all steps satisfied" | The send-back limit was used up before every step was satisfied. Open the card and read the comment marked "NOT SATISFIED". Reject the ticket with guidance, or raise the limit in **Pipeline** if more rounds would help. |
 | A step never sends anything back although it should | Say in that step's instructions exactly what must be true and that the ticket is to be sent back otherwise. Also check that "How often a ticket may be sent back a step" in **Pipeline** is not 0. |

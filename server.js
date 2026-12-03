@@ -26,6 +26,16 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME = 120;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// How long the harness waits before it tries a step again that failed because the model provider had trouble:
+// after the first such failure, the second, and so on.
+const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
+const MAX_RETRY_LIMIT = RETRY_DELAYS_MS.length;
+const TRANSIENT_EXIT = 3; // the exit code with which harness.py says "this may pass"
+const CONFIG_EXIT = 2; // and "the setup is wrong", which no other ticket would survive either
+const BREAKER_RUNS = 3; // this many failed runs in a row stop everything: something is wrong beyond one ticket
+// What the human can be told about through the notification address.
+export const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
+const NOTIFY_TIMEOUT_MS = 5000;
 const MAX_BUDGET_USD = 1_000_000;
 const MAX_TOKENS = 1e12;
 
@@ -765,6 +775,9 @@ const HARNESS_DEFAULTS = {
   budget_ticket_tokens: 0,
   budget_day_usd: 0,
   budget_day_tokens: 0,
+  retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
+  notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
+  notify_events: NOTIFY_EVENTS, // which events are worth a message
   merge_on_done: true, // moving a ticket to Done merges its branch into the base branch
   images: 'auto', // whether images attached to tickets are given to the model: auto, on or off (see imageEnv)
   variables: {}, // provider keys and endpoints, and any other AIDER_* option
@@ -819,6 +832,20 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
     }
     next.max_parallel = body.max_parallel;
   }
+  if (body.retry_limit !== undefined) {
+    if (!Number.isInteger(body.retry_limit) || body.retry_limit < 0 || body.retry_limit > MAX_RETRY_LIMIT) throw new HttpError(422, `retry_limit must be a whole number from 0 (never try again by itself) to ${MAX_RETRY_LIMIT}`);
+    next.retry_limit = body.retry_limit;
+  }
+  if (body.notify_url !== undefined) {
+    const address = body.notify_url === null ? '' : singleLine(body.notify_url, 'notify_url', 2000);
+    const parsed = address ? URL.parse(address) : null;
+    if (address && (!parsed || !['http:', 'https:'].includes(parsed.protocol))) throw new HttpError(422, 'notify_url must be an http or https address (or empty, for no notifications)');
+    next.notify_url = address;
+  }
+  if (body.notify_events !== undefined) {
+    if (!Array.isArray(body.notify_events) || body.notify_events.some((event) => !NOTIFY_EVENTS.includes(event))) throw new HttpError(422, `notify_events must be a list of: ${NOTIFY_EVENTS.join(', ')}`);
+    next.notify_events = NOTIFY_EVENTS.filter((event) => body.notify_events.includes(event));
+  }
   for (const name of ['budget_ticket_usd', 'budget_day_usd']) {
     if (body[name] === undefined) continue;
     if (typeof body[name] !== 'number' || !Number.isFinite(body[name]) || body[name] < 0 || body[name] > MAX_BUDGET_USD) throw new HttpError(422, `${name} must be an amount in US dollars from 0 (no limit) to ${MAX_BUDGET_USD}`);
@@ -870,6 +897,12 @@ export function overBudget(spent, usdLimit, tokenLimit) {
   return null;
 }
 
+/** Sends one notification: a JSON POST to the address the human gave. Throws if it is not accepted in time. */
+export async function postNotification(url, payload) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
 /** The environment the stored settings add to the harness container. */
 export function harnessEnv(config) {
   return {
@@ -896,7 +929,7 @@ export function harnessEnv(config) {
  * launcher (`launcher` is undefined) the feature is off and the actions
  * answer 409.
  */
-export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '' }) {
+export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '', notifier = postNotification }) {
   let last = { state: 'unknown' }; // the launcher's answer; until the first tick has asked, nothing is known
   const lastStart = new Map(); // slot -> when a harness was last started in it
   let refusal = null; // why the launcher refused the last start; cleared by new settings or a manual start
@@ -909,7 +942,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   const launched = new Map(); // ticket id -> { key, slot }: what the last automatic start for it was meant to work on (see workKey)
   let stalled = null; // set when a harness run ended cleanly but nothing moved forward
-  const acknowledged = new Map(); // slot -> the failed run in it that the human has seen and answered by pressing Start
+  const acknowledged = new Map(); // slot -> the failed run in it that needs no attention any more: its ticket was set aside, or the human pressed Start
+  let breakerSeen = 0; // the newest failed run the human has answered by pressing Start (see breaker)
+  let notifyError = null; // why the last notification could not be sent
+  let saidStopped = false; // whether the human has been told that the harness is held
 
   // --- The harness containers ("slots") ---------------------------------------
 
@@ -923,7 +959,20 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // everything stopped until the human presses Start. This keeps a failing
   // ticket from being retried (and paid for) in a loop.
   const holding = (slot) => failed(slot) && acknowledged.get(slot.slot) !== signature(slot);
-  const held = () => slots().some(holding);
+  /**
+   * A failure is normally one ticket's problem: the ticket is set aside and
+   * the others go on. But when run after run fails, on whatever ticket,
+   * something else is wrong (the model, a key, the setup), and going on would
+   * only spend more on it. The last few runs having all failed for good holds
+   * everything until the human presses Start. Failures that may pass are not
+   * counted; they have their own way of waiting.
+   */
+  function breaker() {
+    const recent = db.lastEndedRuns(BREAKER_RUNS);
+    const tripped = recent.length === BREAKER_RUNS && recent[0].id > breakerSeen && recent.every((run) => run.outcome === 'failed' && run.exit_code !== TRANSIENT_EXIT);
+    return tripped ? `The last ${BREAKER_RUNS} harness runs all failed, so nothing more is started. Look at the tickets that are on hold and at the settings (model, API key), then press Start.` : null;
+  }
+  const held = () => slots().some(holding) || breaker() !== null;
   // How many tickets may be worked on at the same time: the setting, within what the launcher can run.
   const maxParallel = () => Math.max(1, Math.min(loadConfig().max_parallel, last.max_slots ?? (slots().length || 1)));
   // The slot the outside world is told about when it asks for "the" harness:
@@ -1045,7 +1094,18 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // What keeps a free harness from being started: a start the launcher refused,
   // a run that got nowhere, tickets without a project, or a local LLM server
   // that cannot be used right now.
-  const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? dayBudget() ?? null;
+  const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? null;
+  /**
+   * The step of a ticket failed because the model provider had trouble, and
+   * the time to try again has not come. Provider trouble is everybody's, so
+   * nothing is started meanwhile, for any ticket.
+   */
+  function cooling() {
+    const until = db.listItems({ status: 'In Progress' }).map((item) => item.retry_at).filter((at) => at && Date.parse(at) > now()).sort().at(-1);
+    return until ? `The model provider had trouble, so the harness is waiting before it tries again, until ${until.slice(11, 16)} UTC. Press Start to try at once.` : null;
+  }
+  // What makes the harness wait although nothing is wrong with the setup. Both pass by themselves.
+  const pause = () => dayBudget() ?? cooling();
 
   /** Why nothing more may be started today, if the budget for 24 hours is used up; else null. */
   function dayBudget() {
@@ -1067,9 +1127,75 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const times = 1 + item.budget_grants;
     const over = overBudget(db.itemSpend(itemId).round, config.budget_ticket_usd * times, config.budget_ticket_tokens * times);
     if (!over) return;
-    db.holdItem(itemId, 'budget', `Its budget is used up: ${over}.`, {
+    const held = db.holdItem(itemId, 'budget', `Its budget is used up: ${over}.`, {
       comment: `**On hold: the budget of this ticket is used up** (${over} since it was taken).\n\nThe harness has set the ticket aside and goes on with other tickets. Press **Resume** in the ticket to let it have the same budget once more, or move the ticket yourself. The budget per ticket is set in the harness settings.`,
     });
+    if (held) notify('hold', item, `Ticket #${item.id} is on hold. Its budget is used up: ${over}.`);
+  }
+
+  /**
+   * Tells the human, through the address in the settings, that something
+   * needs them. `event` is one of NOTIFY_EVENTS. Never throws and is not
+   * waited for: a notification that cannot be sent must not hold up work.
+   */
+  function notify(event, item, message) {
+    const config = loadConfig();
+    if (!config.notify_url || !config.notify_events.includes(event)) return Promise.resolve(false);
+    const ticket = item ? { id: item.id, title: item.title, project: item.project } : null;
+    // `text` is what chat services read from such a message; the other fields are for anything that wants to tell events apart.
+    const payload = { event, title: 'BotTheBuilder', message, text: `BotTheBuilder: ${message}`, ticket };
+    return Promise.resolve()
+      .then(() => notifier(config.notify_url, payload))
+      .then(() => {
+        notifyError = null;
+        return true;
+      })
+      .catch((err) => {
+        notifyError = `The last notification could not be sent: ${err.cause?.code ?? err.message}`;
+        return false;
+      });
+  }
+
+  /** Sends a notification now, whatever events are switched on, and says whether it arrived. */
+  async function testNotification() {
+    const config = loadConfig();
+    if (!config.notify_url) throw new HttpError(409, 'No notification address is set. Enter one in the settings and save first.');
+    try {
+      await notifier(config.notify_url, { event: 'test', title: 'BotTheBuilder', message: 'This is a test. Notifications from your board arrive here.', text: 'BotTheBuilder: This is a test. Notifications from your board arrive here.', ticket: null });
+      notifyError = null;
+    } catch (err) {
+      throw new HttpError(502, `The notification could not be sent: ${err.cause?.code ?? err.message}`);
+    }
+    return { sent: true };
+  }
+
+  /**
+   * After a run has ended and been recorded: decides what its failure means.
+   * A failure that may pass (the model provider had trouble) is tried again
+   * after a pause, a limited number of times. Any other failure of a ticket
+   * the harness holds, and a run that ended cleanly without moving its ticket
+   * on, sets that ticket aside (on hold) so that the others can go on. What
+   * cannot be pinned on a ticket (a configuration problem, a stop by the
+   * human, a container that did not come up) holds everything, as `held`.
+   */
+  function settle(run, slot, outcome) {
+    const item = db.getItem(run.item_id);
+    const mine = item && item.status === 'In Progress' && item.claimed_by === last.agent && !item.hold_reason;
+    if (!mine || slot?.state !== 'exited' || slot.exit_code === CONFIG_EXIT) return;
+    const { steps } = loadPipeline(db, item.project);
+    const step = `step ${run.step + 1}${steps[run.step] ? ` (${steps[run.step].name})` : ''}`;
+    let done = false;
+    if (outcome === 'failed' && slot.exit_code === TRANSIENT_EXIT && item.retries < loadConfig().retry_limit) {
+      done = db.scheduleRetry(item.id, new Date(now() + RETRY_DELAYS_MS[Math.min(item.retries, RETRY_DELAYS_MS.length - 1)]).toISOString());
+    } else if (outcome === 'failed' || outcome === 'no_progress') {
+      let reason = `Its ${step} failed. The last comment on the ticket says why.`;
+      if (outcome === 'no_progress') reason = `The harness run for its ${step} ended without making progress. The log of that run may say why.`;
+      else if (slot.exit_code === TRANSIENT_EXIT) reason = `The model provider kept failing: its ${step} was tried ${item.retries + 1} times.`;
+      done = db.holdItem(item.id, outcome === 'failed' ? 'failed' : 'stalled', reason);
+      if (done) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
+    }
+    // The run is dealt with: its container needs nobody's attention, and its slot can be used again.
+    if (done && failed(slot)) acknowledged.set(slot.slot, signature(slot));
   }
 
   /** The budgets and what has been used of the daily one, for display. */
@@ -1097,7 +1223,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     // What is said about "the" harness is said about one of its containers; the launcher's list is not passed on.
     const { slots: all, max_slots: maxSlots, ...shared } = last;
     const { slot: shown, ticket, ...state } = focus() ?? {};
-    const blocked = reachable() && !slots().some(active) && !held() ? missing() : null;
+    const idle = reachable() && !slots().some(active) && !held();
+    const blocked = idle ? missing() : null;
+    // Waiting for something that passes by itself: the daily budget, or the pause before a retry.
+    const paused = idle && !blocked ? pause() : null;
     const working = workers().map(workerView);
     return {
       configured: true,
@@ -1107,6 +1236,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       ...shared,
       ...state,
       ...(blocked ? { state: 'needs_config', detail: blocked } : {}),
+      ...(paused ? { state: 'waiting', detail: paused } : {}),
+      // Why everything is held, when it is not one container's failure: run after run has failed.
+      held_reason: breaker(),
       project: currentProject(),
       llm: llmView(),
       max_parallel: loadConfig().max_parallel,
@@ -1116,7 +1248,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       pipeline: pipelineView(),
       questions: questions(),
       holds: holds(),
+      // The tickets that wait for the human's review, in all projects.
+      reviews: db.listItems({ status: 'Review' }).map((item) => ({ id: item.id, title: item.title, project: item.project })),
+      // The tickets whose step failed in a passing way and is tried again by itself, with when.
+      retrying: db
+        .listItems({ status: 'In Progress' })
+        .filter((item) => item.retry_at && Date.parse(item.retry_at) > now() && !item.hold_reason)
+        .map((item) => ({ id: item.id, title: item.title, project: item.project, retry_at: item.retry_at, retries: item.retries })),
       budget: budgetView(),
+      notify_error: notifyError,
     };
   }
 
@@ -1195,12 +1335,14 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       }
       const finished = Date.parse(slot?.finished_at ?? '');
       const ended = Number.isNaN(finished) || finished < Date.parse(run.started_at) ? now() : finished;
+      const outcome = runOutcome(run, db.getItem(run.item_id), slot);
       db.finishRun(run.id, {
         ended_at: new Date(ended).toISOString(),
         exit_code: slot?.state === 'exited' ? slot.exit_code : null,
-        outcome: runOutcome(run, db.getItem(run.item_id), slot),
+        outcome,
         log,
       });
+      settle(run, slot, outcome);
       checkTicketBudget(run.item_id);
     }
   }
@@ -1236,7 +1378,14 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     await recordRuns();
     await checkLlm();
     // Work to do: tickets in To Do (of any project), or the next pipeline step of a ticket the harness is on.
-    const planned = reachable() && !held() && !missing() && autoStart() ? assignments() : [];
+    // The human is told once when the harness holds everything for a reason other than their own Stop.
+    const stuck = held() && !slots().some((slot) => holding(slot) && slot.stopped);
+    if (stuck && !saidStopped) {
+      const culprit = slots().find(holding);
+      notify('stopped', null, breaker() ?? `The harness stopped with an error (exit code ${culprit?.exit_code}) and will not start again by itself. Check the board, then press Start.`);
+    }
+    saidStopped = stuck;
+    const planned = reachable() && !held() && !missing() && !pause() && autoStart() ? assignments() : [];
     if (planned.length === 0) return view();
     for (const { item } of planned) {
       const before = launched.get(item.id);
@@ -1270,9 +1419,19 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       if (llm?.problem) throw new HttpError(409, llm.problem);
       const atWork = slots().some(active);
       if (!atWork && !held() && missing()) throw new HttpError(409, missing());
-      if (!atWork && queue().length === 0) throw new HttpError(409, 'There is no ticket to work on: nothing is in To Do, and no ticket is part-way through the pipeline.');
+      // The budget for 24 hours is a limit the human set; Start does not go past it.
+      const spent = dayBudget();
+      if (spent) throw new HttpError(409, spent);
+      if (!atWork && queue().length === 0) {
+        const set = holds().length;
+        const aside = set ? ` ${set === 1 ? 'One ticket is' : `${set} tickets are`} on hold: open ${set === 1 ? 'it' : 'each'} and press Resume to have the harness go on with it.` : '';
+        throw new HttpError(409, `There is no ticket to work on: nothing is in To Do, and no ticket is part-way through the pipeline.${aside}`);
+      }
       // Pressing Start is the human's answer to every harness that stopped: they are no reason to hold back any more.
+      // The same goes for a row of failed runs, and for the pause before a retry.
       for (const slot of slots()) if (failed(slot)) acknowledged.set(slot.slot, signature(slot));
+      breakerSeen = db.lastEndedRuns(1)[0]?.id ?? 0;
+      db.clearRetryTimes();
       // Harness containers that are running are left alone; this starts what there is room for beside them.
       await launchAll(assignments({ manual: true }), { remember: false });
     }
@@ -1340,6 +1499,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       budget_ticket_tokens: config.budget_ticket_tokens,
       budget_day_usd: config.budget_day_usd,
       budget_day_tokens: config.budget_day_tokens,
+      retry_limit: config.retry_limit,
+      // The address itself is a credential (whoever has it can post there): only whether one is set is told.
+      notify_url_set: Boolean(config.notify_url),
+      notify_events: config.notify_events,
       merge_on_done: config.merge_on_done,
       images: config.images,
       variables: Object.keys(config.variables)
@@ -1450,7 +1613,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  return { view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
+  // The human has resumed an item: whatever its last run did, the next one is wanted and is not "the same work again".
+  const forget = (itemId) => launched.delete(itemId);
+
+  return { notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,6 +1824,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const item = existingItem(req);
     const resumed = db.resumeItem(item.id);
     if (!resumed) throw new HttpError(409, `Item #${item.id} is not on hold.`);
+    harness.forget(item.id);
     res.json(resumed);
   });
 
@@ -1771,6 +1938,10 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.post('/api/harness/repos', async (req, res) => {
     res.status(201).json(await harness.createRepo(bodyOf(req)));
+  });
+
+  app.post('/api/harness/notify-test', async (req, res) => {
+    res.json(await harness.testNotification());
   });
 
   app.get('/api/harness/pipeline', (req, res) => {
@@ -1891,6 +2062,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       throw new HttpError(409, `Item #${item.id} is no longer "In Progress".`);
     }
     db.noteRunOutcome(item.id, 'question');
+    harness.notify('question', item, `Ticket #${item.id} "${item.title}" needs your answer: ${question.slice(0, 300)}`);
     res.json(db.getItemDetail(item.id));
   });
 
@@ -1967,6 +2139,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     // Note that an agent's work is waiting on this ticket's branch, in its project's repository.
     db.recordWork(item.id, item.project);
     db.noteRunOutcome(item.id, 'done');
+    harness.notify('review', item, `Ticket #${item.id} "${item.title}" is ready for your review.`);
     res.json(db.getItemDetail(item.id));
   });
 

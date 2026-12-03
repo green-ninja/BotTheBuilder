@@ -56,7 +56,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `runs.model` (1.24); add `runs.slot` (1.25); add `runs.tool` (1.26); add
 `runs.tokens_sent`, `runs.tokens_received` and `runs.cost_usd`, and
 `items.hold_kind`, `items.hold_reason`, `items.round_run` and
-`items.budget_grants` (1.27).
+`items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
+(1.28).
 
 ### `items`
 
@@ -87,6 +88,7 @@ from the claiming agent or the activity log, and `runs.agent` and
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
 | `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
 | `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
+| `retries`, `retry_at` | INTEGER, TEXT | NOT NULL DEFAULT 0; nullable | How often the step the item is on has been tried again after a failure that may pass, and when the next try is due. Reset by a completed step, a claim, a move and a resume |
 | `budget_grants` | INTEGER | NOT NULL DEFAULT 0 | How often the human resumed the item after its budget was used up, since the last claim |
 
 Index: `items_by_column (status, position)`.
@@ -183,7 +185,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit), `retry_limit` (default 2), `notify_url` (a credential: stored, never returned) and `notify_events`, and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -367,6 +369,57 @@ one ticket itself from `runs` in the item detail.
   with the reason, nothing is started, and Start answers 409. It is computed
   on every tick, so work resumes by itself.
 - Both checks happen between runs. A run under way is not interrupted.
+
+### Failures, retries and notifications
+
+`harness.py` says with its exit code what kind of failure a run ended in, and
+the supervisor acts on it in `settle`, once the run is recorded:
+
+| Exit | Meaning | What follows |
+| --- | --- | --- |
+| 0, step not completed | the run got nowhere (`no_progress`) | the item is put on hold (`stalled`) |
+| 1 | the step failed (`TicketFailed`); the harness has commented | the item is put on hold (`failed`) |
+| 3 | the step failed in a way that may pass (`Transient`) | `db.scheduleRetry`: `retries` + 1 and `retry_at` in 1, 5, 15, 30 or 60 minutes (`RETRY_DELAYS_MS`), while `retries` is below the setting `retry_limit`; after that the item is put on hold (`failed`) |
+| 2 | configuration problem (`ConfigError`) | nothing is settled: the container holds everything until Start |
+| stopped by the human | | the same |
+
+- All of this applies to an item that is In Progress and claimed by the
+  harness's agent. A failure that cannot be pinned on such an item (the
+  container ended before it claimed) is left to `held`.
+- What may pass (`failure` and `PROVIDER_TROUBLE` in `harness.py`): when a
+  step fails without a result (the tool exited with an error, wrote no
+  answer, or the first code step changed nothing), the last output is
+  searched for the signs of provider trouble: a rate limit, HTTP 429, 500 to
+  504 or 529, "overloaded", a connection that was refused, reset or timed
+  out, and the names LiteLLM gives such errors. Claude Code's own error text
+  is searched the same way. The comment on the ticket then says that the step
+  will be tried again.
+- During the wait before a retry nothing is started for any item (`cooling`
+  in `pause`): provider trouble is not one ticket's. Start clears the waits
+  (`db.clearRetryTimes`). A completed step resets `retries`.
+- The breaker (`breaker`): if the newest three ended runs all have the
+  outcome `failed` with an exit code other than 3, `held` is true with
+  `held_reason`, whatever was settled, until Start (`breakerSeen` remembers
+  the newest run the human has answered). Failures that may pass are not
+  counted: they wait instead.
+- Resume (`POST /api/items/:id/resume`) clears the hold and the retry count,
+  and has the supervisor forget what it last started the item for
+  (`forget`), so that the next start is not mistaken for a repetition.
+- Notifications (`notify`): if `notify_url` is set and the event is in
+  `notify_events`, an HTTP POST with `{event, title, message, text, ticket}`
+  goes to that address (`postNotification`, 5 second limit). Events:
+  `question` (the question route), `review` (the review route), `hold`
+  (wherever an item is put on hold) and `stopped` (once, in `tick`, when
+  `held` becomes true for a reason other than the human's Stop). Sending is
+  not waited for and never fails a request; an error is kept in
+  `notify_error` of the status. `POST /api/harness/notify-test` sends one
+  message and reports the result. The address is never part of any answer
+  (`notify_url_set` says whether one is stored).
+- Notifications in the browser are made by the page from two successive
+  answers of `GET /api/harness` (`harnessEvents` in `public/notice.js`: new
+  entries in `questions`, `reviews` and `holds`, and `held` becoming true),
+  with the browser's Notification API, if the human switched them on in that
+  browser (`localStorage`). The server is not involved.
 
 ### Suggestions for follow-up tickets
 
@@ -637,13 +690,24 @@ and decides whether to start a container, and for which ticket.
   last change). If the container then ends cleanly, or cannot be started at all,
   and the work is still exactly the same, nothing is started again; the state
   becomes `needs_config` with the reason until the human presses Start. A run
-  that achieves nothing can therefore happen once, not in a loop.
-- Hold: while a harness container has `exited` with a non-zero code (ticket
-  failure, configuration problem, or a manual stop), nothing is started
-  automatically, in any slot; containers that are running finish their step.
-  Only `POST /api/harness/start` goes on: it takes every such container as
-  seen (`acknowledged`) and starts what there is room for. This bounds the
-  cost of a ticket that cannot be completed to one attempt.
+  that achieves nothing can therefore happen once, not in a loop. This is
+  what catches a To Do ticket whose container never claims it and a
+  container that cannot be started; a ticket the harness already holds is put
+  on hold instead (below).
+- What a run's end means (`settle`, called by `recordRuns` for every run that
+  ended): see "Failures, retries and notifications". In short, a failure of a
+  ticket the harness holds puts that ticket on hold or schedules a retry, and
+  its container is then no reason to hold anything (`acknowledged`).
+- Hold of everything (`held`): while a harness container has `exited` with a
+  non-zero code that was not settled on a ticket (a configuration problem,
+  exit code 2; a manual stop; a failure before the ticket was claimed), or
+  while the `breaker` says so, nothing is started automatically, in any slot;
+  containers that are running finish their step. Only `POST
+  /api/harness/start` goes on: it takes every such container as seen and
+  starts what there is room for.
+- Waiting (`pause`): the budget for 24 hours is used up, or a retry is not
+  due yet (`cooling`). Nothing is started; the state is `waiting` with the
+  reason, and it passes by itself.
 - What the status says about "the" harness (`state`, `exit_code`, ...) is
   said about one container (`focus`): one that is running, else one that is
   starting, else one that holds, else the one that finished last. `workers`
@@ -977,7 +1041,7 @@ Per step:
   container. Exit code 0 reports the step as done; any other code reports
   `send_back` with the last output, whatever the send-back limit (the server
   applies the limit); 126 and 127 (the program cannot be run) and a timeout
-  are failures of the run instead (exit code 1, the harness is held), because
+  are failures of the run instead (exit code 1, the ticket is put on hold), because
   repeating the code step cannot fix them.
 - Keeping the branch current (`merge_base`): before a `code` step runs the
   model, the harness merges `origin/<base branch>` into the ticket's branch if
@@ -1026,7 +1090,8 @@ Per step:
 
 Exit codes: 0 the step was completed or there was nothing to do, 1 the step
 failed, 2 configuration problem (no token, BotTheBuilder unreachable, no pipeline,
-`/repo` not a git repository, no base branch).
+`/repo` not a git repository, no base branch), 3 the step failed because the
+model provider had trouble, so it may work later.
 
 ## Workflow state machine
 
@@ -1299,7 +1364,11 @@ README.
 | "Per day" means any 24 hours | It needs no time zone and has no midnight at which a paused queue suddenly starts. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
-| One failed container holds all automatic starts | Until tickets can be set aside one by one, a failure may mean something is wrong for all of them (a rejected key, a model that is gone). Stopping new starts keeps that from being paid for several times over; the containers already running finish their step. |
+| A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |
+| Three failed runs in a row stop everything | A failure may also mean something is wrong for all tickets (a rejected key, a model that is gone). Then every ticket in To Do would be claimed, fail once and be set aside. A row of failures across tickets is the sign of that, and the point at which to stop spending and ask the human. |
+| Provider trouble is waited out, for all tickets at once | A rate limit or an overloaded service is not the ticket's fault and usually passes, so trying again later is right, with growing waits and a limit. Starting another ticket meanwhile would run into the same wall and burn its own tries. |
+| The harness reports the kind of failure as an exit code | The exit code is the one thing the supervisor learns from a container that has ended, without parsing logs. Three kinds are enough: the ticket, the setup, and "may pass". |
+| Notifications are a POST to an address the human enters | It is the one mechanism every notification service understands, needs no account or dependency here, and keeps the choice of service out of the tool. The address is treated like a key. Nothing is sent unless the human set it up, and what is sent names tickets, never code. |
 | Projects are folders, not rows | The folders already exist and are what the human thinks in. A project table would have to be kept in step with the disk; listing the folders, plus the names tickets carry, cannot drift. |
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`); the default image has Python with pytest and Node.js with npm, and anything else has to be added to it. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
@@ -1326,7 +1395,7 @@ README.
 | Step progress is stored on the item and advanced by a conditional UPDATE | Each container is new and knows nothing, so the position must live on the server; the conditional update makes "once and in order" a property of the database. |
 | A run that changes nothing is not repeated | With steps, a clean exit is the normal signal to start the next container. If it could not be told apart from "did nothing", a bug or a moved ticket would become an endless loop of model runs. |
 | One step per harness container | Each step starts from a new container: no files, caches or model conversation from an earlier ticket can influence it, and that follows from the container being new, not from cleanup code that could miss something. The cost is a few seconds of start-up per ticket and that the log covers one ticket. No idle container holds credentials while there is nothing to do. |
-| A failed harness is held until the human presses Start | Retrying a ticket that cannot be completed would spend model credits in a loop. One attempt, then a comment and a stop. |
+| A failed step is not tried again until the human says so | Retrying a ticket that cannot be completed would spend model credits in a loop. One attempt, then a comment and a hold. The exception is a failure that is recognisably the provider's, and that has a limit too. |
 | "Aider made no commit" counts as failure | Aider exits with code 0 on provider errors such as a rejected API key. Submitting empty work for review would silently push every ticket to Review. |
 | The harness works in a clone and delivers branches | The human's working tree and current branch are never touched while they keep working; review is `git checkout` of a branch. Pushing to the checked-out branch is refused by git, which protects it as well. |
 | The harness script is Python and is copied into the container at start | Every Aider image ships Python, whichever one `HARNESS_IMAGE` names. Copying the script means it always matches the server, even with an image that was built long ago. |

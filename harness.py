@@ -36,7 +36,9 @@ the mounted repository.
 
 Exit codes: 0 = the step was completed (or there was nothing to do), 1 = the
 step failed (the ticket stays In Progress at that step, with a comment that
-says why), 2 = configuration problem.
+says why), 2 = configuration problem, 3 = the step failed in a way that may
+pass by itself (the model provider had trouble), so it is worth trying again
+later.
 
 Python standard library only; it must run on the Python of the Aider image.
 """
@@ -116,6 +118,30 @@ class ConfigError(Exception):
 
 class TicketFailed(Exception):
     """The current ticket could not be completed (exit code 1)."""
+
+
+class Transient(TicketFailed):
+    """The step failed, but for a reason that may pass: the model provider had trouble (exit code 3)."""
+
+
+# What a coding tool prints when the model provider, not the task, is the problem: too many requests, an
+# overloaded or failing service, a connection that did not come about. Seen in what a failed step printed last,
+# it makes the failure one that may pass.
+PROVIDER_TROUBLE = re.compile(
+    r"RateLimitError|rate.?limit(ed)? (error|exceeded|reached)|\b429\b|overloaded|\b529\b"
+    r"|ServiceUnavailableError|InternalServerError|APIConnectionError|APITimeoutError|APIError.*\b50[0234]\b"
+    r"|\b50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)|Connection (refused|reset|timed out|error)"
+    r"|temporarily unavailable|Request rejected \(429\)",
+    re.IGNORECASE,
+)
+
+
+def failure(message, output=""):
+    """The exception for a step that failed: one that may pass if `message` or what the tool printed speaks of provider trouble."""
+    found = PROVIDER_TROUBLE.search(message) or PROVIDER_TROUBLE.search(output[-3000:])
+    if found:
+        return Transient('%s This looks like trouble at the model provider ("%s"), which may pass.' % (message, found.group(0)))
+    return TicketFailed(message)
 
 
 def log(message):
@@ -705,7 +731,7 @@ def run_claude(prompt, kind, images=(), model=""):
     env.setdefault("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     code, output, stopped = run_process(claude_command(kind, model, images), "Claude Code", stdin_text=prompt, show=stream.show, env=env)
     if stream.error and not stopped:
-        raise TicketFailed("Claude Code ended with an error: %s" % stream.error[:2000])
+        raise failure("Claude Code ended with an error: %s" % stream.error[:2000], output)
     return code, output, stopped, stream.answer.strip()
 
 
@@ -894,6 +920,16 @@ def step_verdict(answer):
 
 # --- One step ----------------------------------------------------------------
 
+# What the comment on a failed step tells the human about what happens next.
+AFTER_FAILURE = (
+    "The ticket is still In Progress at this step, and BotTheBuilder has set it aside (on hold) and goes on with other tickets. "
+    "Fix the cause or add guidance in a comment and press Resume in the ticket to retry the step, or move the ticket yourself."
+)
+AFTER_TRANSIENT = (
+    "The ticket is still In Progress at this step. BotTheBuilder tries the step again by itself after a pause, "
+    "as often as the harness settings allow, before it sets the ticket aside."
+)
+
 
 def run_step(item, steps, index, max_returns, questions=False, general=""):
     """Runs one pipeline step for a claimed ticket and reports it.
@@ -947,7 +983,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
-                raise TicketFailed("%s exited with code %d." % (tool_name, code))
+                raise failure("%s exited with code %d." % (tool_name, code), output)
             verdict = step_verdict(answer)
             send_back = may_send_back and verdict == "send_back"
             if questions and verdict == "question":
@@ -968,7 +1004,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             pass
         elif step["kind"] == "analyse":
             if not answer:
-                raise TicketFailed("%s finished without writing an answer." % tool_name)
+                raise failure("%s finished without writing an answer." % tool_name, output)
             result = answer
         else:
             left = unresolved_conflicts(conflicts)
@@ -980,7 +1016,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
             if not commits and index == first_code_step and not send_back and not behind:
-                raise TicketFailed("%s finished without committing any change." % tool_name)
+                raise failure("%s finished without committing any change." % tool_name, output)
             result = "No changes were needed in this step."
             if commits:
                 changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
@@ -999,7 +1035,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
         detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
         comment(
             item_id,
-            "The harness stopped on this ticket at %s: %s%s\n\nThe ticket is still In Progress at this step. Fix the cause or add guidance in a comment and press Start to retry the step, or move the ticket yourself." % (label, error, detail),
+            "The harness stopped on this ticket at %s: %s%s\n\n%s" % (label, error, detail, AFTER_TRANSIENT if isinstance(error, Transient) else AFTER_FAILURE),
         )
         raise
 
@@ -1154,6 +1190,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Transient as error:
+        log("FAILED, BUT IT MAY PASS: %s" % error)
+        sys.exit(3)
     except TicketFailed as error:
         log("FAILED: %s" % error)
         sys.exit(1)

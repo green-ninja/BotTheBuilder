@@ -351,6 +351,39 @@ received from it, and what that cost.
 - Budgets are checked between runs, when the numbers are in. A run that is
   under way is never cut off, so a budget can be overshot by one step.
 
+### Running unattended
+
+The harness is meant to be left alone, overnight for example. What it does
+when something goes wrong:
+
+| What happened | What the harness does |
+| --- | --- |
+| A step failed for the ticket's own reasons | Comments on the ticket, puts it on hold, goes on with other tickets. **Resume** in the ticket tries the step again |
+| A run ended without an error but did not complete its step | The same: the ticket is on hold, the others go on |
+| The model provider had trouble (too many requests, overloaded, no connection, a 5xx answer) | Waits and tries the step again by itself: after 1 minute, then 5, 15, 30 and 60, as often as **Settings** allows (default 2). Nothing else is started during the wait, since the provider is the same for every ticket. **Start** tries at once. When the tries are used up, the ticket is put on hold |
+| A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
+| The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
+| Three runs in a row failed | Stops everything until you press **Start**: that many failures on different tickets mean the setup is wrong (the model, a key), not the tickets |
+| The setup is wrong for certain (no repository, base branch missing, the board cannot be reached) | Stops everything until you press **Start** |
+| You pressed **Stop** | Stays stopped until you press **Start** |
+| A step asks you a question | Sets the ticket aside until you answer in a comment |
+
+- **Notifications.** In Settings, enter an address under "Send a message to
+  this address when a ticket needs me" and tick what you want to hear about:
+  a question, a ticket ready for review, a ticket put on hold, the harness
+  having stopped. BotTheBuilder then sends an HTTP POST with a JSON body to
+  that address: `{"event": "hold", "title": "BotTheBuilder", "message":
+  "Ticket #7 is on hold. ...", "text": "BotTheBuilder: Ticket #7 ...",
+  "ticket": {"id": 7, "title": "...", "project": "..."}}`. Any service that
+  accepts such a request works; chat services that take "incoming webhooks"
+  read the `text` field. **Send a test message** checks the address. The
+  address is stored like a key: it is never shown again. This is the one
+  place where the tool sends something to the outside by itself, and it sends
+  ticket titles and the reason, never code.
+- **Notifications in the browser.** "Notify me in this browser" in the same
+  place shows a notification on your computer, as long as the board is open
+  in a tab. Nothing leaves the machine for it.
+
 ### Attachments and models that can see
 
 You can attach images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) to a
@@ -457,13 +490,14 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   it leaves any, the step fails and nothing is pushed.
 - **Rejected tickets go through the pipeline again**, on the same branch,
   with your rejection comment and the earlier history given to every step.
-- **It stops when something is wrong.** If a step fails (Aider fails or times
-  out, the model gets stuck repeating itself or writes endlessly, a report
-  step writes no answer, or the first code step changes nothing, which is
-  also how a wrong API key ends), the harness comments on
-  the ticket, leaves it In Progress at that step and stops. It does not start
-  again by itself until you press **Start**, which retries that step. So a
-  broken ticket cannot be retried in a loop at your cost.
+- **A step that fails sets its ticket aside, and the rest goes on.** If a
+  step fails (the coding tool fails or times out, the model gets stuck
+  repeating itself or writes endlessly, a report step writes no answer, or
+  the first code step changes nothing), the harness comments on the ticket,
+  leaves it In Progress at that step and puts it **on hold**. It is not tried
+  again until you press **Resume** in the ticket, so a broken ticket cannot be
+  retried in a loop at your cost; meanwhile the harness works on the other
+  tickets. See [Running unattended](#running-unattended).
 
 How to use it day to day is described in the
 [user guide](docs/USER_GUIDE.md#letting-aider-do-the-work).
@@ -481,6 +515,8 @@ database and apply from the next ticket.
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
+| Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
 | Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
 | Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |

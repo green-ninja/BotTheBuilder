@@ -9,7 +9,7 @@ A small, local-only Kanban board between a human programmer and an AI coding
 agent. Keep it small. Tickets are grouped by project (a repository folder),
 and the board shows one project at a time; beyond that, out of scope: users
 and login, labels,
-sprints, notifications, websockets, migration frameworks,
+sprints, websockets, migration frameworks,
 TypeScript, front-end frameworks, build steps, CDN assets.
 
 ## Documentation rules
@@ -85,7 +85,14 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   one step to the next except through the ticket (comments) and its branch.
   It must exit with code 0 only after it reported a step or submitted the
   ticket; any other outcome is a non-zero exit, or the supervisor would start
-  container after container.
+  container after container. The exit code says what kind of failure it was
+  (1 the step, 2 the setup, 3 something that may pass), and the supervisor
+  acts on that: do not reuse the codes for anything else.
+- The server sends nothing to the outside by itself, with one exception the
+  human sets up: notifications to the address in the harness settings
+  (`notify` in `server.js`). They carry ticket ids, titles and reasons, never
+  code or credentials. Do not add another outbound call without the same kind
+  of explicit setting.
 - Only `launcher.js` may talk to Docker. `server.js` asks the launcher.
 - The launcher treats its callers as untrusted, because the board's API has no
   login and agent containers can reach it. A caller may supply the agent

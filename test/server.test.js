@@ -10,9 +10,9 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
-import { reconcileNotice } from '../public/notice.js';
+import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -516,7 +516,10 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   await next();
   exits(1);
   await next();
-  await human('POST', '/api/harness/start');
+  // The failed run has set the ticket aside; the human resumes it, and stops the run that follows by hand.
+  assert.equal((await human('GET', `/api/items/${id}`)).data.hold_kind, 'failed');
+  await human('POST', `/api/items/${id}/resume`);
+  await next();
   await human('POST', '/api/harness/stop');
   list = await runs();
   assert.deepEqual(list.map((run) => [run.step_name, run.outcome, run.exit_code]), [
@@ -531,8 +534,8 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   exits();
   await next();
   assert.equal((await runs()).filter((run) => run.ended_at).at(-1).outcome, 'no_progress');
+  await human('POST', `/api/items/${id}/resume`); // that too set the ticket aside
   // A container that could not be started at all leaves a run with the reason as its log.
-  exits(); // the supervisor had tried that step once more by itself
   launcher.cannotStart = 'Could not pull test/aider: not found.';
   await human('POST', '/api/harness/start');
   await next();
@@ -799,7 +802,7 @@ test('what a harness run used is kept; a ticket that has used up its budget is p
   await human('PATCH', '/api/harness/config', { budget_day_usd: 1.5 });
   await human('POST', `/api/items/${a}/move`, { status: 'To Do', comment: 'Not quite.' });
   view = await next();
-  assert.deepEqual([launcher.starts.length, view.state], [4, 'needs_config']);
+  assert.deepEqual([launcher.starts.length, view.state], [4, 'waiting']);
   assert.match(view.detail, /^The budget for 24 hours is used up: the harness runs of the last 24 hours used \$1\.60 of \$1\.50\. Work goes on by itself/);
   const refused = await human('POST', '/api/harness/start');
   assert.equal(refused.status, 409);
@@ -827,6 +830,142 @@ test('what a harness run used is kept; a ticket that has used up its budget is p
   assert.equal((await item(a)).hold_reason, 'Its budget is used up: 1k tokens of 1k tokens.');
   // Moving the ticket is the human's decision and ends the hold as well.
   assert.equal((await human('POST', `/api/items/${a}/move`, { status: 'Review' })).data.hold_reason, null);
+});
+
+test('a failed step sets its ticket aside while the others go on; provider trouble is retried after a pause; a row of failures stops everything; the human is notified', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-03T10:00:00Z');
+  const sent = [];
+  let notifierFails = false;
+  const notifier = async (url, payload) => {
+    if (notifierFails) throw new Error('HTTP 500');
+    sent.push({ url, ...payload });
+  };
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock, notifier });
+  const next = (seconds = 60) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  const exits = (exit_code = 0) => {
+    launcher.state = { state: 'exited', exit_code };
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const started = () => launcher.starts.map((payload) => Number(payload.env.HARNESS_TICKET));
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+
+  // The settings: how often to try again, and where to send a message when something needs the human.
+  assert.deepEqual(NOTIFY_EVENTS, ['question', 'review', 'hold', 'stopped']);
+  for (const bad of [{ retry_limit: -1 }, { retry_limit: 6 }, { retry_limit: '2' }, { notify_url: 'ftp://example.test/x' }, { notify_url: 5 }, { notify_events: ['email'] }, { notify_events: 'hold' }]) {
+    assert.equal((await human('PATCH', '/api/harness/config', bad)).status, 422, JSON.stringify(bad));
+  }
+  assert.equal((await human('POST', '/api/harness/notify-test')).status, 409, 'nowhere to send it yet');
+  const ADDRESS = 'https://hooks.example.test/services/T0/B0/very-secret-path';
+  const config = await human('PATCH', '/api/harness/config', { retry_limit: 2, notify_url: ADDRESS, notify_events: ['stopped', 'hold', 'question', 'review'] });
+  assert.deepEqual([config.status, config.data.retry_limit, config.data.notify_url_set, config.data.notify_events], [200, 2, true, NOTIFY_EVENTS]);
+  assert.ok(!JSON.stringify(config.data).includes('very-secret-path') && !JSON.stringify((await human('GET', '/api/harness')).data).includes('very-secret-path'), 'the address is a credential: it is stored, never shown');
+  assert.deepEqual((await human('POST', '/api/harness/notify-test')).data, { sent: true });
+  assert.deepEqual([sent.length, sent[0].url, sent[0].event, sent[0].ticket], [1, ADDRESS, 'test', null]);
+
+  const a = await itemIn('To Do', { title: 'A' });
+  const b = await itemIn('To Do', { title: 'B' });
+  await next();
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+
+  // The provider has trouble (exit code 3): the step is tried again by itself, after a pause in which nothing is started.
+  exits(3);
+  let view = await next();
+  let ticket = await item(a);
+  assert.deepEqual([ticket.retries, ticket.retry_at, ticket.hold_reason], [1, new Date(clock + 60_000).toISOString(), null]);
+  assert.deepEqual([view.state, view.held, started()], ['waiting', false, [a]]);
+  assert.match(view.detail, /^The model provider had trouble, so the harness is waiting before it tries again, until \d\d:\d\d UTC\./);
+  assert.deepEqual(view.retrying, [{ id: a, title: 'A', project: '', retry_at: ticket.retry_at, retries: 1 }]);
+  await next(30);
+  assert.deepEqual(started(), [a], 'not before the pause is over, and no other ticket either: the provider is the same for all');
+  view = await next(40);
+  assert.deepEqual([started(), view.state, view.retrying], [[a, a], 'running', []]);
+  // The second pause is longer. Start does not wait for it.
+  exits(3);
+  await next();
+  ticket = await item(a);
+  assert.deepEqual([ticket.retries, Date.parse(ticket.retry_at) - clock], [2, 5 * 60_000]);
+  await next(120);
+  assert.deepEqual(started(), [a, a]);
+  assert.equal((await human('POST', '/api/harness/start')).data.state, 'running');
+  assert.deepEqual([started(), (await item(a)).retry_at], [[a, a, a], null]);
+  // After as many tries as the settings allow, the ticket is set aside, the human is told, and the next ticket is taken.
+  exits(3);
+  view = await next();
+  ticket = await item(a);
+  assert.deepEqual([ticket.status, ticket.hold_kind, ticket.hold_reason], ['In Progress', 'failed', 'The model provider kept failing: its step 1 (Plan) was tried 3 times.']);
+  assert.deepEqual([started(), view.held, view.state], [[a, a, a, b], false, 'running']);
+  assert.deepEqual([sent.at(-1).event, sent.at(-1).ticket, sent.at(-1).message], ['hold', { id: a, title: 'A', project: '' }, `Ticket #${a} is on hold. The model provider kept failing: its step 1 (Plan) was tried 3 times.`]);
+  assert.equal(sent.at(-1).text, `BotTheBuilder: ${sent.at(-1).message}`);
+
+  // A question and a ticket that is ready for review are worth a message too.
+  await agent('POST', `/items/${b}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${b}/question`, { question: 'CSV or JSON?' });
+  assert.deepEqual([sent.at(-1).event, sent.at(-1).message], ['question', `Ticket #${b} "B" needs your answer: CSV or JSON?`]);
+  await human('POST', `/api/items/${b}/comments`, { body: 'CSV.' });
+  await agent('POST', `/items/${b}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${b}/step`, { step: 1, output: 'built' });
+  await agent('POST', `/items/${b}/review`, GOOD_REVIEW);
+  assert.deepEqual([sent.at(-1).event, sent.at(-1).message], ['review', `Ticket #${b} "B" is ready for your review.`]);
+  exits();
+  await next();
+  // Only the events that are switched on are sent.
+  await human('PATCH', '/api/harness/config', { notify_events: ['stopped'] });
+  const quiet = sent.length;
+
+  // Ordinary failures (exit code 1): each sets its own ticket aside and the next ticket is taken...
+  await human('POST', `/api/items/${a}/resume`);
+  await next();
+  assert.equal(started().at(-1), a);
+  const more = [];
+  for (const title of ['C', 'D']) {
+    exits(1);
+    more.push(await itemIn('To Do', { title }));
+    view = await next();
+    assert.deepEqual([started().at(-1), view.held], [more.at(-1), false], title);
+    await agent('POST', `/items/${more.at(-1)}/claim`, { agent: 'aider' });
+  }
+  // ...until three runs in a row have failed. Then something else is wrong, and everything stops for the human to look.
+  exits(1);
+  const e = await itemIn('To Do', { title: 'E' });
+  view = await next();
+  assert.deepEqual([view.held, view.holds.map((hold) => hold.id), started().at(-1)], [true, [a, ...more], more.at(-1)]);
+  assert.match(view.held_reason, /^The last 3 harness runs all failed, so nothing more is started\./);
+  assert.deepEqual([sent.length, sent.at(-1).event, sent.at(-1).ticket, sent.at(-1).message], [quiet + 1, 'stopped', null, view.held_reason], 'the holds were not announced, the stop is');
+  await next();
+  await next();
+  assert.deepEqual([sent.length, started().includes(e)], [quiet + 1, false], 'said once, and nothing started');
+  // Start is the human's answer to it.
+  view = (await human('POST', '/api/harness/start')).data;
+  assert.deepEqual([view.held, view.held_reason, started().at(-1)], [false, null, e]);
+
+  // A stop by the human holds everything too, but is nothing to notify them about.
+  await human('POST', '/api/harness/stop');
+  view = await next();
+  assert.deepEqual([view.held, view.stopped, sent.length], [true, true, quiet + 1]);
+
+  // A notification that cannot be sent holds nothing up; the status says so.
+  await human('PATCH', '/api/harness/config', { notify_events: NOTIFY_EVENTS });
+  notifierFails = true;
+  await agent('POST', `/items/${e}/claim`, { agent: 'aider' });
+  assert.equal((await agent('POST', `/items/${e}/question`, { question: 'Which colour?' })).status, 200);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await human('GET', '/api/harness')).data.notify_error, 'The last notification could not be sent: HTTP 500');
+  const failedTest = await human('POST', '/api/harness/notify-test');
+  assert.deepEqual([failedTest.status, failedTest.data.error], [502, 'The notification could not be sent: HTTP 500']);
+  // Removing the address switches notifications off.
+  assert.equal((await human('PATCH', '/api/harness/config', { notify_url: '' })).data.notify_url_set, false);
+
+  // With retries switched off, provider trouble sets the ticket aside at once.
+  await human('PATCH', '/api/harness/config', { retry_limit: 0 });
+  await human('POST', `/api/items/${e}/comments`, { body: 'Blue.' });
+  await human('POST', '/api/harness/start');
+  exits(3);
+  await next();
+  assert.equal((await item(e)).hold_reason, 'The model provider kept failing: its step 1 (Plan) was tried 1 times.');
 });
 
 test('images and videos can be attached to a ticket; what a file is, is decided by its content', async (t) => {
@@ -1472,6 +1611,27 @@ test('the warning line can be closed, stays closed while it says the same, and r
   assert.match(script, /localStorage\.setItem\(NOTICE_DISMISSED_KEY, message\)/);
 });
 
+test('notifications in the browser say what is new since the last look, once', () => {
+  const ticket = (id, extra = {}) => ({ id, title: `T${id}`, project: '', ...extra });
+  const quiet = { held: false, stopped: false, held_reason: null, questions: [], reviews: [ticket(1)], holds: [] };
+  assert.deepEqual(harnessEvents(null, quiet), [], 'the first look has nothing to compare with');
+  assert.deepEqual(harnessEvents(quiet, quiet), []);
+  const busy = { ...quiet, questions: [ticket(2)], reviews: [ticket(1), ticket(3)], holds: [ticket(4, { reason: 'Its budget is used up: $1.10 of $1.00.' })] };
+  assert.deepEqual(harnessEvents(quiet, busy), [
+    'Ticket #2 "T2" needs your answer.',
+    'Ticket #3 "T3" is ready for your review.',
+    'Ticket #4 "T4" is on hold. Its budget is used up: $1.10 of $1.00.',
+  ]);
+  assert.deepEqual(harnessEvents(busy, busy), [], 'what was there at the last look is not said again');
+  assert.deepEqual(harnessEvents(busy, quiet), [], 'and something going away is no news');
+  assert.deepEqual(harnessEvents(quiet, { ...quiet, held: true }), ['The harness stopped with an error and will not start again by itself.']);
+  assert.deepEqual(harnessEvents(quiet, { ...quiet, held: true, held_reason: 'The last 3 harness runs all failed.' }), ['The last 3 harness runs all failed.']);
+  assert.deepEqual(harnessEvents(quiet, { ...quiet, held: true, stopped: true }), [], 'a stop by the human themselves is not news to them');
+  // The page uses it for the Notification API, behind a switch the human sets in this browser.
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(script, /browserNotifications\(\) && harness\.configured\) for \(const text of harnessEvents\(lastHarness, harness\)\) new Notification\(/);
+});
+
 test('the filter form in index.html has exactly the fields the filter logic expects', () => {
   const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   const form = html.match(/<form id="filters"[\s\S]*?<\/form>/)[0];
@@ -1780,17 +1940,17 @@ test('one ticket is worked on at a time unless the setting allows more; then eac
   assert.deepEqual(await runsOf(a), [[0, 'Plan', 'done'], [0, 'Build', 'done']]);
   assert.deepEqual(await runsOf(b), [[1, 'Plan', null]], 'every run says which container did it; this one is still at work');
 
-  // One container fails: nothing new is started, not even the next step of the other ticket, until Start is pressed.
+  // One container fails: its ticket is set aside, and the other ticket goes on with its next step.
   launcher.exit(1, 1);
   await report(c, 0);
   launcher.exit(0);
   view = await next();
-  assert.deepEqual([started().length, view.held, view.state, view.exit_code], [4, true, 'exited', 1]);
+  assert.deepEqual([started().length, started().at(-1), view.held, view.holds.map((hold) => [hold.id, hold.kind])], [5, [0, c], false, [[b, 'failed']]]);
   assert.deepEqual(await runsOf(b), [[1, 'Plan', 'failed']]);
-  view = (await human('POST', '/api/harness/start')).data;
-  assert.deepEqual([view.held, view.state], [false, 'running']);
-  assert.deepEqual(started().slice(4).map(([, id]) => id).sort(), [b, c].sort(), 'Start retries the failed step and goes on with the rest, side by side');
-  assert.deepEqual(started().slice(4).map(([slot]) => slot).sort(), [0, 1]);
+  // Resumed by the human, the failed step is tried again beside it, in the container that is free.
+  await human('POST', `/api/items/${b}/resume`);
+  view = await next();
+  assert.deepEqual([started().length, started().at(-1), view.holds], [6, [1, b], []]);
 
   // Lowering the setting stops nothing; it only keeps new containers from being started while too many run.
   await human('PATCH', '/api/harness/config', { max_parallel: 1 });
@@ -2797,6 +2957,9 @@ test('harness settings are edited in the board, keys are write-only, and they re
     budget_ticket_tokens: 0,
     budget_day_usd: 0,
     budget_day_tokens: 0,
+    retry_limit: 2,
+    notify_url_set: false,
+    notify_events: ['question', 'review', 'hold', 'stopped'],
     merge_on_done: true,
     images: 'auto',
     variables: [],
@@ -3445,19 +3608,23 @@ test('the harness is started again for each pipeline step, and not when a run ac
   view = await next();
   assert.deepEqual([view.todo, launcher.starts.length, view.working.step_name], [0, 2, 'Build']);
 
-  // That container exits cleanly without having completed its step. Starting another would loop.
+  // That container exits cleanly without having completed its step. Starting another would loop: the ticket is set aside.
   containerFinishes();
   view = await next();
   assert.equal(launcher.starts.length, 2);
-  assert.equal(view.state, 'needs_config');
-  assert.match(view.detail, /ended without making progress/);
+  assert.deepEqual([view.state, view.held, view.working, view.holds.map((hold) => hold.kind)], ['exited', false, null, ['stalled']]);
+  assert.match(view.holds[0].reason, /^The harness run for its step 2 \(Build\) ended without making progress\./);
   await next();
   await next();
   assert.equal(launcher.starts.length, 2, 'and it stays that way');
+  const nothing = await human('POST', '/api/harness/start');
+  assert.equal(nothing.status, 409);
+  assert.match(nothing.data.error, /no ticket to work on.* One ticket is on hold: open it and press Resume/);
 
-  // The human looks into it and presses Start.
-  const manual = await human('POST', '/api/harness/start');
-  assert.deepEqual([manual.status, launcher.starts.length], [200, 3]);
+  // The human looks into it and resumes the ticket.
+  assert.equal((await human('POST', `/api/items/${id}/resume`)).status, 200);
+  await next();
+  assert.equal(launcher.starts.length, 3);
   await agent('POST', `/items/${id}/step`, { step: 1, output: 'built' });
   await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
   containerFinishes();
@@ -3478,13 +3645,15 @@ test('the harness is started again for each pipeline step, and not when a run ac
   await human('POST', `/api/items/${stuck}/move`, { status: 'Done' });
   launcher.state = { state: 'exited', exit_code: 0 };
 
-  // A ticket that failed (held) is not continued automatically either.
+  // A ticket whose step failed is not continued automatically either: it is on hold.
   const other = await itemIn('To Do');
   await next();
   await agent('POST', `/items/${other}/claim`, { agent: 'aider' });
   launcher.state = { state: 'exited', exit_code: 1 };
   view = await next();
-  assert.deepEqual([view.held, launcher.starts.length], [true, 6]);
+  assert.deepEqual([view.held, view.holds.map((hold) => hold.kind), launcher.starts.length], [false, ['failed'], 6]);
+  await next();
+  assert.equal(launcher.starts.length, 6);
   // Someone else's In Progress ticket is no reason to start the harness.
   launcher.state = { state: 'exited', exit_code: 0 };
   await human('POST', `/api/items/${other}/move`, { status: 'To Do' });
@@ -4505,6 +4674,11 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
     const args = process.argv.slice(2);
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'aider', args, prompt }) + '\\n');
+    if (process.env.STUB_AIDER === 'ratelimit') {
+      // What Aider prints when the provider turns it away; it then gives up and exits as if nothing were wrong.
+      console.log('litellm.RateLimitError: AnthropicException - {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit."}}');
+      process.exit(0);
+    }
     appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\nAider reviewed it. No findings.\\n\\n> Tokens: 10 sent, 10 received.\\n');
     // What Aider prints after each reply of the model; the session cost is a running total.
     console.log('Tokens: 4.2k sent, 1.1k cache hit, 350 received. Cost: $0.02 message, $0.02 session.');
@@ -4588,13 +4762,14 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
 
   // When Claude Code fails, the ticket says why in its own words.
   const second = await itemIn('To Do', { title: 'Second' });
+  // Here it is the provider that refused: a failure that may pass, which the exit code says, so that it is tried again later.
   run = await runHarness({ STUB_CLAUDE: 'error' });
-  assert.equal(run.code, 1, run.stdout);
-  assert.match((await item(second)).comments.at(-1).body, /stopped on this ticket at step 1\/4 "Plan": Claude Code ended with an error: Request rejected \(429\)/);
+  assert.equal(run.code, 3, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /stopped on this ticket at step 1\/4 "Plan": Claude Code ended with an error: Request rejected \(429\) This looks like trouble at the model provider \("Request rejected \(429\)"\), which may pass\.\n[\s\S]*BotTheBuilder tries the step again by itself after a pause/);
   // A tool that is not in the harness image is named as the problem.
   run = await runHarness({ HARNESS_CLAUDE_CMD: join(dir, 'no-such-program') });
   assert.equal(run.code, 1, run.stdout);
-  assert.match((await item(second)).comments.at(-1).body, /Claude Code could not be started \(.*\)\. The program has to be installed in the harness image/);
+  assert.match((await item(second)).comments.at(-1).body, /Claude Code could not be started \(.*\)\. The program has to be installed in the harness image[\s\S]*has set it aside \(on hold\)[\s\S]*press Resume in the ticket to retry the step/);
 
   // The tool of the settings serves steps that name none; "custom" without a command on the host is a configuration problem.
   await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Just do it', kind: 'code', prompt: 'Do it.' }] });
@@ -4606,6 +4781,13 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.equal(run.code, 0, run.stdout);
   assert.equal(calls().at(-1).tool, 'custom');
   assert.equal((await item(second)).status, 'Review');
+
+  // With Aider, provider trouble shows in what it printed before it gave up without a result.
+  const third = await itemIn('To Do', { title: 'Third' });
+  run = await runHarness({ STUB_AIDER: 'ratelimit' });
+  assert.equal(run.code, 3, run.stdout);
+  assert.match(run.stdout, /FAILED, BUT IT MAY PASS: Aider finished without committing any change\. This looks like trouble at the model provider \("RateLimitError"\)/);
+  assert.equal((await item(third)).status, 'In Progress');
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {

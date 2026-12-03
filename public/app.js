@@ -2,7 +2,7 @@
 // innerHTML), because titles, comments and file names may come from an agent.
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
-import { reconcileNotice } from './notice.js';
+import { harnessEvents, reconcileNotice } from './notice.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
@@ -879,6 +879,7 @@ const HARNESS_LABELS = {
   unknown: 'checking…',
   unreachable: 'launcher unreachable',
   needs_config: 'not set up',
+  waiting: 'waiting',
   idle: 'idle',
   starting: 'starting…',
   running: 'running',
@@ -894,7 +895,7 @@ function describeHarness(harness) {
     }
     return { label: `stopped with an error (exit code ${harness.exit_code})`, tone: 'error' };
   }
-  const tone = { running: 'ok', starting: 'ok', unreachable: 'error', needs_config: 'warn' }[harness.state] ?? '';
+  const tone = { running: 'ok', starting: 'ok', unreachable: 'error', needs_config: 'warn', waiting: 'warn' }[harness.state] ?? '';
   const work = harness.working;
   // A ticket of another project than the one on screen is not on this board: say where it is.
   const where = (ticket) => (ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : '');
@@ -925,15 +926,19 @@ function harnessNotice(harness) {
     held.length === 0
       ? ''
       : `${held.length === 1 ? 'A ticket is' : `${held.length} tickets are`} on hold: ${held.map((ticket) => `#${ticket.id}${ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : ''}`).join(', ')}. ${held.length === 1 ? held[0].reason : ''} Open ${held.length === 1 ? 'it' : 'each'} and press Resume to let it go on.`;
-  return [harnessTrouble(harness), questions, holds].filter(Boolean).join(' ');
+  return [harnessTrouble(harness), questions, holds, harness.notify_error ?? ''].filter(Boolean).join(' ');
 }
 
 function harnessTrouble(harness) {
   const waiting = `${harness.todo} ticket${harness.todo === 1 ? ' is' : 's are'} waiting in To Do`;
   if (harness.state === 'needs_config') return `The Aider harness is not ready, so tickets in To Do are not picked up. ${harness.detail ?? ''}`;
   if (harness.state === 'unreachable') return `The Aider harness cannot be started. ${harness.detail ?? ''}`;
+  // Nothing is wrong; it passes by itself (the daily budget, or the pause before a step is tried again).
+  if (harness.state === 'waiting') return harness.detail ?? '';
+  // Run after run has failed: that is said in the server's own words.
+  if (harness.held_reason) return harness.held_reason;
   if (harness.held && !harness.stopped) {
-    return `The Aider harness stopped with an error (exit code ${harness.exit_code}) and will not start again by itself. Read the last comment on the ticket that is In Progress, or press Log, then press Start.`;
+    return `The Aider harness stopped with an error (exit code ${harness.exit_code}) that is not one ticket's problem, and will not start again by itself. Press Log to see what went wrong, put it right, then press Start.`;
   }
   if (harness.todo === 0 && !harness.working) return '';
   if (harness.todo === 0) {
@@ -974,6 +979,17 @@ function dismissNotice() {
   $('#harness-notice').hidden = true;
 }
 
+// Notifications in this browser: switched on here, kept for this browser, and only possible while the board is open in a tab.
+const BROWSER_NOTIFY_KEY = 'botthebuilder.notify';
+let lastHarness = null; // the harness status as last shown, to tell what is new
+function browserNotifications() {
+  try {
+    return typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(BROWSER_NOTIFY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function renderHarness(harness) {
   const box = $('#harness');
   const notice = $('#harness-notice');
@@ -983,6 +999,9 @@ function renderHarness(harness) {
     renderBoard();
   }
   harnessConfigured = harness.configured;
+  // Tell the human, if they asked for it in this browser, what has happened since the last look.
+  if (browserNotifications() && harness.configured) for (const text of harnessEvents(lastHarness, harness)) new Notification('BotTheBuilder', { body: text });
+  lastHarness = harness.configured ? harness : null;
   box.hidden = !harness.configured; // servers without a launcher have no harness to show
   notice.hidden = true;
   if (!harness.configured) return;
@@ -1268,7 +1287,8 @@ const settingsDialog = $('#settings-dialog');
 let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
-const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens'];
+const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit'];
+const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 
 
 /** One sentence on what was found at the local LLM address in the saved settings. */
@@ -1310,6 +1330,14 @@ function renderSettings(config, { full }) {
     'Per ticket: what the work on one ticket may use from the moment the harness takes it until it hands it over. A ticket that reaches it is put on hold after the step it is on; ' +
     'Resume in the ticket allows the same amount once more. Per 24 hours: what all tickets together may use; once reached, nothing new is started until earlier runs are more than 24 hours old. ' +
     'Dollars only count for models whose price the coding tool knows; for a model on your own computer use the token limits.';
+  // The notification address is stored but never sent back: an empty field means "leave it as it is".
+  if (full) settingsForm.elements.notify_url.value = '';
+  if (full) for (const event of NOTIFY_EVENTS) settingsForm.elements[`notify_${event}`].checked = config.notify_events.includes(event);
+  $('#settings-notify-status').textContent = config.notify_url_set
+    ? 'An address is stored (it is not shown again). Type another one to replace it, or a single "-" to remove it. A message is a JSON POST with the fields event, title, message, text and ticket.'
+    : 'No address is stored. Any service that takes a JSON POST will do; the message text is in the field "text", which chat services read. Leave empty for none.';
+  $('#settings-notify-test').disabled = !config.notify_url_set;
+  renderBrowserNotify();
   savedLlmUrl = config.llm_url;
   const llmStatus = describeLlm(config);
   $('#settings-llm-status').textContent = llmStatus.text;
@@ -1380,6 +1408,27 @@ async function createProject(event) {
     error.hidden = false;
   }
   refresh();
+}
+
+/** The button that switches notifications in this browser on and off says which of the two it would do. */
+function renderBrowserNotify() {
+  const button = $('#settings-notify-browser');
+  button.hidden = typeof Notification === 'undefined';
+  if (button.hidden) return;
+  button.textContent = browserNotifications() ? 'Stop notifying me in this browser' : 'Notify me in this browser';
+  button.title = 'Shows a notification on this computer while the board is open in a browser tab, also when you are looking at something else. Nothing leaves this computer for it.';
+}
+
+async function toggleBrowserNotify() {
+  const on = !browserNotifications();
+  try {
+    if (on && (await Notification.requestPermission()) !== 'granted') return toast('The browser does not allow notifications for this page. Allow them in the browser\'s settings for this address.', 'error');
+    localStorage.setItem(BROWSER_NOTIFY_KEY, on ? '1' : '0');
+    if (on) new Notification('BotTheBuilder', { body: 'Notifications are on in this browser.' });
+  } catch {
+    toast('Notifications could not be switched on in this browser.', 'error');
+  }
+  return renderBrowserNotify();
 }
 
 async function saveSettings(changes, { full }) {
@@ -1716,6 +1765,10 @@ settingsForm.addEventListener('submit', async (event) => {
       budget_ticket_tokens: Number(fields.budget_ticket_tokens.value),
       budget_day_usd: Number(fields.budget_day_usd.value),
       budget_day_tokens: Number(fields.budget_day_tokens.value),
+      retry_limit: Number(fields.retry_limit.value),
+      // Empty: keep the stored address. "-": remove it.
+      ...(fields.notify_url.value.trim() === '' ? {} : { notify_url: fields.notify_url.value.trim() === '-' ? '' : fields.notify_url.value.trim() }),
+      notify_events: NOTIFY_EVENTS.filter((event) => fields[`notify_${event}`].checked),
       base_branch: fields.base_branch.value,
       read_files: fields.read_files.value,
       aider_args: fields.aider_args.value,
@@ -1760,6 +1813,15 @@ $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 $('#logs-slot').addEventListener('change', showHarnessLog);
+$('#settings-notify-browser').addEventListener('click', toggleBrowserNotify);
+$('#settings-notify-test').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/harness/notify-test');
+    toast('A test message was sent and accepted.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+});
 $('#hold-resume').addEventListener('click', async () => {
   if (!open?.id) return;
   try {

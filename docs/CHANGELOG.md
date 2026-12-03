@@ -3,6 +3,61 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Running unattended: holds, retries and notifications
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Fourth of the suggestions.
+
+What changed:
+
+- A step that fails no longer stops the harness. Its ticket is put on hold
+  (`hold_kind` `failed`; `stalled` for a run that ended without completing
+  its step) and the harness goes on with the other tickets. The ticket is
+  continued with `POST /api/items/{id}/resume` (the Resume button), no longer
+  with Start.
+- `harness.py` exits with the new code 3 when a step failed because the model
+  provider had trouble (rate limit, overload, connection, 5xx). Such a step
+  is tried again by itself after 1, 5, 15, 30 and 60 minutes, as often as the
+  new setting `retry_limit` allows (default 2, 0 to 5); then the ticket is
+  put on hold. New item fields `retries` and `retry_at`. Nothing is started
+  during the wait; Start ends it.
+- New harness state `waiting` (with `detail`) for what passes by itself: the
+  wait before a retry, and the used-up budget for 24 hours (which was
+  `needs_config` in 1.27). `GET /api/harness` also has `retrying`,
+  `reviews`, `held_reason` and `notify_error`.
+- Everything is still held until Start after a stop by the human and after a
+  configuration problem (exit code 2), and now also when the last three runs
+  all failed (`held_reason`).
+- Notifications: new settings `notify_url` (write-only; the answer has
+  `notify_url_set`) and `notify_events` (`question`, `review`, `hold`,
+  `stopped`). The server POSTs `{event, title, message, text, ticket}` to
+  the address. New endpoint `POST /api/harness/notify-test`.
+- UI: the settings for retries and notifications, a button for notifications
+  in the browser (Notification API, decided by `harnessEvents` in
+  `public/notice.js`), the status "waiting", and new wording of the yellow
+  line. The comment of a failed step now says to press Resume.
+- "Notifications" is no longer out of scope in `docs/CONVENTIONS.md`.
+- Existing databases get the new columns on startup.
+- API version is now 1.28.0.
+
+Files touched:
+
+- `server.js` (`settle`, `breaker`, `cooling`, `pause`, `notify`,
+  `testNotification`, `forget`, `postNotification`, `NOTIFY_EVENTS`, `held`,
+  `view`, `tick`, `start`, `mergeHarnessConfig`, `getConfig`, the routes),
+  `db.js` (`items.retries`, `items.retry_at`, `migrate`, `scheduleRetry`,
+  `clearRetryTimes`, `lastEndedRuns`, `completeStep`, `claimItem`,
+  `moveItem`, `submitReview`, `resumeItem`), `harness.py` (`Transient`,
+  `PROVIDER_TROUBLE`, `failure`, `AFTER_FAILURE`, `AFTER_TRANSIENT`,
+  `run_step`, `run_claude`, `main`)
+- `public/index.html`, `public/app.js` (`browserNotifications`,
+  `renderBrowserNotify`, `toggleBrowserNotify`, `harnessTrouble`,
+  `harnessNotice`, `renderHarness`, `renderSettings`), `public/notice.js`
+  (`harnessEvents`), `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Cost tracking and budgets
 
 Requested directly by the human ("Implement all of the suggestions one by

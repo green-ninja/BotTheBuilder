@@ -1170,3 +1170,23 @@ dialog .actions {
     padding-right: 0;
   }
 }
+
+/* Groups of related settings inside the settings dialog. */
+fieldset.budgets {
+  border: 1px solid var(--border, #8884);
+  border-radius: 6px;
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+}
+
+fieldset.budgets legend {
+  font-weight: 600;
+  padding: 0 0.25rem;
+}
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.25rem 0 0.5rem;
+}
