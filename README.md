@@ -1,3 +1,5 @@
+<img width="1445" height="535" alt="Screenshot 2026-12-03 at 22 40 44" src="https://github.com/user-attachments/assets/6b77ea41-b3c6-4f8c-b62e-0df523b41d4a" />
+
 # BotTheBuilder
 
 A small, local-only Kanban board that sits between a human programmer and an
