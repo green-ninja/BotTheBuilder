@@ -3,6 +3,7 @@
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
 import { parsePatch } from './diff.js';
+import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
 
@@ -1180,6 +1181,8 @@ let pipelineGeneral = ''; // and the general instructions that go in front of ev
 // Whose pipeline the editor shows: the one shared by all projects, or the current project's own.
 let pipelineScope = 'shared';
 let pipelineProject = ''; // the project the editor was opened for
+// What the editor needs to offer a choice of models: the harness settings, and the models earlier runs were done with.
+let pipelineContext = { config: null, models: [] };
 
 function pipelineError(message) {
   const box = $('#pipeline-error');
@@ -1200,8 +1203,69 @@ function readPipelineDraft() {
     command: row.querySelector('[name=command]')?.value ?? pipelineDraft[index]?.command ?? '',
     url: row.querySelector('[name=url]')?.value ?? pipelineDraft[index]?.url ?? '',
     tool: row.querySelector('[name=tool]')?.value ?? pipelineDraft[index]?.tool ?? '',
-    model: row.querySelector('[name=model]')?.value ?? pipelineDraft[index]?.model ?? '',
+    model: chosenModel(row) ?? pipelineDraft[index]?.model ?? '',
+    // "Another model" was chosen: the field for the name stays open also while it is still empty. Not part of what is saved.
+    other: row.querySelector('[name=model_choice]')?.value === OTHER_MODEL,
   }));
+}
+
+/** The model a row of the editor names: the one picked from the list, or the one typed under "Another model"; undefined for a row without the choice. */
+function chosenModel(row) {
+  const choice = row.querySelector('[name=model_choice]');
+  if (!choice) return undefined;
+  return choice.value === OTHER_MODEL ? row.querySelector('[name=model_other]').value.trim() : choice.value;
+}
+
+/** The models that were used with a coding tool before: in the other steps of the draft, and in earlier harness runs. */
+function modelsUsedWith(tool, exceptIndex) {
+  const settingsTool = pipelineContext.config?.tool || 'aider';
+  const inSteps = pipelineDraft.filter((step, index) => index !== exceptIndex && step.model && (step.tool || settingsTool) === tool).map((step) => step.model);
+  const inRuns = pipelineContext.models.filter((entry) => (entry.tool || 'aider') === tool).map((entry) => entry.model);
+  return [...inSteps, ...inRuns];
+}
+
+/**
+ * The part of a step's row that says what does the step: the coding tool,
+ * and the model, as a list of what can be meant here (the models of the local
+ * LLM server, or the short names the tool knows) with "As in Settings" first
+ * and "Another model" last, and a line that explains the choice.
+ */
+function stepModelFields(step, index) {
+  const settingsTool = pipelineContext.config?.tool || 'aider';
+  const tool = el('select', { name: 'tool' }, el('option', { value: '', textContent: `As in Settings: ${(TOOL_LABELS[settingsTool] ?? settingsTool).split(' (')[0]}` }), ...Object.entries(TOOL_LABELS).map(([value, textContent]) => el('option', { value, textContent })));
+  tool.value = step.tool ?? '';
+  const choices = modelChoices(step, pipelineContext.config, modelsUsedWith(step.tool || settingsTool, index));
+  const typed = Boolean(step.model) && !choices.names.includes(step.model);
+  const model = el(
+    'select',
+    { name: 'model_choice' },
+    el('option', { value: '', textContent: choices.inherited ? `As in Settings: ${choices.inherited}` : 'As in Settings' }),
+    ...choices.groups.map((group) => el('optgroup', { label: group.label }, ...group.models.map((entry) => el('option', { value: entry.name, textContent: entry.note ? `${entry.name} (${entry.note})` : entry.name })))),
+    el('option', { value: OTHER_MODEL, textContent: 'Another model…' }),
+  );
+  model.value = typed || (step.other && !step.model) ? OTHER_MODEL : (step.model ?? '');
+  const other = el('input', { name: 'model_other', value: typed ? step.model : '', maxLength: 200, placeholder: 'the model\'s name, exactly as the coding tool expects it', autocomplete: 'off', spellcheck: false, hidden: model.value !== OTHER_MODEL });
+  other.setAttribute('aria-label', 'Name of the model for this step');
+  const redraw = (focus) => {
+    readPipelineDraft();
+    renderPipelineDraft();
+    if (focus) $('#pipeline-steps').children[index]?.querySelector('[name=model_other]')?.focus();
+  };
+  // Names differ from tool to tool, so another tool starts again from "As in Settings".
+  tool.addEventListener('change', () => {
+    model.value = '';
+    redraw(false);
+  });
+  model.addEventListener('change', () => redraw(model.value === OTHER_MODEL));
+  // What was typed may be something to warn about (a name the LLM server does not offer, say).
+  other.addEventListener('change', () => redraw(false));
+  return el(
+    'div',
+    {},
+    el('div', { className: 'row' }, el('label', { textContent: 'Coding tool for this step' }, tool), el('label', { textContent: 'Model for this step' }, model, other)),
+    el('p', { className: 'hint', textContent: choices.hint }),
+    ...(choices.warning ? [el('p', { className: 'form-error', textContent: choices.warning })] : []),
+  );
 }
 
 function renderPipelineDraft() {
@@ -1247,17 +1311,7 @@ function renderPipelineDraft() {
           )
         : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 })));
     // A model step may be done with another coding tool and another model than the ones in Settings.
-    const tool = el('select', { name: 'tool' }, el('option', { value: '', textContent: 'As in Settings' }), ...Object.entries(TOOL_LABELS).map(([value, textContent]) => el('option', { value, textContent })));
-    tool.value = step.tool ?? '';
-    const own =
-      step.kind === 'test' || step.kind === 'screenshot'
-        ? null
-        : el(
-            'div',
-            { className: 'row' },
-            el('label', { textContent: 'Done with' }, tool),
-            el('label', { textContent: 'Model for this step' }, el('input', { name: 'model', value: step.model ?? '', maxLength: 200, placeholder: 'as in Settings', autocomplete: 'off', spellcheck: false })),
-          );
+    const own = step.kind === 'test' || step.kind === 'screenshot' ? null : stepModelFields(step, index);
     const button = (text, title, action, disabled = false) => {
       const node = el('button', { type: 'button', textContent: text, title, disabled });
       node.addEventListener('click', () => {
@@ -1334,6 +1388,9 @@ async function openPipeline() {
   pipelineError(null);
   try {
     pipelineProject = projects.current;
+    // The list of models a step can choose from comes from the settings. Without them the editor still works, with less to offer.
+    const [config, stats] = await Promise.all([api('GET', '/api/harness/config').catch(() => null), api('GET', '/api/harness/stats').catch(() => null)]);
+    pipelineContext = { config, models: stats?.models ?? [] };
     // Open on the project's own pipeline if it has one, else on the shared one.
     const own = pipelineProject !== '' && (await api('GET', projectSettingsPath(pipelineProject))).pipeline !== null;
     await loadPipelineEditor(own ? 'project' : 'shared');

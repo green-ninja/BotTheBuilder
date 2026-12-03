@@ -756,7 +756,9 @@ def claude_command(kind, model="", images=()):
     command = CLAUDE_CMD + ["--print", "--output-format", "stream-json", "--verbose", "--allowedTools", tools]
     if kind != "analyse":
         command += ["--permission-mode", "acceptEdits"]
-    model = model or os.environ.get("AIDER_MODEL", "")  # the model of the harness settings serves every tool
+    # The model of the harness settings serves every tool. With a local LLM server, though, that setting names
+    # a model of the server, which Claude Code cannot use: it then runs with its own default unless the step names one.
+    model = model or ("" if MODEL_PREFIX else os.environ.get("AIDER_MODEL", ""))
     if model:
         command += ["--model", model]
     if images:

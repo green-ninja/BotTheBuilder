@@ -347,9 +347,14 @@ you define the steps. The built-in default is:
   branch are all the next step is given. So the reviewer in step 4 really is a
   fresh pair of eyes, and you can read on the ticket what every step did.
 - **A step can have its own model and its own coding tool.** In the Pipeline
-  editor every report and code step has "Done with" and "Model for this
-  step". Leave them as they are and the step uses what is in Settings. Fill
-  them in to plan with a cheap model and write the code with a strong one, or
+  editor every report and code step has "Coding tool for this step" and
+  "Model for this step". Both are lists: the first entry, "As in Settings",
+  says what that currently is; below it are the models that can be meant
+  (those your local LLM server offers, or the short names the step's coding
+  tool knows for the providers you have a key for), and "Another model…"
+  opens a field for any other name. A line under the lists explains the
+  choice and warns if it cannot work, for example when a key is missing.
+  Choose something else than "As in Settings" to plan with a cheap model and write the code with a strong one, or
   to have the review done by a different model than the one that wrote the
   code. See [Coding tools](#coding-tools).
 - **General instructions** at the top of the Pipeline editor apply to every
@@ -399,7 +404,7 @@ you define the steps. The built-in default is:
 
 A report or code step is done by a coding tool, which talks to the model.
 Which one is set in Settings (**Coding tool**) and can be different for a
-single step (Pipeline editor, "Done with").
+single step (Pipeline editor, "Coding tool for this step").
 
 | Tool | How it works | What it needs |
 | --- | --- | --- |
@@ -423,7 +428,9 @@ single step (Pipeline editor, "Done with").
   whichever tool does the step (`--model`). Names differ between tools: for
   Claude Code use Anthropic's names or aliases (`sonnet`, `opus`). A local LLM
   server is used by Aider only; with one configured, a step's own model is the
-  name of a model of that server. `ANTHROPIC_...` and `CLAUDE_CODE_...`
+  name of a model of that server, and a step done with Claude Code that names
+  no model runs with Claude Code's own default. The Pipeline editor lists the
+  names that fit each case. `ANTHROPIC_...` and `CLAUDE_CODE_...`
   variables can be stored with the API keys, for example `ANTHROPIC_BASE_URL`
   for a gateway.
 - **Your own agent command:** `HARNESS_AGENT_CMD` is run in the ticket's

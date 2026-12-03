@@ -1218,3 +1218,8 @@ fieldset.budgets legend {
 .patch .note input {
   flex: 1;
 }
+
+/* The pipeline editor: the field for a model's name opens under the list it belongs to. */
+.pipeline-steps input[name='model_other'] {
+  margin-top: 6px;
+}

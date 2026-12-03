@@ -3,6 +3,44 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) The pipeline editor offers a choice of models for a step
+
+Requested directly by the human, so there is no ticket id: "I would like to
+have better UI/UX for setting up a model that's specific to a step in the
+pipeline. Currently it's like a text form and it's not clear what user should
+even put in there".
+
+What changed:
+
+- "Model for this step" in the Pipeline editor is a list instead of an empty
+  text field. First "As in Settings: <what that is now>"; then the models
+  that can be meant for the step: the models of the local LLM server (the one
+  in use marked), or the short names the step's coding tool knows, grouped by
+  provider, those with a stored key first; then models used here before; and
+  "Another model…", which opens a field for a name.
+- A line under it explains what belongs there, and a warning appears when the
+  choice cannot work: no key for Claude Code, no model set anywhere, a model
+  the LLM server does not offer.
+- The coding tool list of a step ("Coding tool for this step", formerly "Done
+  with") says what "As in Settings" is. Changing the tool resets the step's
+  model, since names differ between tools.
+- New file `public/models.js` (`modelChoices`) with that logic, free of the
+  DOM and tested.
+- Fix in `harness.py`: with a local LLM server set up, a step done with
+  Claude Code that names no model was given the server's model name. It now
+  runs with Claude Code's own default.
+- No change to the API: a step's `model` is still any well-formed name.
+
+Files touched:
+
+- `public/models.js` (new), `public/app.js` (`stepModelFields`,
+  `chosenModel`, `modelsUsedWith`, `renderPipelineDraft`,
+  `readPipelineDraft`, `openPipeline`), `public/style.css`, `harness.py`
+  (`claude_command`)
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) A features section at the top of the README
 
 Requested directly by the human, so there is no ticket id: "add a features

@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { parsePatch } from '../public/diff.js';
+import { OTHER_MODEL, modelChoices } from '../public/models.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
@@ -1877,6 +1878,63 @@ test('notifications in the browser say what is new since the last look, once', (
   assert.match(script, /browserNotifications\(\) && harness\.configured\) for \(const text of harnessEvents\(lastHarness, harness\)\) new Notification\(/);
 });
 
+test('the pipeline editor offers a step the models that can be meant: those of the LLM server, or the short names its coding tool knows', () => {
+  const names = (choices) => choices.groups.map((group) => [group.label, group.models.map((model) => model.name)]);
+  const hosted = { tool: 'aider', model: 'sonnet', llm_url: '', llm: null, variables: [{ name: 'ANTHROPIC_API_KEY' }], env_names: ['DEEPSEEK_API_KEY'] };
+
+  // Aider with a hosted model: the short names of the providers a key is stored for, here or in .env.
+  let choices = modelChoices({ tool: '', model: '' }, hosted);
+  assert.deepEqual([choices.tool, choices.inherited, choices.warning], ['aider', 'sonnet', '']);
+  assert.deepEqual(names(choices), [['Anthropic (you have ANTHROPIC_API_KEY)', ['sonnet', 'opus', 'haiku']], ['DeepSeek (you have DEEPSEEK_API_KEY)', ['deepseek', 'r1']]]);
+  assert.match(choices.hint, /^A short name stands for a model of that provider.*"Another model".*provider\/model/);
+  // Without any key, all of them, each saying which key it needs. And without a model anywhere, that is said.
+  choices = modelChoices({ tool: '', model: '' }, { ...hosted, model: '', variables: [], env_names: [] });
+  assert.deepEqual(choices.groups.map((group) => group.label), ['Anthropic (needs ANTHROPIC_API_KEY in Settings)', 'OpenAI (needs OPENAI_API_KEY in Settings)', 'Google Gemini (needs GEMINI_API_KEY in Settings)', 'DeepSeek (needs DEEPSEEK_API_KEY in Settings)']);
+  assert.match(choices.warning, /^No model is set in Settings, so this step has none\./);
+  assert.equal(modelChoices({ tool: '', model: 'opus' }, { ...hosted, model: '' }).warning, '', 'a step that names its own has one');
+  // What was used with this tool before is offered again, once, and not what the lists already hold.
+  choices = modelChoices({ tool: '', model: '' }, hosted, ['openrouter/x/y', 'opus', 'sonnet', 'openrouter/x/y', '']);
+  assert.deepEqual(names(choices).at(-1), ['Used here before', ['openrouter/x/y']]);
+  assert.deepEqual(choices.names, ['sonnet', 'opus', 'haiku', 'deepseek', 'r1', 'openrouter/x/y']);
+
+  // Aider with a local LLM server: that server's models, and nothing else, with the one in use marked.
+  const server = { tool: 'aider', model: 'ignored-while-a-server-is-set', llm_url: 'http://localhost:9931', llm_model: '', llm: { url: 'http://localhost:9931', models: ['org/big:Q4', 'org/small:Q8'], model: 'org/big:Q4', vision: true, error: null }, variables: [], env_names: [] };
+  choices = modelChoices({ tool: '', model: '' }, server, ['sonnet']);
+  assert.deepEqual([choices.inherited, choices.warning], ['org/big:Q4', '']);
+  assert.deepEqual(choices.groups, [{ label: 'On your LLM server (http://localhost:9931)', models: [{ name: 'org/big:Q4', note: 'the one in use now, accepts images' }, { name: 'org/small:Q8', note: '' }] }]);
+  assert.match(choices.hint, /^Your LLM server offers 2 models\./);
+  assert.match(modelChoices({ tool: '', model: 'sonnet' }, server).warning, /^"sonnet" is not among the models your LLM server offers right now\./);
+  // One model: nothing to choose, and that is said rather than left as a puzzle.
+  choices = modelChoices({ tool: '', model: '' }, { ...server, llm: { ...server.llm, models: ['org/big:Q4'], vision: false } });
+  assert.deepEqual(choices.groups[0].models, [{ name: 'org/big:Q4', note: 'the one in use now' }]);
+  assert.match(choices.hint, /^Your LLM server offers one model, so there is nothing to choose between/);
+  // A server that does not answer: no list, but the reason, and a name can still be typed.
+  choices = modelChoices({ tool: '', model: '' }, { ...server, llm: { url: server.llm_url, models: [], model: null, vision: false, error: 'The local LLM server at http://localhost:9931 does not answer (ECONNREFUSED).' } });
+  assert.deepEqual(choices.groups, []);
+  assert.match(choices.hint, /does not answer \(ECONNREFUSED\)\. Its models cannot be listed right now; you can still type a name/);
+
+  // A step done with Claude Code: Anthropic's short names, whatever the settings say about a local server, and its key.
+  choices = modelChoices({ tool: 'claude', model: '' }, server);
+  assert.deepEqual([choices.tool, choices.inherited, names(choices)], ['claude', '', [['Short names Claude Code knows', ['sonnet', 'opus', 'haiku']]]]);
+  assert.equal(choices.warning, 'No ANTHROPIC_API_KEY is stored in Settings. Claude Code needs one.');
+  choices = modelChoices({ tool: '', model: '' }, { ...hosted, tool: 'claude' });
+  assert.deepEqual([choices.tool, choices.inherited, choices.warning], ['claude', 'sonnet', '']);
+  // A command of the host: nothing is known about what it takes.
+  choices = modelChoices({ tool: 'custom', model: '' }, hosted, ['my-model']);
+  assert.deepEqual([names(choices), /\$HARNESS_STEP_MODEL/.test(choices.hint)], [[['Used here before', ['my-model']]], true]);
+  // Without the settings (they could not be read) the editor still has something to show.
+  choices = modelChoices({ tool: '', model: '' }, null);
+  assert.deepEqual([choices.tool, choices.inherited, choices.groups.length], ['aider', '', 4]);
+
+  // The page builds the list from this: "As in Settings" first, "Another model" last, and the explanation under it.
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.equal(OTHER_MODEL, '__other__');
+  assert.match(script, /textContent: choices\.inherited \? `As in Settings: \$\{choices\.inherited\}` : 'As in Settings'/);
+  assert.match(script, /el\('option', \{ value: OTHER_MODEL, textContent: 'Another model…' \}\)/);
+  assert.match(script, /el\('p', \{ className: 'hint', textContent: choices\.hint \}\)/);
+  assert.doesNotMatch(script, /placeholder: 'as in Settings'/, 'the bare text field is gone');
+});
+
 test('the filter form in index.html has exactly the fields the filter logic expects', () => {
   const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   const form = html.match(/<form id="filters"[\s\S]*?<\/form>/)[0];
@@ -1897,6 +1955,12 @@ test('the filter form in index.html has exactly the fields the filter logic expe
 });
 
 // --- Harness: supervision in botthebuilder -------------------------------------------
+
+/** The model harness.py would pass to Claude Code for a step that names none, with this environment; null if it passes none. */
+function claudeCommandModel(env) {
+  const code = 'import json, harness; command = harness.claude_command("code"); print(json.dumps(command[command.index("--model") + 1] if "--model" in command else None))';
+  return JSON.parse(execFileSync(python, ['-c', code], { cwd: ROOT, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', ...env }, encoding: 'utf8' }));
+}
 
 /** Stands in for the launcher sidecar and records what it was asked to do. */
 function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
@@ -5351,6 +5415,8 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.equal(run.code, 0, run.stdout);
   call = calls().at(-1);
   assert.deepEqual([flag(call.args, '--allowedTools'), flag(call.args, '--permission-mode'), flag(call.args, '--model')], ['Read,Glob,Grep,Edit,Write,Bash', 'acceptEdits', 'sonnet']);
+  assert.equal(claudeCommandModel({ AIDER_MODEL: 'openai/org/local:Q4', HARNESS_MODEL_PREFIX: 'openai/' }), null, 'a model of the local LLM server is Aider\'s, not Claude Code\'s');
+  assert.equal(claudeCommandModel({ AIDER_MODEL: 'sonnet' }), 'sonnet');
   assert.equal(git('show', `${branch}:fixed-by-claude.txt`), 'fixed in step 4');
   ticket = await item(id);
   assert.equal(ticket.status, 'Review');

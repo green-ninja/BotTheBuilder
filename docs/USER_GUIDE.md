@@ -437,12 +437,29 @@ the ticket's branch.
   the field empty if you do not need it. Test steps run a command and ignore
   it. A project with its own pipeline has its own general instructions.
 - Each step has a **name**, a **kind** and **instructions**.
-  - "Done with" and "Model for this step" (report and code steps) let one
-    step use another coding tool or another model than the ones in Settings:
-    a cheap model for the plan and a strong one for the code, say, or a
-    review by a different model than the one that wrote the code. Left as
-    they are, the step uses what is in Settings. The list of harness runs in
-    a ticket says which model did each step.
+  - "Coding tool for this step" and "Model for this step" (report and code
+    steps) let one step use another coding tool or another model than the
+    ones in Settings: a cheap model for the plan and a strong one for the
+    code, say, or a review by a different model than the one that wrote the
+    code. Both are lists you choose from:
+    - **As in Settings** is the first entry and says what that is right now,
+      for example "As in Settings: sonnet". Leave it and the step follows the
+      settings, also when you change them later.
+    - Below it are the models that make sense for this step. With a model on
+      your own computer, those are the models your LLM server offers (the one
+      in use is marked). With a hosted model, they are short names such as
+      `sonnet` or `opus`, grouped by provider; the providers you have stored
+      a key for come first.
+    - **Another model…** opens a field in which you type a name yourself,
+      for a model that is not in the list.
+    - The line under the lists says in a sentence what belongs here, and
+      turns red if the choice cannot work as it stands: no key for the
+      provider, no model set anywhere, or a model your LLM server does not
+      have.
+
+    If your LLM server offers only one model there is nothing to choose, and
+    the line says so. The list of harness runs in a ticket says which model
+    did each step.
   - Kind "Report" means the step reads and writes an answer, which becomes its
     comment on the ticket. It changes no code. Use it for planning, checking,
     reviewing and quality assurance.
