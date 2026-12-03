@@ -1743,7 +1743,7 @@ test('comments the product wrote under its former name are shown under the new o
 
 test('the product is called BotTheBuilder everywhere: in the board, the API reference, the files and the names', () => {
   const read = (path) => readFileSync(join(ROOT, path), 'utf8');
-  assert.match(read('public/index.html'), /<title>BotTheBuilder<\/title>[\s\S]*<h1>BotTheBuilder<\/h1>/);
+  assert.match(read('public/index.html'), /<title>BotTheBuilder<\/title>[\s\S]*<h1 class="brand" aria-label="BotTheBuilder" title="BotTheBuilder">.*<span class="sidebar-label">BotTheBuilder<\/span><\/h1>/);
   assert.match(read('public/docs.html'), /<title>BotTheBuilder API<\/title>/);
   assert.equal(JSON.parse(read('openapi.json')).info.title, 'BotTheBuilder API');
   assert.equal(JSON.parse(read('package.json')).name, 'botthebuilder');
@@ -1929,7 +1929,13 @@ test('projects are listed in a panel at the left that can be resized and minimis
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
   const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
-  assert.match(page, /<body>\n {2}<aside id="sidebar" class="sidebar" aria-label="Projects" hidden>[^]*<ul id="projects" class="projects"><\/ul>[^]*<button type="button" id="new-project"[^]*<div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical"[^]*<\/aside>\n\n {2}<div class="page">\n {2}<header class="topbar">/);
+  assert.match(page, /<body>\n {2}<aside id="sidebar" class="sidebar" aria-label="BotTheBuilder and its projects">[^]*<div id="project-list" class="project-list" hidden>[^]*<ul id="projects" class="projects"><\/ul>[^]*<button type="button" id="new-project"[^]*<div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical"[^]*<\/aside>\n\n {2}<div class="page">\n {2}<header class="topbar">/);
+  // The name of the product heads the panel, not the top bar: it is there before there is any project, and minimised its mark is left.
+  assert.match(page, /<aside id="sidebar"[^>]*>\n {4}<div class="sidebar-head">\n {6}<h1 class="brand" aria-label="BotTheBuilder" title="BotTheBuilder"><span class="brand-mark" aria-hidden="true">B<\/span><span class="sidebar-label">BotTheBuilder<\/span><\/h1>\n {6}<button type="button" id="sidebar-toggle"/);
+  assert.equal(page.match(/<h1/g).length, 1);
+  assert.doesNotMatch(page.slice(page.indexOf('<header class="topbar">')), /<h1/);
+  assert.match(script, /\$\('#project-list'\)\.hidden = !hasProjects\(\) && !harnessConfigured;/);
+  assert.doesNotMatch(script, /\$\('#sidebar'\)\.hidden/, 'the panel itself is always there');
   assert.match(page, /<main id="board" class="board" aria-label="Kanban board"><\/main>\n {2}<\/div>\n/);
   assert.doesNotMatch(page, /<select id="project"|project-box/);
   assert.doesNotMatch(script, /\$\('#project'\)|project-box/);

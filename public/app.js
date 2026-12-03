@@ -1735,7 +1735,7 @@ try {
   // Private mode, or storage switched off: it starts as it comes.
 }
 
-/** Shows the project list as `sidebarLayout` says. On a narrow screen it is always minimised: there is no room for more. */
+/** Shows the panel at the left as `sidebarLayout` says. On a narrow screen it is always minimised: there is no room for more. */
 function renderSidebar() {
   const sidebar = $('#sidebar');
   const minimised = sidebarLayout.minimised || narrowScreen.matches;
@@ -1745,7 +1745,7 @@ function renderSidebar() {
   toggle.hidden = narrowScreen.matches;
   toggle.textContent = minimised ? '»' : '«';
   toggle.ariaExpanded = String(!minimised);
-  toggle.title = minimised ? 'Show the project list in full' : 'Minimise the project list: only the initials of each project stay';
+  toggle.title = minimised ? 'Show this panel in full' : 'Minimise this panel: only the initials of each project stay';
   toggle.ariaLabel = toggle.title;
   const edge = $('#sidebar-resize');
   edge.hidden = narrowScreen.matches;
@@ -1803,8 +1803,9 @@ async function refreshProjects() {
   if (text === projectsText) return;
   projectsText = text;
   projects = JSON.parse(text);
-  $('#sidebar').hidden = !hasProjects() && !harnessConfigured;
-  // The project list at the left: one button per project. Minimised, only the initials are left of each.
+  // The panel at the left always carries the name of the product; its project list is there once there are projects.
+  $('#project-list').hidden = !hasProjects() && !harnessConfigured;
+  // One button per project. Minimised, only the initials are left of each.
   $('#projects').replaceChildren(
     ...projectEntries(projects).map((entry) =>
       el(

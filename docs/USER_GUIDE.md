@@ -37,9 +37,11 @@ agent claims or submits something. You never need to reload.
 
 ## A tour of the screen
 
-- **Projects** (the panel at the left): every project, the one whose tickets
-  you are looking at highlighted, and **New project** to create one (see
-  "Projects"). You can make the panel wider or narrower, or minimise it.
+- **The panel at the left:** the name BotTheBuilder at its top, and under
+  **Projects** every project, the one whose tickets you are looking at
+  highlighted, with **New project** to create one (see "Projects"). You can
+  make the panel wider or narrower, or minimise it; minimised, it shows the
+  mark "B" and the initials of each project.
 - **Top bar:** "API docs" opens the API reference, "Import CSV" creates many
   tickets at once, and "New item" creates one. **Suggestions (n)** appears
   when the agent has proposed follow-up tickets for the project on screen

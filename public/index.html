@@ -9,21 +9,23 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <aside id="sidebar" class="sidebar" aria-label="Projects" hidden>
+  <aside id="sidebar" class="sidebar" aria-label="BotTheBuilder and its projects">
     <div class="sidebar-head">
-      <h2 class="sidebar-label">Projects</h2>
-      <button type="button" id="sidebar-toggle" class="icon" aria-controls="projects" aria-expanded="true"></button>
+      <h1 class="brand" aria-label="BotTheBuilder" title="BotTheBuilder"><span class="brand-mark" aria-hidden="true">B</span><span class="sidebar-label">BotTheBuilder</span></h1>
+      <button type="button" id="sidebar-toggle" class="icon" aria-controls="sidebar" aria-expanded="true"></button>
     </div>
-    <ul id="projects" class="projects"></ul>
-    <div class="sidebar-foot">
-      <button type="button" id="new-project" title="Create a new project folder" aria-label="New project"><span aria-hidden="true">+</span><span class="sidebar-label"> New project</span></button>
+    <div id="project-list" class="project-list" hidden>
+      <h2 class="sidebar-label">Projects</h2>
+      <ul id="projects" class="projects"></ul>
+      <div class="sidebar-foot">
+        <button type="button" id="new-project" title="Create a new project folder" aria-label="New project"><span aria-hidden="true">+</span><span class="sidebar-label"> New project</span></button>
+      </div>
     </div>
     <div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Width of the project list" tabindex="0" title="Drag to make the project list wider or narrower. Drag far to the left to minimise it."></div>
   </aside>
 
   <div class="page">
   <header class="topbar">
-    <h1>BotTheBuilder</h1>
     <span id="offline" class="offline" hidden>Server unreachable, retrying…</span>
     <div id="harness" class="harness" hidden>
       <span id="harness-state" class="harness-state" role="status"></span>

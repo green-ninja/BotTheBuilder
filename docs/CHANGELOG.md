@@ -3,6 +3,28 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-04 · (no ticket id) The name BotTheBuilder heads the panel at the left
+
+Requested directly by the human, so there is no ticket id: "botthebuilder
+banner that's in top left should be a part of the resizable left-side
+banner/panel you just made instead of the "project view"".
+
+What changed:
+
+- The heading "BotTheBuilder" moved from the top bar into the head of the
+  panel at the left, with a mark "B" in front of it. Minimised, the mark is
+  what stays, above the button that opens the panel again.
+- The panel is therefore always there. What appears only once there are
+  projects (or a harness) is its project list, `#project-list`.
+- The top bar starts with the harness box.
+
+Files touched:
+
+- `public/index.html`, `public/app.js` (`refreshProjects`, `renderSidebar`),
+  `public/style.css`
+- `test/server.test.js`
+- `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-04 · (no ticket id) Projects are listed in a panel at the left
 
 Requested directly by the human, so there is no ticket id: "Instead of a

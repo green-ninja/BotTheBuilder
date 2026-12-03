@@ -168,9 +168,6 @@ textarea {
   background: var(--surface);
 }
 
-.topbar h1 {
-  font-size: 16px;
-}
 
 .topbar nav {
   display: flex;
@@ -216,8 +213,42 @@ textarea {
   gap: 8px;
   padding: 10px 12px;
 }
-.sidebar-head h2 {
+/* The name of the product, at the top of the panel. Minimised, its mark is what is left of it. */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  white-space: nowrap;
+}
+.brand-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 15px;
+  font-weight: 700;
+}
+.brand .sidebar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.project-list h2 {
   margin: 0;
+  padding: 6px 12px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
@@ -291,6 +322,9 @@ textarea {
 .sidebar.minimised .sidebar-foot {
   justify-content: center;
   padding: 10px 6px;
+}
+.sidebar.minimised .sidebar-head {
+  flex-direction: column;
 }
 .sidebar.minimised .projects {
   padding: 0 6px 8px;
