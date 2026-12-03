@@ -117,7 +117,7 @@ COMMAND_OUTPUT_CHARS = 6000
 COMMAND_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR", "VIRTUAL_ENV")
 # The download cache of the project, if BotTheBuilder mounted one: a folder that outlives this container, in which
 # package managers keep what they have fetched. Each is told through its own variable where to keep it.
-CACHE_DIR = os.environ.get("HARNESS_CACHE_DIR", "/cache")
+CACHE_DIR = os.environ.get("HARNESS_CACHE_DIR", "")  # set by the launcher when it mounted the cache; empty: there is none
 CACHE_ENV = {
     "npm_config_cache": "npm",
     "YARN_CACHE_FOLDER": "yarn",
@@ -867,8 +867,8 @@ def use_cache():
     inherits them: the coding tool and the commands it runs, and (through
     command_env) the commands of test and screenshot steps.
     """
-    if not os.path.isdir(CACHE_DIR) or not os.access(CACHE_DIR, os.W_OK):
-        if os.path.isdir(CACHE_DIR):
+    if not CACHE_DIR or not os.path.isdir(CACHE_DIR) or not os.access(CACHE_DIR, os.W_OK):
+        if CACHE_DIR and os.path.isdir(CACHE_DIR):
             log("the download cache at %s cannot be written to by this user, so it is not used" % CACHE_DIR)
         return False
     for name, folder in CACHE_ENV.items():

@@ -983,8 +983,10 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
   `use_cache` in `harness.py` sets `npm_config_cache`, `YARN_CACHE_FOLDER`,
   `npm_config_store_dir`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `GOMODCACHE` and
   `CARGO_HOME` to folders below it, for the coding tool and (through
-  `command_env`) for the commands of test and screenshot steps. If the folder
-  is missing or not writable, nothing is set. A caller can only say yes or
+  `command_env`) for the commands of test and screenshot steps. The harness
+  learns of the cache from `HARNESS_CACHE_DIR=/cache`, which the launcher
+  puts into the container's environment together with the volume; without
+  it, or if the folder is not writable, nothing is set. A caller can only say yes or
   no; the volume's name follows from the repository, so one project's cache
   is never mounted for another.
 - Fixed shape: `harnessSpec` builds the container from the launcher's own

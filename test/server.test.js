@@ -5708,6 +5708,12 @@ test('harness.py does a screenshot step: it starts the app, takes a picture of e
   run = await runHarness({ HARNESS_CACHE_DIR: join(dir, 'no-such-folder') });
   assert.match((await item(fourth)).comments.at(-2).body, /npm= pip= token=none/);
   assert.doesNotMatch(run.stdout, /download cache/);
+  // Nor when the harness is not told of one at all, as when the setting is off.
+  const fifth = await itemIn('To Do', { title: 'Fifth' });
+  await runHarness();
+  run = await runHarness();
+  assert.match((await item(fifth)).comments.at(-2).body, /npm= pip= token=none/);
+  assert.doesNotMatch(run.stdout, /download cache/);
 });
 
 test('a project can keep a download cache: a Docker volume of its own, mounted only when the human switched it on', async (t) => {
@@ -5720,10 +5726,12 @@ test('a project can keep a download cache: a Docker volume of its own, mounted o
   await launcher.start({ agentToken: 'tok', cache: true });
   await settled(launcher);
   assert.deepEqual(daemon.created[0].HostConfig.Binds, ['/Users/me/code/project:/repo', 'botthebuilder-cache-pinned:/cache']);
+  assert.equal(daemon.created[0].Env.at(-1), 'HARNESS_CACHE_DIR=/cache', 'and the harness is told that it is there');
   await launcher.stop();
   await launcher.start({ agentToken: 'tok' });
   await settled(launcher);
   assert.deepEqual(daemon.created[1].HostConfig.Binds, ['/Users/me/code/project:/repo'], 'not unless asked for');
+  assert.ok(!daemon.created[1].Env.some((entry) => entry.startsWith('HARNESS_CACHE_DIR')), 'and then the harness does not take the empty folder of the image for a cache');
   assert.throws(() => callerEnv({ HARNESS_CACHE_DIR: '/repo' }), Refused, 'where it is mounted is not for a caller to say');
 
   // The board: a setting, off by default, that is passed on with every start.

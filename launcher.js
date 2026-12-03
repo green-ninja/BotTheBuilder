@@ -305,7 +305,9 @@ export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = nu
     Cmd: [],
     WorkingDir: '/tmp',
     ...(config.user ? { User: config.user } : {}),
-    Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
+    // HARNESS_CACHE_DIR tells the harness that a download cache is mounted, and where. Without the volume it is not
+    // set: the folder exists in the image either way, and must not be mistaken for a cache.
+    Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`, ...(cache ? ['HARNESS_CACHE_DIR=/cache'] : [])],
     Labels: { 'botthebuilder.role': 'harness', ...(ticket ? { 'botthebuilder.ticket': ticket } : {}) },
     HostConfig: {
       // cache: the name of the repository's cache volume, mounted where the harness looks for it.

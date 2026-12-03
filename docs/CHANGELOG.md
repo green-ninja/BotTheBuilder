@@ -3,6 +3,27 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) The harness no longer takes the image's empty /cache folder for a download cache
+
+Found while checking, at the human's request, that every pipeline step is
+handed the results of the steps before it (it is; see `docs/TECHNICAL.md`,
+"Harness"). The log of every run said "using the project's download cache at
+/cache", also with the setting off: the folder exists in the harness image so
+that a volume mounted there is writable, and the harness took its presence
+for a cache. Nothing was shared (without the volume the folder is the
+container's own and is discarded with it), but the line was wrong.
+
+What changed:
+
+- The launcher tells the harness that a cache is mounted
+  (`HARNESS_CACHE_DIR=/cache` in the container's environment, only together
+  with the volume). Without that the harness uses none and says nothing.
+
+Files touched:
+
+- `launcher.js` (`harnessSpec`), `harness.py` (`CACHE_DIR`, `use_cache`),
+  `test/server.test.js`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) The pipeline editor offers a choice of models for a step
 
 Requested directly by the human, so there is no ticket id: "I would like to
