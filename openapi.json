@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.31.0",
+    "version": "1.32.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.31.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.32.0" }, "paths": {} } } }
           }
         }
       }
@@ -442,6 +442,34 @@
         }
       }
     },
+    "/api/items/{id}/replay": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Replay an item another way",
+        "description": "Creates a copy of the item in Backlog, to have the same ticket done again and compare the results: the same description, acceptance criteria, priority, project and attached files, a title that says it is a replay, and `replay_of` pointing at the original. `model` and `tool` become the copy's `run_model` and `run_tool`: the model and coding tool every report and code step of that one item is done with, whatever the pipeline and the settings say. Leave both out to replay with what applies now (after changing the pipeline, say). The copy gets its own branch from the base branch, so replay before the original is merged, or the copy starts from its result.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "model": { "type": "string", "maxLength": 200 }, "tool": { "type": "string", "enum": ["aider", "claude", "custom", ""] } } }, "example": { "model": "opus", "tool": "claude" } } } },
+        "responses": {
+          "201": { "description": "The new item", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/compare": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "An item beside its replays",
+        "description": "The original item and every replay of it, oldest first, whichever of them is asked about, each with what its harness runs took: the models used, the number of runs, the time, tokens and cost, how often it was sent back or failed, and whether a step was left unsatisfied. An item without replays gives a list of one.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": { "description": "One entry per item", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "status": { "type": "string" }, "replay_of": { "type": ["integer", "null"] }, "run_model": { "type": "string" }, "run_tool": { "type": "string" }, "models": { "type": "array", "items": { "type": "string" }, "description": "The models its runs were done with (with the coding tool in front if it was not Aider)" }, "runs": { "type": "integer" }, "seconds": { "type": "integer" }, "sent_back": { "type": "integer" }, "failed": { "type": "integer" }, "unresolved": { "type": "boolean" }, "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/api/items/{id}/pr": {
       "post": {
         "tags": ["Items (human)"],
@@ -586,6 +614,41 @@
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/lessons": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "The lessons of a project",
+        "description": "A lesson is a short rule a project has learned from work that was rejected or sent back, for example a convention the agent keeps missing. Lessons that are `active` are given to the model at every report and code step of every ticket of that project, in front of the step's own instructions. This lists the active ones and those an agent proposed that wait for the human's decision (`pending`), oldest first.",
+        "parameters": [{ "name": "project", "in": "query", "required": false, "description": "Only the lessons of this project.", "schema": { "type": "string" }, "example": "my-project" }],
+        "responses": { "200": { "description": "The lessons", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Lesson" } } } } } }
+      },
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Add a lesson",
+        "description": "Adds a lesson to a project, in force at once. A lesson can also be added while rejecting an item: see `lesson` of POST /api/items/{id}/move. A project can have 30 lessons in force.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "maxLength": 500, "description": "The rule, in a sentence or two" }, "project": { "type": "string", "description": "Default: the current project" } } }, "example": { "text": "Every new route has a test in test/server.test.js.", "project": "my-project" } } } },
+        "responses": {
+          "201": { "description": "The lesson", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lesson" } } } },
+          "409": { "description": "The project has that lesson already, or 30 in force", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "This project has that lesson already (or had it, and it was discarded)." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/lessons/{id}": {
+      "patch": {
+        "tags": ["Items (human)"],
+        "summary": "Reword, keep or drop a lesson",
+        "description": "`text` changes the words. `status` \"active\" keeps a lesson an agent proposed; \"discarded\" drops a lesson, proposed or in force. A discarded lesson is not proposed again by an agent.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the lesson", "schema": { "type": "integer", "minimum": 1 }, "example": 4 }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string", "maxLength": 500 }, "status": { "type": "string", "enum": ["active", "discarded"] } } }, "example": { "status": "active" } } } },
+        "responses": {
+          "200": { "description": "The lesson", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lesson" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The project has 30 lessons in force already", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "This project has 30 lessons in force, and every one of them is read by the model at every step. Remove or merge some first." } } } },
           "422": { "$ref": "#/components/responses/Invalid" }
         }
       }
@@ -1103,6 +1166,25 @@
         }
       }
     },
+    "/api/agent/items/{id}/lessons": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Propose a lesson",
+        "description": "While working on an In Progress item: proposes a rule that the agent had to learn on this item (its work was rejected or sent back for it) and that will hold for later tickets of the project. The proposal waits for the human, who keeps or drops it; only a kept lesson is given to later steps. At most 3 proposals of one item can wait at a time. A lesson the project has already, or that the human turned down before, is not stored again (200 with `stored: false`).",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "security": [{ "agentToken": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "maxLength": 500, "description": "The rule, in one sentence, without reference to the item" } } }, "example": { "text": "Quote every CSV field that contains a comma." } } } },
+        "responses": {
+          "200": { "description": "Not stored: the project has it already", "content": { "application/json": { "schema": { "type": "object", "properties": { "stored": { "type": "boolean" }, "reason": { "type": "string" } } } } } },
+          "201": { "description": "Stored, waiting for the human", "content": { "application/json": { "schema": { "type": "object", "properties": { "stored": { "type": "boolean" }, "lesson": { "$ref": "#/components/schemas/Lesson" } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not In Progress, or 3 proposals of it wait already", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #7 already has 3 lessons waiting for the human. Propose no more for now." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
     "/api/agent/items/{id}/screenshots": {
       "post": {
         "tags": ["Agent"],
@@ -1557,6 +1639,9 @@
           "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
           "pull": { "type": ["object", "null"], "description": "The pull request the item's work was published as, or null. number and url; repo (owner/name on GitHub); state (open, merged or closed); ci, how its checks stand as last asked (pending, passing, failing, or none if the repository has no checks; null before the first look); note (the failing checks, or why GitHub could not be asked, or why no pull request could be opened, in which case there is no number); commit (the head commit); review (the id of the last review that requested changes and sent the item back); rejected (the commit whose failing checks sent it back)", "properties": { "number": { "type": "integer" }, "url": { "type": "string" }, "repo": { "type": "string" }, "state": { "type": "string" }, "ci": { "type": ["string", "null"] }, "note": { "type": ["string", "null"] }, "commit": { "type": "string" } } },
           "github_issue": { "type": ["integer", "null"], "description": "The number of the GitHub issue the item was imported from, if it was" },
+          "replay_of": { "type": ["integer", "null"], "description": "For a replay: the id of the original item (see POST /api/items/{id}/replay)" },
+          "run_model": { "type": "string", "description": "The model every report and code step of this item is done with, whatever the pipeline and the settings say; empty for none. Editable" },
+          "run_tool": { "type": "string", "enum": ["", "aider", "claude", "custom"], "description": "The same for the coding tool. Editable" },
           "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
           "hold_reason": { "type": ["string", "null"], "description": "The reason in words, for example how much of the budget was used" },
           "retries": { "type": "integer", "description": "How often the step the item is on has been tried again by itself after a failure that may pass. Reset when the step is done" },
@@ -1811,6 +1896,20 @@
           "step": { "type": ["integer", "null"], "description": "For a screenshot: the index of the pipeline step that took it" }
         }
       },
+      "Lesson": {
+        "type": "object",
+        "description": "A rule a project has learned from rejected work.",
+        "required": ["id", "project", "text", "source", "status", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "project": { "type": "string" },
+          "text": { "type": "string", "maxLength": 500 },
+          "source": { "type": "string", "enum": ["human", "agent"], "description": "Who wrote it" },
+          "item_id": { "type": ["integer", "null"], "description": "The item it came from: the one that was rejected, or the one the agent was working on" },
+          "status": { "type": "string", "enum": ["pending", "active", "discarded"], "description": "pending: proposed by an agent, waiting for the human. active: in force, given to every model step of the project" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
       "ProposedTicket": {
         "type": "object",
         "description": "A ticket an agent proposes for a plan.",
@@ -2032,6 +2131,7 @@
           "status": { "$ref": "#/components/schemas/Status" },
           "position": { "type": "integer", "minimum": 0, "description": "Index in the target column, 0 = top. Omit for the bottom" },
           "comment": { "type": "string", "description": "Stored as a comment by \"human\". Required when moving Review -> To Do" },
+          "lesson": { "type": "string", "maxLength": 500, "description": "Only with a rejection (\"Review\" to \"To Do\"): the rule behind it. It is kept as a lesson of the item's project, in force at once, and given to every later model step of that project" },
           "restart_step": { "type": ["integer", "null"], "minimum": 0, "description": "Only with status \"To Do\": the index (0 = first) of the pipeline step the item starts at when an agent claims it next. Use it when rejecting work whose plan is fine and whose code needs a fix: name the code step, and the steps before it are not run again. Left out, null or 0: the whole pipeline runs again. Must be a step of the pipeline of the item's project (422)" }
         }
       },

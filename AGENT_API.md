@@ -272,6 +272,31 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
 - Suggest only real, concrete work, and only a few things. Do not suggest what
   your own item already covers.
 
+## Lessons
+
+A project can have lessons: short rules the human kept from earlier work that
+was rejected. `GET /api/agent/pipeline?project=...` returns them as
+`lessons`, a list of sentences. Keep to every one of them in every step.
+
+If your work on an item was rejected or sent back and what you had to correct
+is a rule that will hold for later items of the project too, you may propose
+it, while the item is In Progress:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "Quote every CSV field that contains a comma."}' \
+  "$BOARD/api/agent/items/7/lessons"
+```
+
+One sentence, without reference to the item. The human decides whether it is
+kept; until then it is not a lesson. `200` with `"stored": false` means the
+project has it already or the human turned it down before; `409` means three
+proposals of this item are waiting, so propose no more.
+
+An item may also carry `run_model` and `run_tool`: the model and coding tool
+the human wants this one item done with, in every step, whatever the pipeline
+says.
+
 ## Archived items
 
 If the human archives the item you are working on, your next comment or review

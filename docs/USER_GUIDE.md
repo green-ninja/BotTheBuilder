@@ -988,6 +988,38 @@ according to its priority and sees your comment together with the earlier
 history. Be specific: your comment is the agent's instruction for the next
 round.
 
+### Teaching the agent with a lesson
+
+If you find yourself rejecting for the same reason again and again, turn the
+reason into a **lesson**. In the reject dialog, fill in "A lesson for later
+tickets" with the rule, in a sentence, worded so that it makes sense without
+this ticket: "Every new route has a test", "User-facing text is English,
+British spelling". From then on the agent is given that rule at every step of
+every ticket of this project.
+
+Press **Lessons** in the top bar to see the lessons of the project on
+screen. There you can add one directly, reword one, or remove one. The agent
+can propose lessons as well; the button then reads "Lessons (1 new)", and a
+proposal only counts once you press **Keep**. Discarded proposals are not
+made again.
+
+Keep lessons few and general. For long or detailed rules, a conventions file
+in the project (see "Read-only context files" in the settings) is the better
+place.
+
+### Trying a ticket again another way
+
+To compare models or coding tools on real work, open a ticket that is in
+Review or Done and look for **Replay** near the bottom of the panel. Choose
+what the copy should be done with and press **Replay this ticket**. The copy
+lands in Backlog with "(replay ...)" in its title; move it to To Do. When it
+has been worked on, both tickets show a table with what each took: models,
+runs, time, send-backs, tokens and cost. Read the changes of both, keep the
+better one, and archive the other.
+
+Do this before you approve the original: a replay starts from the project as
+it is, and after approval that includes the original's work.
+
 ## Editing and deleting
 
 - Open a card, change the title, priority, description or acceptance criteria

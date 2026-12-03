@@ -58,7 +58,9 @@ from the claiming agent or the activity log, and `runs.agent` and
 `items.hold_kind`, `items.hold_reason`, `items.round_run` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
 (1.28); add `items.pull` and `items.github_issue` (1.30); add
-`attachments.source` and `attachments.step` (1.31). The table `plans` (1.29) is new and is created like any table of a
+`attachments.source` and `attachments.step` (1.31); add `items.replay_of`,
+`items.run_model` and `items.run_tool` (1.32). The table `lessons` (1.32) is
+new, like `plans`. The table `plans` (1.29) is new and is created like any table of a
 new database.
 
 ### `items`
@@ -92,6 +94,8 @@ new database.
 | `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
 | `pull` | TEXT | nullable | The pull request the item's work was published as: a JSON object `{number, url, repo, state, ci, note, commit, review, rejected}`; see "Pull requests and issues on GitHub" |
 | `github_issue` | INTEGER | nullable | The number of the GitHub issue the item was imported from |
+| `replay_of` | INTEGER | nullable | For a replay: the id of the original item |
+| `run_model`, `run_tool` | TEXT | NOT NULL DEFAULT '' | The model and coding tool every model step of this item is done with, ahead of the step's and the settings'; editable |
 | `retries`, `retry_at` | INTEGER, TEXT | NOT NULL DEFAULT 0; nullable | How often the step the item is on has been tried again after a failure that may pass, and when the next try is due. Reset by a completed step, a claim, a move and a resume |
 | `budget_grants` | INTEGER | NOT NULL DEFAULT 0 | How often the human resumed the item after its budget was used up, since the last claim |
 
@@ -197,6 +201,20 @@ One row per goal the human asked to have broken down into tickets.
 | `slot` | INTEGER | the harness container that is or was at work on it |
 | `created_at`, `started_at`, `ended_at` | TEXT | |
 | `tokens_sent`, `tokens_received`, `cost_usd` | INTEGER, INTEGER, REAL | what the planning run used, if it said |
+
+### `lessons`
+
+What a project has learned from rejected work.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `project` | TEXT | the project it holds for |
+| `text` | TEXT | the rule, at most 500 characters |
+| `source` | TEXT | `human` or `agent` |
+| `item_id` | INTEGER | the item it came from; SET NULL when that is deleted |
+| `status` | TEXT | `pending` (proposed by an agent), `active` (in force) or `discarded` (kept as a row, so that the same words are not proposed again) |
+| `created_at` | TEXT | |
 
 ### `settings`
 
@@ -553,6 +571,31 @@ projects (`harness_config`) or for one (`project_config`; `deliveryFor`).
   handed to git by a credential helper defined on the command line, so it is
   in no URL, no command line and no file. What git printed is passed back
   with anything that looks like credentials in an address removed.
+
+### Lessons and replays
+
+- A lesson is a row of `lessons`. The human adds one with `POST
+  /api/lessons`, or with `lesson` in a rejection (`POST
+  /api/items/:id/move`, only for Review to To Do; stored for the item's
+  project after the move), both `active` at once. An agent proposes one with
+  `POST /api/agent/items/:id/lessons` (In Progress only, at most 3 pending
+  per item), stored as `pending`. `PATCH /api/lessons/:id` rewords, keeps
+  (`active`) or drops (`discarded`). `db.addLesson` refuses words the project
+  already has in any status, compared without regard to case. At most 30 are
+  in force per project.
+- Use: `GET /api/agent/pipeline?project=` returns the active lessons of the
+  project as `lessons` (`db.activeLessons`), and `build_prompt` in
+  `harness.py` puts them in a section of their own after the general
+  instructions. The prompt also offers the model the line `LESSON: ...`
+  (`propose_lessons` posts at most two per step).
+- A replay is a copy made by `db.replayItem` (`POST /api/items/:id/replay
+  {model, tool}`): the text, priority, project and the human's attachments,
+  `replay_of` (always the original, also for a replay of a replay) and
+  `run_model` / `run_tool`. Those two are ordinary editable fields of any
+  item. The harness uses them ahead of the step's own and the settings'
+  (`step_tool(step, item)`, `run_model_step`), and `openRun` records them.
+- `GET /api/items/:id/compare` gives the original and its replays
+  (`db.replayFamily`) with what their runs took, computed from `runs`.
 
 ### Suggestions for follow-up tickets
 
@@ -1542,6 +1585,9 @@ README.
 | Screenshots are a step without a model, and attachments | What a change looks like is evidence, like a test result: it should not depend on a model's willingness to look. As attachments the pictures are where the human reviews, and the existing path for images shows them to later steps. |
 | Only pages on `localhost` can be photographed | The step is for the app the ticket changes, running in the container. An address elsewhere would turn the harness into something that fetches arbitrary pages with a browser. |
 | The agent can attach screenshots and nothing else | Attachments were the human's alone. The exception is narrow on purpose: images only, only while the item is In Progress, a small number, marked as the harness's. |
+| Lessons are sentences the human keeps, not something a model distils by itself | What the next hundred prompts contain should be decided by the person who rejects the work. An agent may propose, since it knows what it had to correct, but a proposal has no effect until it is kept, and a discarded one stays discarded. |
+| Lessons go into the prompt whole, and are limited | Retrieval would need embeddings and guesswork about relevance. Thirty sentences cost little and are always there; the limit keeps them from crowding out the ticket. Longer rules belong in the project's conventions file. |
+| A replay is an ordinary item with its own branch | Comparing two approaches needs nothing new if the second attempt is simply another ticket: the board, the pipeline, the runs and the diff all work as they are. Only the link (`replay_of`) and the override (`run_model`, `run_tool`) are added. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

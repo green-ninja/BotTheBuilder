@@ -109,6 +109,7 @@ LOOP_DISTINCT = 30
 LOOP_MIN_LINE = 20
 OUTPUT_TAIL_LINES = 40
 MAX_FOLLOW_UPS = 3  # how many follow-up tickets one step may suggest
+MAX_LESSONS = 2  # how many lessons one step may propose
 COMMAND_TAIL_LINES = 120  # how much of a test step's output is kept for the ticket
 COMMAND_OUTPUT_CHARS = 6000
 # What a test step's command gets in its environment. The agent token and the
@@ -370,7 +371,7 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider"):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider", lessons=()):
     step = steps[index]
     analyse = step["kind"] == "analyse"
     # Aider is handed files and answers once. The other tools are agents: they look around and act by themselves.
@@ -401,6 +402,10 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
     if general.strip():
         # What the human wants every step to keep in mind comes first; the step's own instructions follow and build on it.
         lines += ["", "# General instructions (they apply to every step of the work on this ticket)", general.strip()]
+    if lessons:
+        # What earlier tickets of this project taught: the human rejected work for these reasons before.
+        lines += ["", "# Lessons from earlier tickets of this project (keep to every one of them)"]
+        lines += ["- " + lesson for lesson in lessons]
     lines += [
         "",
         "# Your task in this step",
@@ -487,6 +492,11 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         "  refactoring), do not do it. Propose it instead, each on a line of its own, at most %d, in exactly this form:" % MAX_FOLLOW_UPS,
         "  FOLLOW-UP: <short title> | <one or two sentences on what and why>",
         "  The human decides whether it becomes a ticket. Most steps have nothing to propose; then write no such line.",
+        "- If work on this ticket was rejected or sent back, and what had to be corrected is a rule that will hold for",
+        "  later tickets of this project too (a convention, a mistake not to repeat), state the rule on a line of its",
+        "  own, at most %d, in exactly this form:" % MAX_LESSONS,
+        "  LESSON: <the rule, in one sentence, without reference to this ticket>",
+        "  The human decides whether it is kept. Write no such line for something that only concerns this ticket.",
     ]
     if may_ask:
         lines += ["- Decide open points yourself wherever you reasonably can: make an assumption and state it."]
@@ -807,13 +817,13 @@ def commit_changes(message):
         git("commit", "--quiet", "--no-verify", "-m", message)
 
 
-def step_tool(step):
-    """The coding tool for a step: its own, else the one from the harness settings."""
-    tool = step.get("tool") or TOOL
+def step_tool(step, item=None):
+    """The coding tool for a step: the one the ticket names (a replay does), else the step's own, else the one from the harness settings."""
+    tool = (item or {}).get("run_tool") or step.get("tool") or TOOL
     return tool if tool in TOOL_NAMES else "aider"
 
 
-def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general=""):
+def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general="", lessons=()):
     """Has the step's coding tool do one analyse or code step.
 
     Returns (exit code or None if it was stopped, last output lines, reason it
@@ -821,9 +831,9 @@ def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), ima
     their changes have them committed here.
     """
     step = steps[index]
-    tool = step_tool(step)
-    model = step.get("model") or ""
-    prompt = build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general, tool)
+    tool = step_tool(step, item)
+    model = item.get("run_model") or step.get("model") or ""
+    prompt = build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general, tool, lessons)
     if tool == "aider":
         # A model of the local LLM server is addressed through the same provider as the server's default model.
         return run_aider(prompt, step["kind"], conflicts, images, MODEL_PREFIX + model if model else "")
@@ -1062,6 +1072,17 @@ def suggest_follow_ups(item_id, answer):
             break
 
 
+def propose_lessons(item_id, answer):
+    """Posts the rules the model says it learned ("LESSON: ..." lines) as proposals for the human to keep or drop."""
+    for text in re.findall(r"^\W*LESSON:[ \t]*(\S.*)$", answer, flags=re.MULTILINE | re.IGNORECASE)[:MAX_LESSONS]:
+        status, body = api("POST", "/items/%d/lessons" % item_id, {"text": text.strip(" *`\t")[:500]})
+        if status == 201:
+            log("ticket #%d: proposed a lesson: %s" % (item_id, text.strip()))
+        elif status != 200:
+            log("ticket #%d: lesson not accepted (HTTP %s): %s" % (item_id, status, (body or {}).get("error")))
+            break
+
+
 def step_verdict(answer):
     """How the model ended the step: "done", "send_back" or "question". The last "STEP RESULT:" line counts; none means done."""
     verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK|QUESTION)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
@@ -1081,7 +1102,7 @@ AFTER_TRANSIENT = (
 )
 
 
-def run_step(item, steps, index, max_returns, questions=False, general=""):
+def run_step(item, steps, index, max_returns, questions=False, general="", lessons=()):
     """Runs one pipeline step for a claimed ticket and reports it.
 
     Returns "next" (the ticket moved on), "back" (it was sent back a step),
@@ -1129,9 +1150,9 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
             merged = git("rev-parse", "HEAD")
             images, unseen = fetch_attachments(item)
-            tool_name = TOOL_NAMES[step_tool(step)]
+            tool_name = TOOL_NAMES[step_tool(step, item)]
             try:
-                code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
+                code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general, lessons)
             finally:
                 report_usage(item_id)  # also when the step failed or was stopped: it was used all the same
             if stopped:
@@ -1154,6 +1175,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
 
         if step["kind"] not in CHECK_KINDS:
             suggest_follow_ups(item_id, answer)
+            propose_lessons(item_id, answer)
         if step["kind"] in CHECK_KINDS:
             pass
         elif step["kind"] == "analyse":
@@ -1445,9 +1467,10 @@ def main():
     max_returns = (pipeline or {}).get("max_returns") or 0
     questions = bool((pipeline or {}).get("questions"))
     general = (pipeline or {}).get("general_prompt") or ""
+    lessons = [text for text in (pipeline or {}).get("lessons") or [] if isinstance(text, str)]
     index = item.get("pipeline_step") or 0
     if index < len(steps):
-        outcome = run_step(item, steps, index, max_returns, questions, general)
+        outcome = run_step(item, steps, index, max_returns, questions, general, lessons)
         if outcome in ("gone", "asked"):
             return
         index += 1 if outcome == "next" else -1

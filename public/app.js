@@ -347,16 +347,18 @@ function onDrop(event) {
 async function requestMove(item, status, position) {
   let comment;
   let restart_step;
+  let lesson;
   if (item.status === 'Review' && status === 'To Do') {
     const rejection = await ask('reject', item);
     if (rejection === null) return refresh();
-    ({ comment, restart_step } = rejection);
+    ({ comment, restart_step, lesson } = rejection);
   } else if (item.status === 'Review' && status === 'Done') {
     const tickedInPanel = open?.id === item.id && docsChecked.checked;
     if (!tickedInPanel && (await ask('approve', item)) === null) return refresh();
   }
   try {
-    const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment, restart_step });
+    const moved = await api('POST', `/api/items/${item.id}/move`, { status, position, comment, restart_step, lesson });
+    if (lesson) toast('The lesson is kept: the model is given it at every step of this project from now on.');
     if (moved.merged_at && !item.merged_at) toast(`#${item.id} is done. Its branch was merged, so the files are now in the project folder.`);
   } catch (err) {
     if (!(await offerConflictFix(item, err))) toast(err.message, 'error');
@@ -398,6 +400,7 @@ function ask(mode, item) {
     ...pipelineSteps.map((step, index) => el('option', { value: String(index), textContent: `Step ${index + 1}: ${step.name}${index === 0 ? ' (the whole pipeline again)' : ''}` })),
   );
   $('#move-restart-field').hidden = !reject || !harnessConfigured || pipelineSteps.length < 2;
+  $('#move-lesson-field').hidden = !reject;
   $('#move-check-field').hidden = reject;
   moveForm.elements.comment.required = reject;
   moveForm.elements.checked.required = !reject;
@@ -410,7 +413,7 @@ function ask(mode, item) {
       () => {
         if (moveDialog.returnValue !== 'ok') resolve(null);
         else if (!reject) resolve(true);
-        else resolve({ comment: moveForm.elements.comment.value.trim(), restart_step: $('#move-restart-field').hidden ? undefined : Number(restart.value) });
+        else resolve({ comment: moveForm.elements.comment.value.trim(), restart_step: $('#move-restart-field').hidden ? undefined : Number(restart.value), lesson: moveForm.elements.lesson.value.trim() || undefined });
       },
       { once: true },
     );
@@ -574,6 +577,9 @@ function renderPanel(detail) {
   const sentBack = runs.filter((run) => run.outcome === 'sent_back').length;
   const spent = detail.spend?.total;
   $('#runs-summary').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}, ${formatDuration(ended.reduce((sum, run) => sum + run.seconds, 0))} in total${sentBack ? `, sent back ${sentBack}×` : ''}${spent ? formatUsage(spent, ', ') : ''}.`;
+  // Replay: the same ticket done again with another tool or model, and the results side by side.
+  $('#replay-box').hidden = archived || !harnessConfigured || !['Review', 'Done'].includes(detail.status);
+  if (!$('#replay-box').hidden && previous?.id !== detail.id) loadComparison(detail.id);
   // On hold: the harness has set the ticket aside until the human says to go on.
   $('#hold-note').hidden = !detail.hold_reason || archived;
   $('#hold-text').textContent = detail.hold_reason ? `This ticket is on hold. ${detail.hold_reason} The harness works on other tickets meanwhile.` : '';
@@ -1585,6 +1591,9 @@ async function refreshProjects() {
   select.value = projects.current;
   // Follow-up tickets the agent proposed for the project on screen (for all, where there are no projects).
   const suggested = projects.projects.filter((project) => !hasProjects() || project.name === projects.current).reduce((sum, project) => sum + project.suggestions, 0);
+  // Lessons an agent proposed for the project on screen wait for a decision: the button says how many.
+  const proposed = projects.projects.filter((project) => project.name === projects.current).reduce((sum, project) => sum + (project.lessons ?? 0), 0);
+  $('#lessons-open').textContent = proposed ? `Lessons (${proposed} new)` : 'Lessons';
   // Planning needs a project to read, and the harness to do it.
   $('#plans-open').hidden = !harnessConfigured || projects.current === '';
   $('#suggestions-open').hidden = suggested === 0;
@@ -1599,6 +1608,123 @@ async function refreshProjects() {
 // --- Suggested follow-up tickets -----------------------------------------------
 
 /** Lists the agent's suggestions for the project on screen, each with "Add to Backlog" and "Discard". */
+// --- Replays and lessons ---------------------------------------------------------
+
+/** Shows the open ticket beside its replays: what each took. */
+async function loadComparison(id) {
+  const tool = $('#replay-tool');
+  if (tool.options.length === 0) tool.replaceChildren(el('option', { value: '', textContent: 'As the pipeline says' }), ...Object.entries(TOOL_LABELS).map(([value, textContent]) => el('option', { value, textContent: textContent.split(' (')[0] })));
+  let family = [];
+  try {
+    family = await api('GET', `/api/items/${id}/compare`);
+  } catch {
+    // The comparison is an extra; the ticket is shown without it.
+  }
+  if (open?.id !== id) return;
+  const cell = (value) => el('td', { textContent: String(value) });
+  $('#replay-table').hidden = family.length < 2;
+  $('#replay-status').textContent =
+    family.length < 2
+      ? 'Have the same ticket done again with another coding tool or model, and compare. The copy lands in Backlog; its work is on a branch of its own.'
+      : 'This ticket and its replays, side by side. Open each to read its changes.';
+  $('#replay-table tbody').replaceChildren(
+    ...family.map((entry) =>
+      el(
+        'tr',
+        {},
+        el('th', { scope: 'row', textContent: `#${entry.id}${entry.id === id ? ' (this one)' : ''}${entry.replay_of === null ? ' · original' : ''}` }),
+        cell(entry.models.join(', ') || [entry.run_tool, entry.run_model].filter(Boolean).join(' ') || 'not run yet'),
+        cell(`${entry.status}${entry.unresolved ? ' (not all steps satisfied)' : ''}`),
+        cell(entry.runs),
+        cell(entry.runs ? formatDuration(entry.seconds) : ''),
+        cell(entry.sent_back),
+        cell(entry.runs ? formatTokens(entry.tokens_sent + entry.tokens_received) : ''),
+        cell(entry.cost_usd ? formatCost(entry.cost_usd) : ''),
+      ),
+    ),
+  );
+}
+
+async function createReplay() {
+  if (!open?.id) return;
+  try {
+    const copy = await api('POST', `/api/items/${open.id}/replay`, { tool: $('#replay-tool').value, model: $('#replay-model').value.trim() });
+    toast(`Created #${copy.id} in Backlog: "${copy.title}". Move it to To Do to have it worked on.`);
+    boardText = '';
+    await refresh();
+    loadComparison(open.id);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/** Shows the lessons of the current project: those in force, and those an agent proposed. */
+async function showLessons() {
+  const dialog = $('#lessons-dialog');
+  let lessons;
+  try {
+    lessons = await api('GET', `/api/lessons?project=${encodeURIComponent(projects.current)}`);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const act = (text, change, primary = false) => {
+    const button = el('button', { type: 'button', textContent: text, className: primary ? 'primary' : '' });
+    button.addEventListener('click', async () => {
+      try {
+        await api('PATCH', `/api/lessons/${change.id}`, change.body);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      projectsText = '';
+      await refresh();
+      showLessons();
+    });
+    return button;
+  };
+  const pending = lessons.filter((lesson) => lesson.status === 'pending');
+  $('#lessons-list').replaceChildren(
+    ...[...pending, ...lessons.filter((lesson) => lesson.status === 'active')].map((lesson) => {
+      const proposed = lesson.status === 'pending';
+      const reword = el('button', { type: 'button', textContent: 'Reword' });
+      reword.addEventListener('click', async () => {
+        const text = prompt('The lesson, in a sentence or two:', lesson.text);
+        if (text === null || text.trim() === '' || text.trim() === lesson.text) return;
+        try {
+          await api('PATCH', `/api/lessons/${lesson.id}`, { text: text.trim() });
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        showLessons();
+      });
+      return el(
+        'li',
+        {},
+        el('p', { className: 'text', textContent: lesson.text }),
+        el('p', { className: 'hint', textContent: `${proposed ? 'Proposed by the agent' : lesson.source === 'agent' ? 'Proposed by the agent, kept by you' : 'Written by you'}${lesson.item_id ? `, from #${lesson.item_id}` : ''}, ${formatTime(lesson.created_at)}${proposed ? '. Not in force until you keep it.' : ''}` }),
+        el('div', { className: 'actions' }, ...(proposed ? [act('Keep', { id: lesson.id, body: { status: 'active' } }, true)] : []), reword, act(proposed ? 'Discard' : 'Remove', { id: lesson.id, body: { status: 'discarded' } })),
+      );
+    }),
+  );
+  if (lessons.length === 0) $('#lessons-list').append(el('li', { className: 'empty', textContent: 'None yet. Add one below, or state one when you reject a ticket.' }));
+  if (!dialog.open) dialog.showModal();
+  return undefined;
+}
+
+async function submitLesson(event) {
+  event.preventDefault();
+  const form = $('#lesson-form');
+  const error = $('#lesson-error');
+  error.hidden = true;
+  try {
+    await api('POST', '/api/lessons', { text: form.elements.text.value, project: projects.current });
+    form.reset();
+    showLessons();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
 // --- Plans: a goal broken down into tickets -------------------------------------
 
 const PLAN_STATUS = {
@@ -1966,6 +2092,10 @@ panel.addEventListener('drop', (event) => {
 });
 $('#suggestions-open').addEventListener('click', showSuggestions);
 $('#plans-open').addEventListener('click', showPlans);
+$('#lessons-open').addEventListener('click', showLessons);
+$('#lessons-close').addEventListener('click', () => $('#lessons-dialog').close());
+$('#lesson-form').addEventListener('submit', submitLesson);
+$('#replay-create').addEventListener('click', createReplay);
 $('#plans-close').addEventListener('click', () => $('#plans-dialog').close());
 $('#plan-form').addEventListener('submit', submitPlan);
 $('#suggestions-close').addEventListener('click', () => $('#suggestions-dialog').close());

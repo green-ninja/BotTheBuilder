@@ -38,6 +38,11 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - The agent can suggest follow-up tickets for work it notices outside its
   ticket. Suggestions wait in a list; you add one to the Backlog or discard
   it. The agent never creates tickets itself.
+- What you reject for can be kept as a **lesson** of the project: a short
+  rule that the model is given at every step of every later ticket, so the
+  same mistake is not made twice.
+- A ticket can be **replayed** with another model or coding tool, and the
+  two results compared: time, tokens, cost, send-backs.
 - You can give the agent a goal instead of tickets: it reads the project and
   proposes the tickets for it, in order, with what each needs done first. You
   untick what you do not want and add the rest to the Backlog.
@@ -441,6 +446,43 @@ and store a **GitHub token** in Settings.
   otherwise merges locally.
 - For a GitHub Enterprise server, set `HARNESS_GITHUB_URL` and
   `GITHUB_API_URL` in `.env`.
+
+### Lessons and replays
+
+**Lessons.** A rejection comment is read once, by the steps of that one
+ticket. A lesson stays. When you reject a ticket you can fill in "A lesson
+for later tickets": the rule behind the rejection, in a sentence ("Every new
+route has a test"). It is kept for the ticket's project and put into the
+prompt of every report and code step of every ticket of that project from
+then on, right after your general instructions.
+
+- **Lessons** in the top bar lists them for the project on screen: add,
+  reword and remove them there.
+- The agent can propose lessons too. When it had to correct something
+  because its work was rejected or sent back, and thinks the correction is a
+  general rule, it says so; the proposal shows up under **Lessons** (the
+  button then says how many are new) and counts for nothing until you press
+  **Keep**. What you discard is not proposed again.
+- A project can have 30 lessons in force. All of them are read at every
+  step, so a few sharp ones do more than many vague ones; fold repeating
+  ones into your conventions file.
+
+**Replays.** To find out whether another model, another coding tool or a
+changed pipeline does a ticket better, open a ticket that is in Review or
+Done and use **Replay this ticket**: choose a tool and a model (or neither,
+to replay with the pipeline as it is now) and a copy appears in Backlog. It
+has the same text and attached files, and is done with the tool and model
+you chose in every step, whatever the pipeline says. Move it to To Do like
+any ticket. Both tickets then show a table that puts them side by side:
+which models did the work, the number of runs, the time, how often a step
+sent the ticket back, tokens and cost. The work itself you compare by
+reading the two tickets' changes.
+
+- A replay has its own branch, started from the base branch. Replay before
+  you move the original to Done, or the copy starts from the original's
+  result; and approve only one of the two.
+- "Model for this ticket" works on any ticket, not only replays: the fields
+  `run_model` and `run_tool` can be set through the API.
 
 ### Running unattended
 

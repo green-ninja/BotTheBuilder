@@ -3658,8 +3658,8 @@ test('tickets belong to a project: the board shows one project, the harness work
     current: 'beta',
     projects_dir: '/Users/me/code',
     projects: [
-      { name: 'alpha', exists: true, tickets: 4, open: 4, suggestions: 0 },
-      { name: 'beta', exists: true, tickets: 3, open: 3, suggestions: 0 },
+      { name: 'alpha', exists: true, tickets: 4, open: 4, suggestions: 0, lessons: 0 },
+      { name: 'beta', exists: true, tickets: 3, open: 3, suggestions: 0, lessons: 0 },
     ],
   });
   assert.equal((await agent('GET', '/items')).data.every((item) => typeof item.project === 'string'), true, 'the agent sees each ticket\'s project');
@@ -3694,7 +3694,7 @@ test('tickets belong to a project: the board shows one project, the harness work
   // A project whose folder has disappeared keeps its tickets, and can still be looked at.
   launcher.available = ['beta'];
   const after = (await human('GET', '/api/projects')).data.projects;
-  assert.deepEqual(after.find((project) => project.name === 'alpha'), { name: 'alpha', exists: false, tickets: 4, open: 4, suggestions: 0 });
+  assert.deepEqual(after.find((project) => project.name === 'alpha'), { name: 'alpha', exists: false, tickets: 4, open: 4, suggestions: 0, lessons: 0 });
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'alpha' })).data.repo, 'alpha');
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'never-existed' })).status, 422);
 });
@@ -3744,8 +3744,8 @@ test('a project can have its own base branch, context files, Aider arguments and
   // Each ticket goes through the pipeline of its own project.
   const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
   const b = (await human('POST', '/api/items', { title: 'In beta', project: 'beta', priority: 9 })).data.id;
-  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '' });
-  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '' });
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '', lessons: [] });
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', lessons: [] });
   assert.deepEqual((await agent('GET', '/pipeline')).data.steps, sharedSteps);
   assert.deepEqual((await agent('GET', '/pipeline?project=never-heard-of')).data.steps, sharedSteps);
   assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Just do it', 'Unit tests'], 'the board shows the steps of the project on screen');
@@ -3820,7 +3820,7 @@ test('the pipeline is the default six steps until the human defines their own', 
     ],
   );
   assert.deepEqual([initial.data.max_returns, DEFAULT_MAX_RETURNS], [3, 3], 'a ticket may be sent back a step three times by default');
-  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true, general_prompt: '' }, 'the agent reads the same steps');
+  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true, general_prompt: '', lessons: [] }, 'the agent reads the same steps');
   assert.equal(initial.data.questions, true, 'steps may ask the human a question unless that is switched off');
 
   const step = { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' };
@@ -5339,6 +5339,25 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   run = await runHarness({ HARNESS_PLAN: String(plan), HARNESS_TICKET: '' });
   assert.equal(run.code, 0, run.stdout);
   assert.match(run.stdout, /plan \d+ is not waiting to be written any more \(it is discarded\)/);
+
+  // What the project has learned is part of every prompt; what the model says it learned is proposed to the human.
+  // And a ticket that names its own model (a replay does) is done with that one, whatever the step says.
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Think', kind: 'analyse', prompt: 'Think.', model: 'step-model' }] });
+  db.addLesson({ project: '', text: 'Indent with two spaces, never with tabs.' });
+  db.addLesson({ project: '', text: 'Not kept yet.', source: 'agent', status: 'pending' });
+  const fourth = await itemIn('To Do', { title: 'Fourth', run_model: 'ticket-model' });
+  for (const other of [second, third]) await human('POST', `/api/items/${other}/move`, { status: 'Backlog' });
+  run = await runHarness({ STUB_ANSWER: 'Thought about it.\n\nLESSON: Quote every CSV field that contains a comma.\nLESSON: **Dates are stored in UTC.**\nLESSON: A third one is one too many.' });
+  assert.equal(run.code, 0, run.stdout);
+  call = calls().at(-1);
+  assert.equal(flag(call.args, '--model'), 'ticket-model');
+  assert.match(call.prompt, /# Lessons from earlier tickets of this project \(keep to every one of them\)\n- Indent with two spaces, never with tabs\.\n\n# Your task in this step\nThink\./);
+  assert.doesNotMatch(call.prompt, /Not kept yet/);
+  assert.match(call.prompt, /LESSON: <the rule, in one sentence, without reference to this ticket>/);
+  assert.deepEqual(db.listLessons({ project: '' }).filter((lesson) => lesson.item_id === fourth).map((lesson) => [lesson.text, lesson.status, lesson.source]), [
+    ['Quote every CSV field that contains a comma.', 'pending', 'agent'],
+    ['Dates are stored in UTC.', 'pending', 'agent'],
+  ]);
 });
 
 test('a screenshot step is defined by the pages to show; the agent can attach pictures of the running app, and nothing else', async (t) => {
@@ -5518,6 +5537,131 @@ test('harness.py does a screenshot step: it starts the app, takes a picture of e
   assert.equal(run.code, 1, run.stdout);
   assert.match((await item(second)).comments.at(-1).body, /A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it\./);
   assert.equal(await answering(), false);
+});
+
+test('a project learns from rejections: lessons the human keeps are given to every later step', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent, itemIn } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Build', kind: 'code', prompt: 'b' }] });
+  const submit = async (id) => {
+    await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    await agent('POST', `/items/${id}/step`, { step: 0, output: 'built' });
+    await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  };
+  const lessons = async (project = 'alpha') => (await human('GET', `/api/lessons?project=${project}`)).data.map((lesson) => [lesson.text, lesson.source, lesson.status]);
+  const id = await itemIn('To Do', { title: 'Add export' });
+  await submit(id);
+
+  // With a rejection the human can state the rule behind it. It is in force at once, for that ticket's project.
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'Done', lesson: 'x' })).status, 422, 'only a rejection teaches');
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'No tabs.', lesson: 'x'.repeat(501) })).status, 422);
+  const rejected = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'You indented with tabs again.', lesson: '  Indent with two spaces,\n never with tabs. ' });
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(await lessons(), [['Indent with two spaces, never with tabs.', 'human', 'active']]);
+  assert.deepEqual(await lessons('beta'), [], 'another project has its own');
+  // A rejection without one teaches nothing by itself.
+  await submit(id);
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Still wrong.' });
+  assert.equal((await lessons()).length, 1);
+
+  // Every step of a ticket of that project is told the lessons in force, with the pipeline.
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data.lessons, ['Indent with two spaces, never with tabs.']);
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data.lessons, []);
+
+  // The human can add, reword and remove lessons at any time.
+  const added = await human('POST', '/api/lessons', { text: 'Every route has a test.', project: 'alpha' });
+  assert.deepEqual([added.status, added.data.status, added.data.source, added.data.project], [201, 'active', 'human', 'alpha']);
+  assert.equal((await human('POST', '/api/lessons', { text: 'every route has a TEST.', project: 'alpha' })).status, 409, 'not the same one twice');
+  assert.equal((await human('POST', '/api/lessons', { text: ' ', project: 'alpha' })).status, 422);
+  const reworded = await human('PATCH', `/api/lessons/${added.data.id}`, { text: 'Every new route has a test.' });
+  assert.equal(reworded.data.text, 'Every new route has a test.');
+  assert.equal((await human('PATCH', `/api/lessons/${added.data.id}`, { status: 'pending' })).status, 422);
+
+  // An agent can propose a lesson while it works; it counts for nothing until the human keeps it.
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  const proposed = await agent('POST', `/items/${id}/lessons`, { text: 'Dates are stored in UTC.' });
+  assert.deepEqual([proposed.status, proposed.data.stored, proposed.data.lesson.status, proposed.data.lesson.source, proposed.data.lesson.item_id], [201, true, 'pending', 'agent', id]);
+  assert.deepEqual((await agent('POST', `/items/${id}/lessons`, { text: 'dates are stored in utc.' })).data.stored, false);
+  assert.equal((await agent('GET', '/pipeline?project=alpha')).data.lessons.length, 2, 'a proposal is not in force');
+  assert.equal((await human('GET', '/api/projects')).data.projects.find((project) => project.name === 'alpha').lessons, 1, 'the board says that one waits');
+  await agent('POST', `/items/${id}/lessons`, { text: 'Second proposal.' });
+  await agent('POST', `/items/${id}/lessons`, { text: 'Third proposal.' });
+  assert.equal((await agent('POST', `/items/${id}/lessons`, { text: 'Fourth proposal.' })).status, 409, 'not without end');
+  const waiting = (await human('GET', '/api/lessons?project=alpha')).data.filter((lesson) => lesson.status === 'pending');
+  assert.equal((await human('PATCH', `/api/lessons/${waiting[0].id}`, { status: 'active' })).data.status, 'active');
+  assert.equal((await human('PATCH', `/api/lessons/${waiting[1].id}`, { status: 'discarded' })).data.status, 'discarded');
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data.lessons, ['Indent with two spaces, never with tabs.', 'Every new route has a test.', 'Dates are stored in UTC.']);
+  assert.deepEqual((await agent('POST', `/items/${id}/lessons`, { text: 'Second proposal.' })).data.stored, false, 'what the human turned down is not proposed again');
+  assert.equal((await human('PATCH', `/api/lessons/${waiting[1].id}`, { text: 'again' })).status, 404, 'a discarded lesson is gone for the human');
+  // Lessons can only be proposed for work in progress, and only so many are in force.
+  const backlog = await itemIn('Backlog');
+  assert.equal((await agent('POST', `/items/${backlog}/lessons`, { text: 'No.' })).status, 409);
+  for (let n = 0; n < 27; n++) assert.equal((await human('POST', '/api/lessons', { text: `Rule number ${n}.`, project: 'alpha' })).status, 201, String(n));
+  const full = await human('POST', '/api/lessons', { text: 'One too many.', project: 'alpha' });
+  assert.deepEqual([full.status, /30 lessons in force/.test(full.data.error)], [409, true]);
+});
+
+test('a ticket can be replayed with another model or coding tool, and the results compared', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-03T10:00:00Z');
+  const { human, agent, harness, base } = await start(t, { launcher, now: () => clock });
+  const next = (seconds = 60) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  await human('PATCH', '/api/harness/config', { model: 'small' });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p', model: 'planner' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  const original = (await human('POST', '/api/items', { title: 'Add export', description: 'Export the board.', acceptance_criteria: '- a file', priority: 2 })).data.id;
+  await fetch(`${base}/api/items/${original}/attachments?name=mockup.png`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: MEDIA.png });
+  // The original is worked on: two runs, with the models the pipeline and the settings say.
+  const work = async (id, usage) => {
+    await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+    await next();
+    await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    for (const step of [0, 1]) {
+      await agent('POST', `/items/${id}/usage`, usage);
+      await agent('POST', `/items/${id}/step`, { step, output: 'done' });
+      if (step === 1) await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+      launcher.state = { state: 'exited', exit_code: 0 };
+      await next(step === 0 ? 120 : 300);
+    }
+  };
+  await work(original, { tokens_sent: 1000, tokens_received: 100, cost_usd: 0.1 });
+
+  // A replay is a copy in Backlog that names what it is to be done with. The same text, the same attached files.
+  assert.equal((await human('POST', `/api/items/${original}/replay`, { tool: 'emacs' })).status, 422);
+  assert.equal((await human('POST', `/api/items/${original}/replay`, { model: 'two words' })).status, 422);
+  const replay = await human('POST', `/api/items/${original}/replay`, { model: 'big', tool: 'claude' });
+  assert.equal(replay.status, 201);
+  assert.deepEqual(
+    [replay.data.title, replay.data.status, replay.data.description, replay.data.acceptance_criteria, replay.data.priority, replay.data.replay_of, replay.data.run_model, replay.data.run_tool, replay.data.attachment_count],
+    ['Add export (replay: claude, big)', 'Backlog', 'Export the board.', '- a file', 2, original, 'big', 'claude', 1],
+  );
+  // The model and tool a ticket names win over the step's and the settings', and can be changed like its other fields.
+  const plain = (await human('POST', `/api/items/${original}/replay`)).data;
+  assert.deepEqual([plain.title, plain.run_model, plain.run_tool, plain.replay_of], ['Add export (replay)', '', '', original]);
+  assert.equal((await human('PATCH', `/api/items/${plain.id}`, { run_tool: 'vim' })).status, 422);
+  assert.deepEqual((await human('PATCH', `/api/items/${plain.id}`, { run_model: 'medium' })).data.run_model, 'medium');
+  assert.equal((await human('POST', `/api/items/${plain.id}/replay`)).data.replay_of, original, 'a replay of a replay belongs to the same original');
+  await work(replay.data.id, { tokens_sent: 5000, tokens_received: 900, cost_usd: 0.6 });
+  const runs = (await human('GET', `/api/items/${replay.data.id}`)).data.runs;
+  assert.deepEqual(runs.map((run) => [run.step_name, run.tool, run.model]), [['Plan', 'claude', 'big'], ['Build', 'claude', 'big']]);
+  assert.equal((await agent('GET', `/items/${replay.data.id}`)).data.run_model, 'big', 'the harness is told with the ticket');
+
+  // Side by side: what each took.
+  const compared = (await human('GET', `/api/items/${replay.data.id}/compare`)).data;
+  assert.deepEqual(compared.map((entry) => entry.id).slice(0, 2), [original, replay.data.id]);
+  assert.deepEqual(
+    compared.slice(0, 2).map((entry) => [entry.status, entry.models, entry.runs, entry.seconds, entry.tokens_sent, entry.cost_usd.toFixed(2), entry.sent_back, entry.replay_of]),
+    [
+      ['Review', ['planner', 'small'], 2, 420, 2000, '0.20', 0, null],
+      ['Review', ['claude big'], 2, 420, 10000, '1.20', 0, original],
+    ],
+  );
+  assert.equal(compared.length, 4, 'every replay of the original is in the comparison');
+  assert.deepEqual((await human('GET', `/api/items/${original}/compare`)).data.map((entry) => entry.id), compared.map((entry) => entry.id), 'from whichever of them it is asked');
+  assert.equal((await human('GET', '/api/items/999/compare')).status, 404);
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {

@@ -30,6 +30,7 @@
       <a href="/docs">API docs</a>
       <button type="button" id="filters-toggle" aria-controls="filters" aria-expanded="true">Filters</button>
       <button type="button" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden>Suggestions</button>
+ <button type="button" id="lessons-open" title="What this project has learned from rejected work: rules the model is given at every step">Lessons</button>
       <button type="button" id="plans-open" title="Describe a goal and have the agent propose the tickets for it" hidden>Plan tickets</button>
       <button type="button" id="import-items">Import CSV</button>
       <button type="button" id="new-item" class="primary">New item</button>
@@ -163,6 +164,28 @@
         <ol id="runs" class="runs"></ol>
       </section>
 
+      <section id="replay-box" hidden>
+        <h3>Replay</h3>
+        <p id="replay-status" class="hint"></p>
+        <div class="table-scroll">
+          <table id="replay-table" class="stats" hidden>
+            <thead><tr><th>Ticket</th><th>Done with</th><th>Status</th><th>Runs</th><th>Time</th><th>Sent back</th><th>Tokens</th><th>Cost</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="row">
+          <label>Done with
+            <select id="replay-tool"></select>
+          </label>
+          <label>Model
+            <input id="replay-model" maxlength="200" placeholder="as the pipeline says" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="button" id="replay-create" title="Create a copy of this ticket in Backlog that is done with this tool and model, to compare the results">Replay this ticket</button>
+        </div>
+      </section>
+
       <section id="comments-box">
         <h3>Comments</h3>
         <ol id="comments" class="comments"></ol>
@@ -193,6 +216,9 @@
       </label>
       <label id="move-restart-field">Start again from
         <select name="restart"></select>
+      </label>
+      <label id="move-lesson-field">A lesson for later tickets (optional)
+        <input name="lesson" maxlength="500" placeholder="The rule behind this rejection, if there is one: for example “Every new route has a test.”" autocomplete="off">
       </label>
       <label id="move-check-field" class="check"><input type="checkbox" name="checked"> Docs checked</label>
       <div class="actions">
@@ -486,6 +512,23 @@
     <div class="actions">
       <button type="button" id="stats-close" class="primary">Close</button>
     </div>
+  </dialog>
+
+  <dialog id="lessons-dialog">
+    <h2>Lessons of this project</h2>
+    <p class="hint">Short rules this project has learned, usually from work you rejected. Every one that is in force is
+      given to the model at every step of every ticket of this project, so keep them few and general.</p>
+    <ul id="lessons-list" class="suggestions"></ul>
+    <form id="lesson-form">
+      <label>A new lesson
+        <input name="text" required maxlength="500" placeholder="For example: Every new route has a test in test/server.test.js." autocomplete="off">
+      </label>
+      <p id="lesson-error" class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="submit" class="primary">Add</button>
+        <button type="button" id="lessons-close">Close</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="plans-dialog">

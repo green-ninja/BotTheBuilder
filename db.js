@@ -52,7 +52,10 @@ CREATE TABLE IF NOT EXISTS items (
   retries             INTEGER NOT NULL DEFAULT 0,
   retry_at            TEXT,
   pull                TEXT,
-  github_issue        INTEGER
+  github_issue        INTEGER,
+  replay_of           INTEGER,
+  run_model           TEXT    NOT NULL DEFAULT '',
+  run_tool            TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -133,6 +136,19 @@ CREATE TABLE IF NOT EXISTS plans (
   cost_usd        REAL
 );
 
+-- What a project has learned from tickets that were rejected or sent back:
+-- short rules that every model step of that project is given from then on.
+-- The human writes them (active at once); an agent can propose one (pending).
+CREATE TABLE IF NOT EXISTS lessons (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  project    TEXT    NOT NULL DEFAULT '',
+  text       TEXT    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'human',
+  item_id    INTEGER REFERENCES items (id) ON DELETE SET NULL,
+  status     TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('pending', 'active', 'discarded')),
+  created_at TEXT    NOT NULL
+);
+
 -- Follow-up work an agent proposed while working on an item. The human turns
 -- a suggestion into a ticket or discards it; either way the row stays, so
 -- that the same thing is not suggested again.
@@ -151,7 +167,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
 // The output of this many of the newest runs is kept; older runs keep their times and outcome only.
 const RUN_LOGS_KEPT = 300;
 
-const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project', 'blocked_by'];
+const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project', 'blocked_by', 'run_model', 'run_tool'];
 
 // Upgrades a database created by an earlier version. Every step looks at the
 // actual schema first, so running it on a current database changes nothing.
@@ -266,6 +282,13 @@ function migrate(db) {
   if (!db.prepare('PRAGMA table_info(attachments)').all().some((column) => column.name === 'source')) {
     db.exec("ALTER TABLE attachments ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
     db.exec('ALTER TABLE attachments ADD COLUMN step INTEGER');
+  }
+
+  // 1.32: an item can be a replay of another one, and can name the model and coding tool it is to be done with
+  if (!itemColumns.some((column) => column.name === 'replay_of')) {
+    db.exec('ALTER TABLE items ADD COLUMN replay_of INTEGER');
+    db.exec("ALTER TABLE items ADD COLUMN run_model TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE items ADD COLUMN run_tool TEXT NOT NULL DEFAULT ''");
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -449,13 +472,13 @@ export function openDb(path = './data.db') {
   }
 
   // New items always go to the bottom of Backlog of their project. Call inside a transaction.
-  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '', blocked_by = [], github_issue = null }, actor) {
+  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '', blocked_by = [], github_issue = null, replay_of = null, run_model = '', run_tool = '' }, actor) {
     const t = now();
     const { lastInsertRowid } = q(
-      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, blocked_by, github_issue, position, created_at, updated_at)
-       VALUES (?, ?, ?, 'Backlog', ?, ?, ?, ?,
+      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, blocked_by, github_issue, replay_of, run_model, run_tool, position, created_at, updated_at)
+       VALUES (?, ?, ?, 'Backlog', ?, ?, ?, ?, ?, ?, ?,
                (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Backlog' AND project = ?), ?, ?)`,
-    ).run(title, description, acceptance_criteria, priority, project, JSON.stringify(blocked_by), github_issue, project, t, t);
+    ).run(title, description, acceptance_criteria, priority, project, JSON.stringify(blocked_by), github_issue, replay_of, run_model, run_tool, project, t, t);
     const id = Number(lastInsertRowid);
     logActivity(id, actor, 'created', { to: 'Backlog' });
     return getItem(id);
@@ -673,6 +696,91 @@ export function openDb(path = './data.db') {
       insertComment(id, author, body);
       return true;
     });
+  }
+
+  // --- Replays ---------------------------------------------------------------
+
+  /**
+   * Creates a copy of an item in Backlog, to have the same ticket done again
+   * in another way and compare: same text, priority, project and attached
+   * files of the human, a title that says it is a replay, and the model and
+   * coding tool given (which may be empty, for "as the pipeline says").
+   * Returns the new item, or undefined if there is no such item.
+   */
+  function replayItem(id, { run_model = '', run_tool = '' } = {}) {
+    return tx(() => {
+      const item = getItem(id);
+      if (!item) return undefined;
+      const origin = item.replay_of ?? item.id; // a replay of a replay belongs to the same original
+      const how = [run_tool, run_model].filter(Boolean).join(', ');
+      const copy = insertItem(
+        { title: `${item.title} (replay${how ? `: ${how}` : ''})`.slice(0, 200), description: item.description, acceptance_criteria: item.acceptance_criteria, priority: item.priority, project: item.project, replay_of: origin, run_model, run_tool },
+        'human',
+      );
+      q("INSERT INTO attachments (item_id, name, mime, size, data, created_at, source) SELECT ?, name, mime, size, data, ?, 'human' FROM attachments WHERE item_id = ? AND source = 'human' ORDER BY id").run(copy.id, now(), id);
+      return getItem(copy.id);
+    });
+  }
+
+  /** An item together with its replays (or, for a replay, the original and its other replays), oldest first. */
+  function replayFamily(id) {
+    const item = getItem(id);
+    if (!item) return [];
+    const origin = item.replay_of ?? item.id;
+    return q('SELECT * FROM items WHERE id = ? OR replay_of = ? ORDER BY id').all(origin, origin).map(toItem);
+  }
+
+  // --- Lessons ---------------------------------------------------------------
+
+  const toLesson = (row) => (row ? { ...row } : undefined);
+
+  /** The lessons of a project that are in force or waiting for the human's decision, oldest first. */
+  function listLessons({ project } = {}) {
+    const rows =
+      project === undefined
+        ? q("SELECT * FROM lessons WHERE status != 'discarded' ORDER BY id").all()
+        : q("SELECT * FROM lessons WHERE status != 'discarded' AND project = ? ORDER BY id").all(project);
+    return rows.map(toLesson);
+  }
+
+  function getLesson(id) {
+    return toLesson(q('SELECT * FROM lessons WHERE id = ?').get(id));
+  }
+
+  /**
+   * Stores a lesson for a project. Returns it, or undefined if the project
+   * has the same words already (in force, waiting, or discarded by the human
+   * before: what was turned down is not proposed again).
+   */
+  function addLesson({ project, text, source = 'human', item_id = null, status = 'active' }) {
+    return tx(() => {
+      if (q('SELECT 1 FROM lessons WHERE project = ? AND lower(text) = lower(?) LIMIT 1').get(project, text)) return undefined;
+      const { lastInsertRowid } = q('INSERT INTO lessons (project, text, source, item_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(project, text, source, item_id, status, now());
+      return getLesson(Number(lastInsertRowid));
+    });
+  }
+
+  /** Changes the words or the status of a lesson. Returns it, or undefined if there is none. */
+  function updateLesson(id, { text, status }) {
+    const lesson = getLesson(id);
+    if (!lesson) return undefined;
+    q('UPDATE lessons SET text = ?, status = ? WHERE id = ?').run(text ?? lesson.text, status ?? lesson.status, id);
+    return getLesson(id);
+  }
+
+  /** The words of the lessons that are in force for a project, oldest first: what every model step of it is told. */
+  function activeLessons(project) {
+    return q("SELECT text FROM lessons WHERE project = ? AND status = 'active' ORDER BY id").all(project).map((row) => row.text);
+  }
+
+  /** How many lessons an agent proposed while working on an item are still waiting for the human. */
+  function pendingLessonsOf(itemId) {
+    return q("SELECT COUNT(*) AS n FROM lessons WHERE item_id = ? AND status = 'pending'").get(itemId).n;
+  }
+
+  /** How many proposed lessons wait for the human's decision in each project: { name: n }. */
+  function lessonCounts() {
+    return Object.fromEntries(q("SELECT project, COUNT(*) AS n FROM lessons WHERE status = 'pending' GROUP BY project").all().map((row) => [row.project, row.n]));
   }
 
   // --- Pull requests ---------------------------------------------------------
@@ -1119,6 +1227,15 @@ export function openDb(path = './data.db') {
     noteRunUsage,
     itemSpend,
     spendSince,
+    replayItem,
+    replayFamily,
+    listLessons,
+    getLesson,
+    addLesson,
+    updateLesson,
+    activeLessons,
+    pendingLessonsOf,
+    lessonCounts,
     setPull,
     itemsWithOpenPulls,
     issueNumbers,

@@ -22,6 +22,9 @@ const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority
 const MAX_BLOCKERS = 20; // how many other items one item may wait for
 const MAX_SUGGESTIONS_PER_ITEM = 5; // undecided follow-up suggestions one item may have at a time
 const MAX_SUGGESTION_TEXT = 5000;
+const MAX_LESSON = 500; // a lesson is a rule in a sentence or two
+const MAX_LESSONS = 30; // lessons in force per project: all of them go into every prompt
+const MAX_PENDING_LESSONS_PER_ITEM = 3;
 const MAX_ATTACHMENTS = 10; // files per item
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -170,6 +173,12 @@ function itemFields(body, { partial }) {
       throw new HttpError(422, `blocked_by must be a list of at most ${MAX_BLOCKERS} item ids`);
     }
     fields.blocked_by = [...new Set(ids)].sort((a, b) => a - b);
+  }
+  // The model and the coding tool this one item is to be done with, in every model step, whatever the pipeline says. Empty: as the pipeline says.
+  if (body.run_model !== undefined) fields.run_model = singleLine(body.run_model ?? '', 'run_model', 200, MODEL_NAME);
+  if (body.run_tool !== undefined) {
+    if (body.run_tool !== '' && !TOOLS.includes(body.run_tool)) throw new HttpError(422, `run_tool must be one of: ${TOOLS.join(', ')} (or empty, to use what the pipeline says)`);
+    fields.run_tool = body.run_tool;
   }
   return fields;
 }
@@ -1449,10 +1458,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       step_kind: steps[step]?.kind ?? '',
       returns: underWay ? item.pipeline_returns : 0,
       // Who does this run: the harness's agent name, with which coding tool, and the model it is given.
-      // A step may name its own tool and model; a test step uses neither.
+      // The item may name its own tool and model (a replay does), else the step may; a test step uses neither.
       agent: last.agent ?? '',
-      tool: CHECK_KINDS.includes(steps[step]?.kind) ? '' : steps[step]?.tool || configFor(item.project).tool,
-      model: CHECK_KINDS.includes(steps[step]?.kind) ? '' : steps[step]?.model || (llm?.model ?? configFor(item.project).model),
+      tool: CHECK_KINDS.includes(steps[step]?.kind) ? '' : item.run_tool || steps[step]?.tool || configFor(item.project).tool,
+      model: CHECK_KINDS.includes(steps[step]?.kind) ? '' : item.run_model || steps[step]?.model || (llm?.model ?? configFor(item.project).model),
       slot,
       started_at: new Date(now()).toISOString(),
     });
@@ -1752,11 +1761,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
     const counts = db.projectCounts();
     const suggested = db.suggestionCounts();
+    const proposed = db.lessonCounts();
     const names = [...new Set([...folders, ...Object.keys(counts)])].filter((name) => name !== '' || counts['']).sort((a, b) => a.localeCompare(b, 'en'));
     return {
       current: currentProject(),
       projects_dir: dir,
-      projects: names.map((name) => ({ name, exists: folders.includes(name), tickets: counts[name]?.total ?? 0, open: counts[name]?.open ?? 0, suggestions: suggested[name] ?? 0 })),
+      projects: names.map((name) => ({ name, exists: folders.includes(name), tickets: counts[name]?.total ?? 0, open: counts[name]?.open ?? 0, suggestions: suggested[name] ?? 0, lessons: proposed[name] ?? 0 })),
     };
   }
 
@@ -2164,6 +2174,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       }
       resumeStep = body.restart_step || null; // the first step is where a ticket starts anyway
     }
+    // lesson: with a rejection, the rule behind it, to be kept for every later ticket of the project.
+    const lesson = body.lesson === undefined || body.lesson === null || body.lesson === '' ? null : requiredText(body.lesson, 'lesson', MAX_LESSON).replace(/\s+/g, ' ');
+    if (lesson && !(item.status === 'Review' && body.status === 'To Do')) throw new HttpError(422, 'lesson can only be given with a rejection ("Review" -> "To Do")');
     assertNotArchived(item, HUMAN_ARCHIVED_HINT);
     assertTransition('human', item.status, body.status, { comment });
     // Done means delivered: the work the harness did on the ticket's branch is
@@ -2180,7 +2193,9 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
         await mergeWork(item, 'so the ticket was not moved to Done');
       }
     }
-    res.json(db.moveItem(item.id, body.status, { index, comment, resumeStep }));
+    const moved = db.moveItem(item.id, body.status, { index, comment, resumeStep });
+    if (lesson) db.addLesson({ project: item.project, text: lesson, source: 'human', item_id: item.id });
+    res.json(moved);
   });
 
   app.post('/api/items/:id/merge', async (req, res) => {
@@ -2308,6 +2323,75 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   app.delete('/api/suggestions/:id', (req, res) => {
     db.decideSuggestion(pendingSuggestion(req).id, 'discarded');
     res.status(204).end();
+  });
+
+  // --- Lessons: what a project has learned from rejected work (human, no auth) ----
+
+  const lessonText = (value) => requiredText(value, 'text', MAX_LESSON).replace(/\s+/g, ' ');
+  function existingLesson(req) {
+    const lesson = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getLesson(Number(req.params.id)) : undefined;
+    if (!lesson || lesson.status === 'discarded') throw new HttpError(404, `There is no lesson ${String(req.params.id).slice(0, 20)}`);
+    return lesson;
+  }
+  function assertRoomForLesson(project) {
+    if (db.activeLessons(project).length >= MAX_LESSONS) throw new HttpError(409, `This project has ${MAX_LESSONS} lessons in force, and every one of them is read by the model at every step. Remove or merge some first.`);
+  }
+
+  app.get('/api/lessons', (req, res) => {
+    res.json(db.listLessons({ project: typeof req.query.project === 'string' ? req.query.project : undefined }));
+  });
+
+  app.post('/api/lessons', async (req, res) => {
+    const body = bodyOf(req);
+    const text = lessonText(body.text);
+    const project = await projectFor(body);
+    assertRoomForLesson(project);
+    const lesson = db.addLesson({ project, text, source: 'human' });
+    if (!lesson) throw new HttpError(409, 'This project has that lesson already (or had it, and it was discarded).');
+    res.status(201).json(lesson);
+  });
+
+  // Changes the words of a lesson, or its status: "active" keeps a proposed one, "discarded" drops one.
+  app.patch('/api/lessons/:id', (req, res) => {
+    const lesson = existingLesson(req);
+    const body = bodyOf(req);
+    if (body.status !== undefined && !['active', 'discarded'].includes(body.status)) throw new HttpError(422, 'status must be "active" (keep it) or "discarded" (drop it)');
+    if (body.status === 'active' && lesson.status !== 'active') assertRoomForLesson(lesson.project);
+    res.json(db.updateLesson(lesson.id, { text: body.text === undefined ? undefined : lessonText(body.text), status: body.status }));
+  });
+
+  // --- Replays: the same ticket done again another way (human, no auth) ----------
+
+  app.post('/api/items/:id/replay', (req, res) => {
+    const item = existingItem(req);
+    const { run_model = '', run_tool = '' } = itemFields({ run_model: bodyOf(req).model ?? '', run_tool: bodyOf(req).tool ?? '' }, { partial: true });
+    res.status(201).json(db.replayItem(item.id, { run_model, run_tool }));
+  });
+
+  // An item beside its replays: what each one took, so that models, tools and pipelines can be told apart by their results.
+  app.get('/api/items/:id/compare', (req, res) => {
+    const item = existingItem(req);
+    res.json(
+      db.replayFamily(item.id).map((entry) => {
+        const runs = db.listRuns(entry.id);
+        const models = [...new Set(runs.map((run) => [run.tool && run.tool !== 'aider' ? run.tool : '', run.model].filter(Boolean).join(' ')).filter(Boolean))];
+        return {
+          id: entry.id,
+          title: entry.title,
+          status: entry.status,
+          replay_of: entry.replay_of,
+          run_model: entry.run_model,
+          run_tool: entry.run_tool,
+          models,
+          runs: runs.length,
+          seconds: runs.reduce((sum, run) => sum + (run.seconds ?? 0), 0),
+          sent_back: runs.filter((run) => run.outcome === 'sent_back').length,
+          failed: runs.filter((run) => run.outcome === 'failed').length,
+          unresolved: entry.pipeline_unresolved,
+          ...db.itemSpend(entry.id).total,
+        };
+      }),
+    );
   });
 
   // --- Plans: a goal broken down into tickets (human, no auth) ------------------
@@ -2517,6 +2601,18 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(201).json({ stored: true, suggestion });
   });
 
+  // The agent proposes a lesson: a rule it had to learn on this item that will hold for later ones. The human decides.
+  app.post('/api/agent/items/:id/lessons', (req, res) => {
+    const item = existingItem(req);
+    const text = requiredText(bodyOf(req).text, 'text', MAX_LESSON).replace(/\s+/g, ' ');
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". A lesson can only be proposed while working on an item that is "In Progress".`);
+    if (db.pendingLessonsOf(item.id) >= MAX_PENDING_LESSONS_PER_ITEM) throw new HttpError(409, `Item #${item.id} already has ${MAX_PENDING_LESSONS_PER_ITEM} lessons waiting for the human. Propose no more for now.`);
+    const lesson = db.addLesson({ project: item.project, text, source: 'agent', item_id: item.id, status: 'pending' });
+    if (!lesson) return res.json({ stored: false, reason: 'The project has that lesson already, or the human turned it down before.' });
+    return res.status(201).json({ stored: true, lesson });
+  });
+
   app.post('/api/agent/items/:id/question', (req, res) => {
     const item = existingItem(req);
     const body = bodyOf(req);
@@ -2590,8 +2686,10 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   app.get('/api/agent/pipeline', (req, res) => {
     // ?project= gives the pipeline for tickets of that project, which may have its own.
-    const { steps, max_returns, questions, general_prompt } = loadPipeline(db, typeof req.query.project === 'string' ? req.query.project : '');
-    res.json({ steps, max_returns, questions, general_prompt });
+    const project = typeof req.query.project === 'string' ? req.query.project : '';
+    const { steps, max_returns, questions, general_prompt } = loadPipeline(db, project);
+    // lessons: what the project has learned from rejected work. They hold in every step, like the general instructions.
+    res.json({ steps, max_returns, questions, general_prompt, lessons: db.activeLessons(project) });
   });
 
   app.post('/api/agent/items/:id/step', (req, res) => {

@@ -3,6 +3,50 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Lessons from rejections, and replays
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Eighth of the suggestions.
+
+What changed:
+
+- New table `lessons`: short rules of a project that every report and code
+  step of its tickets is given, after the general instructions.
+  `GET /api/agent/pipeline` returns the active ones as `lessons`.
+- The human adds a lesson while rejecting (`lesson` in
+  `POST /api/items/{id}/move`) or directly; new endpoints `GET` and
+  `POST /api/lessons` and `PATCH /api/lessons/{id}`. At most 30 in force per
+  project.
+- An agent can propose a lesson (new endpoint
+  `POST /api/agent/items/{id}/lessons`; `LESSON:` lines in a step's answer).
+  A proposal is `pending` and has no effect until the human keeps it.
+  `GET /api/projects` reports `lessons` (proposals waiting) per project.
+- Replays: new endpoint `POST /api/items/{id}/replay` copies an item into
+  Backlog with `replay_of` and, optionally, a model and coding tool. New item
+  fields `run_model` and `run_tool` (editable on any item): what every model
+  step of that item is done with, ahead of the step's and the settings'.
+- New endpoint `GET /api/items/{id}/compare`: an item beside its replays,
+  with runs, time, send-backs, tokens and cost.
+- UI: "A lesson for later tickets" in the reject dialog; a Lessons dialog;
+  Replay with the comparison table in the ticket panel.
+- Existing databases get the new columns on startup.
+- API version is now 1.32.0.
+
+Files touched:
+
+- `db.js` (table `lessons`, `items.replay_of`, `items.run_model`,
+  `items.run_tool`, `migrate`, `replayItem`, `replayFamily`, the lesson
+  functions, `insertItem`, `EDITABLE`), `server.js` (`itemFields`, the move
+  route, `openRun`, `projects`, the seven routes, `GET /api/agent/pipeline`),
+  `harness.py` (`build_prompt`, `propose_lessons`, `step_tool`,
+  `run_model_step`, `run_step`, `main`)
+- `public/index.html`, `public/app.js` (`showLessons`, `submitLesson`,
+  `loadComparison`, `createReplay`, `ask`, `requestMove`, `renderPanel`,
+  `refreshProjects`)
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Screenshot steps: seeing what a change looks like
 
 Requested directly by the human ("Implement all of the suggestions one by
