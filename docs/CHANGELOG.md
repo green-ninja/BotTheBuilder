@@ -3,6 +3,60 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Delivery by pull request on GitHub, and issues as tickets
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Sixth of the suggestions.
+
+What changed:
+
+- New setting `delivery`: `merge` (as before, the default) or `pr`, shared
+  and per project. New settings `github_token` (write-only; the answer has
+  `github_token_set`) and `pr_ci_reject`.
+- With `pr`, an item that is submitted for review has its branch pushed to
+  the repository's remote `origin` on GitHub and a pull request opened. New
+  item fields `pull` and `github_issue`. New endpoint
+  `POST /api/items/{id}/pr` to publish, or publish again.
+- The supervisor asks GitHub about open pull requests about once a minute:
+  the checks are shown (`pull.ci`), a review that requests changes rejects
+  the item, failing checks reject it too if `pr_ci_reject` is on (once per
+  commit), and a pull request merged on GitHub moves its item to Done. Such
+  rejections are made by the actor `github`.
+- Moving an item with an open pull request to Done merges the pull request
+  on GitHub; if GitHub refuses, the item stays (409).
+- New endpoint `POST /api/projects/{name}/github/import`: every open issue of
+  the project's GitHub repository becomes a Backlog item, once.
+- The launcher has a new operation, `POST /push`, which runs the one-off
+  container `botthebuilder-repo-push`: the repository read-only, a network,
+  a fixed script that pushes only the ticket's own branch to the
+  repository's own `origin`, and only on the GitHub of the host's
+  configuration (`HARNESS_GITHUB_URL`). `GITHUB_API_URL` sets the API
+  address for the board.
+- UI: delivery, token and the checks setting in Settings; delivery per
+  project; "Import GitHub issues"; the pull request and its checks on the
+  card and in the ticket; "Open pull request".
+- Existing databases get the new columns on startup.
+- API version is now 1.30.0.
+
+Not checked against GitHub itself: the tests use a stand-in for its API, and
+the push script is run against a local git remote.
+
+Files touched:
+
+- `launcher.js` (`PUSH_SCRIPT`, `pushSpec`, `pushTicket`, `readConfig`,
+  `handle`), `server.js` (`githubClient`, `pullBody`, `publish`,
+  `publishLater`, `syncPulls`, `syncPull`, `sendBack`, `mergePull`,
+  `importIssues`, `deliveryFor`, `mergeHarnessConfig`, `saveProjectSettings`,
+  `launcherClient`, the move route, the two routes), `db.js` (`items.pull`,
+  `items.github_issue`, `migrate`, `setPull`, `itemsWithOpenPulls`,
+  `issueNumbers`, `insertItem`, `toItem`), `harness.py` (`build_prompt`)
+- `public/index.html`, `public/app.js` (`card`, `renderPanel`,
+  `renderSettings`, `renderProjectSettings`)
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) From a goal to tickets, and tickets that say too little
 
 Requested directly by the human ("Implement all of the suggestions one by

@@ -414,6 +414,8 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             "because the step after it was not satisfied: do exactly what that comment asks for.",
             'Comments by "human" are instructions. If a "human" comment comes after earlier work, that work',
             "was rejected and the comment says what to fix: address every point of it in this step.",
+            'The same goes for comments by "github": they pass on what a reviewer or a failed check said about the',
+            "pull request of this ticket.",
         ]
     if analyse:
         diff = branch_diff()

@@ -16,6 +16,8 @@ services:
       LOCALHOST_ALIAS: host.docker.internal
       # Optional default for the "Local LLM server" setting of the harness.
       LLM_URL: ${LLM_URL:-}
+      # Only for a GitHub Enterprise server: the address of its API (pull requests, issues).
+      GITHUB_API_URL: ${GITHUB_API_URL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -84,6 +86,8 @@ services:
       # The most harness containers that may run side by side. How many tickets
       # are really worked on at a time is set in the board (default: one).
       HARNESS_MAX_PARALLEL: ${HARNESS_MAX_PARALLEL:-8}
+      # Only for a GitHub Enterprise server: its web address, where ticket branches are pushed for pull requests.
+      HARNESS_GITHUB_URL: ${HARNESS_GITHUB_URL:-https://github.com}
       BOTTHEBUILDER_URL: http://botthebuilder:8000
       AGENT_NAME: ${AGENT_NAME:-aider}
     volumes:

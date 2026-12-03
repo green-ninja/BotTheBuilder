@@ -12,7 +12,7 @@ import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -1852,6 +1852,16 @@ function fakeLauncher(initial = { state: 'idle', exit_code: null }) {
       if (!fake.diffFinds) return { found: false, branch: null, base: payload.base || null, files: [], patch: '', truncated: false };
       return { found: true, branch: `botthebuilder/${payload.ticket}-some-title`, base: payload.base || 'main', files: [{ path: 'app.js', added: 2, removed: 1 }], patch: 'diff --git a/app.js b/app.js\n+new line\n', truncated: false };
     },
+    pushes: [], // every request to push a ticket's branch to GitHub, or to say which repository the remote is
+    pushRefuse: null,
+    remote: 'octo/proj', // the GitHub repository the project's remote points at
+    async pushTicket(payload) {
+      if (fake.fail) throw new Error('connect ECONNREFUSED');
+      fake.pushes.push(payload);
+      if (fake.pushRefuse) throw Object.assign(new Error(fake.pushRefuse), { refused: true });
+      if (payload.ticket === undefined) return { remote: fake.remote, pushed: false, branch: null, base: null, commit: null };
+      return { remote: fake.remote, pushed: true, branch: `botthebuilder/${payload.ticket}-some-title`, base: payload.base || 'main', commit: `c0ffee${payload.ticket}` };
+    },
     async createRepo(name) {
       if (fake.fail) throw new Error('connect ECONNREFUSED');
       if (fake.available.includes(name)) throw Object.assign(new Error(`"${name}" already exists in the projects folder.`), { refused: true });
@@ -2169,7 +2179,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'btbd-'));
   const socketPath = join(dir, 'docker.sock');
   // containers: the harness containers that exist, by name. `container` is the first one, which is all most tests need.
-  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
+  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }), pushes: [], repoPush: () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' }) };
   Object.defineProperty(daemon, 'container', {
     get: () => daemon.containers['botthebuilder-harness'] ?? null,
     set: (value) => {
@@ -2188,10 +2198,10 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
     const missing = () => send(404, { message: 'No such container: botthebuilder-harness' });
 
     // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
-    const helperName = ['botthebuilder-repo-init', 'botthebuilder-repo-merge', 'botthebuilder-repo-diff'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    const helperName = ['botthebuilder-repo-init', 'botthebuilder-repo-merge', 'botthebuilder-repo-diff', 'botthebuilder-repo-push'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
     if (route === 'POST /containers/create' && helperName) {
       daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
-      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs })[helperName].push(daemon.helper.spec);
+      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs, 'botthebuilder-repo-push': daemon.pushes })[helperName].push(daemon.helper.spec);
       return send(201, { Id: 'helper1' });
     }
     if (helperName && req.method === 'DELETE') {
@@ -2199,7 +2209,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return send(204);
     }
     if (helperName && route.endsWith('/start')) {
-      Object.assign(daemon.helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff })[helperName](daemon.helper.spec));
+      Object.assign(daemon.helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff, 'botthebuilder-repo-push': daemon.repoPush })[helperName](daemon.helper.spec));
       return send(204);
     }
     if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
@@ -2953,6 +2963,342 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
 
 // --- Changes of a ticket (the diff) -------------------------------------------------
 
+// --- GitHub: pull requests and issues ---------------------------------------------
+
+/** Stands in for the GitHub REST API: answers from `routes` ("METHOD /path" -> body or function) and records what it was asked. */
+async function fakeGitHub(t, routes) {
+  const hub = { calls: [], routes };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+    const key = `${req.method} ${req.url.split('?')[0]}`;
+    hub.calls.push({ key, url: req.url, body, auth: req.headers.authorization, agent: req.headers['user-agent'] });
+    const route = hub.routes[key];
+    const answer = typeof route === 'function' ? route(body, req.url) : route;
+    if (answer === undefined) return res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: 'Not Found' }));
+    const status = answer?.__status ?? (req.method === 'POST' ? 201 : 200);
+    return res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer?.__body ?? answer));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  hub.url = `http://127.0.0.1:${server.address().port}`;
+  return hub;
+}
+
+test('a project can deliver by pull request: the branch is pushed, the pull request opened, and its checks, reviews and merge followed', async (t) => {
+  const pull = { number: 12, html_url: 'https://github.com/octo/proj/pull/12', state: 'open', merged: false, head: { sha: 'c0ffee1' }, base: { ref: 'main' } };
+  let checks = [];
+  let reviews = [];
+  let open = [];
+  const hub = await fakeGitHub(t, {
+    'GET /repos/octo/proj/pulls': () => open,
+    'POST /repos/octo/proj/pulls': (body) => {
+      open = [pull];
+      return { ...pull, title: body.title };
+    },
+    'GET /repos/octo/proj/pulls/12': () => pull,
+    'GET /repos/octo/proj/commits/c0ffee1/check-runs': () => ({ check_runs: checks }),
+    'GET /repos/octo/proj/pulls/12/reviews': () => reviews,
+    'GET /repos/octo/proj/pulls/12/comments': () => [
+      { pull_request_review_id: 77, path: 'export.js', line: 14, body: 'Quote fields that contain a comma.' },
+      { pull_request_review_id: 5, path: 'old.js', line: 1, body: 'From an earlier review.' },
+    ],
+    'PUT /repos/octo/proj/pulls/12/merge': () => ({ merged: true }),
+  });
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-03T10:00:00Z');
+  const { human, agent, harness, db } = await start(t, { launcher, now: () => clock, githubApi: hub.url });
+  const next = (seconds = 61) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  await human('POST', '/api/harness/auto-start', { enabled: false });
+
+  // The settings: how to deliver (shared, or per project), and the token, which is stored and never shown.
+  assert.equal((await human('PATCH', '/api/harness/config', { delivery: 'email' })).status, 422);
+  assert.equal((await human('PATCH', '/api/harness/config', { github_token: 'two words' })).status, 422);
+  assert.equal((await human('PATCH', '/api/harness/config', { pr_ci_reject: 'yes' })).status, 422);
+  const config = (await human('PATCH', '/api/harness/config', { github_token: 'ghp_secretsecretsecret', base_branch: 'main' })).data;
+  assert.deepEqual([config.delivery, config.github_token_set, config.pr_ci_reject, JSON.stringify(config).includes('ghp_secret')], ['merge', true, false, false]);
+  assert.equal((await human('PATCH', '/api/projects/alpha/settings', { delivery: 'fax' })).status, 422);
+  const own = (await human('PATCH', '/api/projects/alpha/settings', { delivery: 'pr' })).data;
+  assert.deepEqual([own.delivery, own.shared.delivery], ['pr', 'merge']);
+
+  // A ticket of that project is submitted for review: its branch is pushed and a pull request opened, without anyone waiting.
+  const id = (await human('POST', '/api/items', { title: 'Export as CSV', description: 'Add an export.', acceptance_criteria: '- a file is downloaded', project: 'alpha' })).data.id;
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${id}/step`, { step: 1, output: 'built' });
+  assert.equal((await agent('POST', `/items/${id}/review`, GOOD_REVIEW)).status, 200);
+  await settle();
+  assert.deepEqual(launcher.pushes, [{ repo: 'alpha', ticket: id, base: 'main', token: 'ghp_secretsecretsecret' }]);
+  const created = hub.calls.find((call) => call.key === 'POST /repos/octo/proj/pulls');
+  assert.deepEqual([created.auth, created.agent], ['Bearer ghp_secretsecretsecret', 'BotTheBuilder']);
+  assert.deepEqual(created.body, { title: 'Export as CSV', head: `botthebuilder/${id}-some-title`, base: 'main', body: `Add an export.\n\n**Acceptance criteria**\n\n- a file is downloaded\n\n_Opened by BotTheBuilder for ticket #${id}._` });
+  assert.match(hub.calls.find((call) => call.key === 'GET /repos/octo/proj/pulls').url, new RegExp(`head=octo%3Abotthebuilder%2F${id}-some-title`));
+  let ticket = await item(id);
+  assert.deepEqual(ticket.pull, { number: 12, url: pull.html_url, repo: 'octo/proj', state: 'open', ci: null, note: null, commit: `c0ffee${id}` });
+  assert.deepEqual([ticket.comments.at(-1).author, ticket.comments.at(-1).body], ['BotTheBuilder', `Opened pull request #12: ${pull.html_url}`]);
+
+  // Every minute GitHub is asked how the pull request stands. Its checks are shown on the ticket.
+  checks = [{ name: 'test', status: 'in_progress', conclusion: null }];
+  await next();
+  assert.deepEqual([(await item(id)).pull.ci, (await item(id)).pull.note], ['pending', null]);
+  const asked = hub.calls.length;
+  await harness.tick();
+  assert.equal(hub.calls.length, asked, 'not more often than once a minute');
+  checks = [{ name: 'test', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/octo/proj/runs/1', output: { summary: '2 tests failed' } }, { name: 'lint', status: 'completed', conclusion: 'success' }];
+  await next();
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pull.ci, ticket.pull.note], ['Review', 'failing', 'Failing checks: test'], 'failing checks are shown; the ticket stays for the human unless they ask otherwise');
+
+  // With the setting, failing checks send the ticket back to the agent, to start again where the code is written.
+  await human('PATCH', '/api/harness/config', { pr_ci_reject: true });
+  await next();
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.resume_step, ticket.pull.rejected], ['To Do', 1, 'c0ffee1']);
+  assert.deepEqual([ticket.comments.at(-1).author, ticket.comments.at(-1).body], ['github', `The checks of pull request #12 (${pull.html_url}) failed on GitHub:\n\n- test (https://github.com/octo/proj/runs/1): 2 tests failed\n\nFix the code so that they pass.`]);
+  // The agent fixes it and submits again: the same pull request gets the new commits.
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  assert.equal((await item(id)).pipeline_step, 1);
+  await agent('POST', `/items/${id}/step`, { step: 1, output: 'fixed' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  await settle();
+  assert.equal(hub.calls.filter((call) => call.key === 'POST /repos/octo/proj/pulls').length, 1, 'no second pull request');
+  assert.equal((await item(id)).comments.at(-1).body, `Pushed the new commits to pull request #12: ${pull.html_url}`);
+  // Checks that still fail for the same commit do not send it back a second time.
+  await next();
+  assert.equal((await item(id)).status, 'Review');
+
+  // A reviewer requests changes on GitHub: that is a rejection, in the reviewer's words, with the lines they commented on.
+  checks = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  reviews = [{ id: 5, state: 'COMMENTED', body: 'Looking.', user: { login: 'mona' } }, { id: 77, state: 'CHANGES_REQUESTED', body: 'Almost. One thing:', user: { login: 'mona' } }];
+  await next();
+  ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pull.ci, ticket.pull.review], ['To Do', 'passing', 77]);
+  assert.equal(ticket.comments.at(-1).body, `Changes were requested on GitHub by mona in pull request #12 (${pull.html_url}):\n\nAlmost. One thing:\n\n- \`export.js:14\`: Quote fields that contain a comma.`);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/step`, { step: 1, output: 'quoted' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  await settle();
+  await next();
+  assert.equal((await item(id)).status, 'Review', 'the same review does not reject twice');
+
+  // Done merges the pull request on GitHub, and nothing in the local repository. If GitHub refuses, the ticket stays.
+  hub.routes['PUT /repos/octo/proj/pulls/12/merge'] = () => ({ __status: 405, __body: { message: 'Pull Request is not mergeable' } });
+  const refused = await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+  assert.deepEqual([refused.status, refused.data.error], [409, 'Pull request #12 could not be merged on GitHub: GitHub answered 405: Pull Request is not mergeable']);
+  assert.equal((await item(id)).status, 'Review');
+  hub.routes['PUT /repos/octo/proj/pulls/12/merge'] = () => ({ merged: true });
+  const done = await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+  assert.deepEqual([done.status, done.data.status, done.data.pull.state, Boolean(done.data.merged_at), launcher.merges.length], [200, 'Done', 'merged', true, 0]);
+  assert.deepEqual(hub.calls.at(-1).body, { merge_method: 'merge' });
+
+  // A pull request that is merged on GitHub itself moves its ticket to Done.
+  const second = (await human('POST', '/api/items', { title: 'Second', project: 'alpha' })).data.id;
+  await human('POST', `/api/items/${second}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${second}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${second}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${second}/step`, { step: 1, output: 'built' });
+  open = [];
+  await agent('POST', `/items/${second}/review`, GOOD_REVIEW);
+  await settle();
+  assert.equal((await item(second)).pull.number, 12);
+  hub.routes['GET /repos/octo/proj/pulls/12'] = () => ({ ...pull, state: 'closed', merged: true });
+  await next();
+  ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pull.state, Boolean(ticket.merged_at)], ['Done', 'merged', true]);
+  assert.match(ticket.comments.at(-1).body, /^Pull request #12 was merged on GitHub, so this ticket is done\. Pull `main`/);
+
+  // When no pull request can be opened, the ticket says why, Done is refused, and the button tries again.
+  const third = (await human('POST', '/api/items', { title: 'Third', project: 'alpha' })).data.id;
+  await human('POST', `/api/items/${third}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${third}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${third}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${third}/step`, { step: 1, output: 'built' });
+  launcher.pushRefuse = 'The remote origin of the repository is not on github.com.';
+  await agent('POST', `/items/${third}/review`, GOOD_REVIEW);
+  await settle();
+  ticket = await item(third);
+  assert.deepEqual([ticket.pull.number, ticket.pull.note], [undefined, `The branch of ticket #${third} could not be pushed to GitHub: The remote origin of the repository is not on github.com.`]);
+  assert.match(ticket.comments.at(-1).body, /^No pull request was opened for this ticket: The branch of ticket/);
+  const early = await human('POST', `/api/items/${third}/move`, { status: 'Done' });
+  assert.deepEqual([early.status, launcher.merges.length], [409, 0], 'neither moved nor merged locally behind the back of the project\'s way of delivering');
+  launcher.pushRefuse = null;
+  reviews = []; // (in this stand-in every ticket gets pull request 12; its earlier review has nothing to do with this ticket)
+  hub.routes['GET /repos/octo/proj/pulls/12'] = () => pull;
+  const again = await human('POST', `/api/items/${third}/pr`);
+  assert.deepEqual([again.status, again.data.pull.number, again.data.pull.ci], [200, 12, 'passing']);
+  assert.equal((await human('POST', `/api/items/${id}/pr`)).status, 200, 'a ticket in Done can be published again too');
+  const backlog = (await human('POST', '/api/items', { title: 'Not started', project: 'alpha' })).data.id;
+  assert.equal((await human('POST', `/api/items/${backlog}/pr`)).status, 409);
+  // GitHub's own words are passed on when it refuses.
+  hub.routes['GET /repos/octo/proj/pulls'] = () => ({ __status: 401, __body: { message: 'Bad credentials' } });
+  const denied = await human('POST', `/api/items/${third}/pr`);
+  assert.deepEqual([denied.status, denied.data.error], [502, 'The pull request could not be opened: GitHub answered 401: Bad credentials']);
+
+  // A project that merges locally is not touched by any of this.
+  const local = (await human('POST', '/api/items', { title: 'Local', project: 'beta' })).data.id;
+  await human('POST', `/api/items/${local}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${local}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${local}/step`, { step: 0, output: 'plan' });
+  await agent('POST', `/items/${local}/step`, { step: 1, output: 'built' });
+  const pushesBefore = launcher.pushes.length;
+  await agent('POST', `/items/${local}/review`, GOOD_REVIEW);
+  await settle();
+  assert.deepEqual([launcher.pushes.length, (await item(local)).pull], [pushesBefore, null]);
+  assert.equal((await human('POST', `/api/items/${local}/move`, { status: 'Done' })).status, 200);
+  assert.equal(launcher.merges.length, 1);
+
+  // Without a token nothing is asked of GitHub, and publishing says what is missing.
+  await human('PATCH', '/api/harness/config', { github_token: '' });
+  const without = await human('POST', `/api/items/${third}/pr`);
+  assert.deepEqual([without.status, /No GitHub token is stored/.test(without.data.error)], [409, true]);
+});
+
+test('the open issues of a project\'s GitHub repository can be imported as Backlog items, each once', async (t) => {
+  const hub = await fakeGitHub(t, {
+    'GET /repos/octo/proj/issues': () => [
+      { number: 4, title: '  Export is\nbroken ', body: 'Steps:\n1. Press Export.', html_url: 'https://github.com/octo/proj/issues/4' },
+      { number: 5, title: 'A pull request, not an issue', pull_request: {}, html_url: 'https://github.com/octo/proj/pull/5' },
+      { number: 6, title: 'No body', body: null, html_url: 'https://github.com/octo/proj/issues/6' },
+    ],
+  });
+  const launcher = fakeLauncher();
+  const { human } = await start(t, { launcher, githubApi: hub.url });
+  assert.equal((await human('POST', '/api/projects/alpha/github/import')).status, 409, 'no token yet');
+  await human('PATCH', '/api/harness/config', { github_token: 'ghp_x' });
+  assert.equal((await human('POST', '/api/projects/nowhere/github/import')).status, 404);
+  const first = await human('POST', '/api/projects/alpha/github/import');
+  assert.deepEqual([first.status, first.data.remote, first.data.imported, first.data.skipped], [201, 'octo/proj', 2, 0]);
+  assert.deepEqual(launcher.pushes, [{ repo: 'alpha' }], 'the launcher is only asked which repository the remote is; nothing is pushed and no token sent');
+  assert.deepEqual(first.data.items.map((entry) => [entry.title, entry.status, entry.project, entry.github_issue, entry.description]), [
+    ['Export is broken', 'Backlog', 'alpha', 4, 'Steps:\n1. Press Export.\n\n(GitHub issue #4: https://github.com/octo/proj/issues/4)'],
+    ['No body', 'Backlog', 'alpha', 6, '(GitHub issue #6: https://github.com/octo/proj/issues/6)'],
+  ]);
+  const again = await human('POST', '/api/projects/alpha/github/import');
+  assert.deepEqual([again.data.imported, again.data.skipped], [0, 2], 'an issue that has a ticket is not imported again');
+  // A project whose repository is not on GitHub says so.
+  launcher.pushRefuse = 'The repository has no remote named origin, so there is nowhere to push to.';
+  const none = await human('POST', '/api/projects/beta/github/import');
+  assert.deepEqual([none.status, none.data.error], [409, 'The issues of "beta" cannot be imported: The repository has no remote named origin, so there is nowhere to push to.']);
+});
+
+test('the launcher pushes only a ticket\'s own branch, only to the repository\'s own remote on GitHub, through a one-off container', async (t) => {
+  const daemon = await fakeDocker(t);
+  daemon.self = { Config: { Image: 'botthebuilder:local' } };
+  const config = readConfig(LAUNCHER_ENV);
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, selfId: 'launcher-self' });
+  assert.equal(config.githubUrl, 'https://github.com');
+  assert.equal(readConfig({ HARNESS_GITHUB_URL: 'https://git.example.test' }).githubUrl, 'https://git.example.test');
+  assert.equal('HARNESS_GITHUB_URL' in forwardedEnv({ HARNESS_GITHUB_URL: 'https://git.example.test' }), false);
+
+  // What a caller may say: the ticket, the base branch, and a token. Anything else is refused before Docker is asked.
+  for (const bad of [{ ticket: 0, token: 'x' }, { ticket: '7', token: 'x' }, { ticket: 7 }, { ticket: 7, token: 'with space' }, { ticket: 7, token: 'x', base: 'main; rm -rf /' }]) {
+    await assert.rejects(() => launcher.pushTicket(bad), Refused, JSON.stringify(bad));
+  }
+  assert.equal(daemon.pushes.length, 0);
+
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: pushed botthebuilder/7-add-export main 0123abc4 octo/proj\n' });
+  assert.deepEqual(await launcher.pushTicket({ ticket: 7, base: 'main', token: 'ghp_token' }), { remote: 'octo/proj', pushed: true, branch: 'botthebuilder/7-add-export', base: 'main', commit: '0123abc4' });
+  const spec = daemon.pushes[0];
+  assert.deepEqual(spec, pushSpec(config, { image: 'botthebuilder:local', repoPath: '/Users/me/code/project', ticket: 7, base: 'main', token: 'ghp_token' }));
+  assert.deepEqual(spec.Entrypoint, ['sh', '-euc', PUSH_SCRIPT], 'a fixed script; nothing of the request is part of it');
+  assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=main', 'HOME=/tmp', 'GITHUB_URL=https://github.com', 'GITHUB_TOKEN=ghp_token', 'GIT_TERMINAL_PROMPT=0']);
+  assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/project:/repo:ro'], 'the repository is the only mount, and read-only');
+  assert.deepEqual([spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.CapDrop, spec.HostConfig.Privileged], ['bridge', true, ['ALL'], false], 'it needs a network to reach GitHub, and gets nothing else');
+  assert.ok(!PUSH_SCRIPT.includes('ghp_') && !/push[^\n]*\$GITHUB_TOKEN@/.test(PUSH_SCRIPT), 'the token is not written into the script or an address');
+
+  // Asking which repository the remote is: no ticket, no token, nothing pushed.
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' });
+  assert.deepEqual(await launcher.pushTicket({}), { remote: 'octo/proj', pushed: false, branch: null, base: null, commit: null });
+  assert.deepEqual(daemon.pushes[1].Env, ['TICKET_ID=', 'WORK_BASE=', 'HOME=/tmp', 'GITHUB_URL=https://github.com', 'GIT_TERMINAL_PROMPT=0']);
+  // A push that fails is refused with what git said, without any credentials an address may have carried.
+  daemon.repoPush = () => ({ exit: 5, output: 'remote: Permission to https://x-access-token:ghp_token@github.com/octo/proj.git denied\nThe branch botthebuilder/7-add-export could not be pushed to github.com/octo/proj (see above).\n' });
+  await assert.rejects(() => launcher.pushTicket({ ticket: 7, token: 'ghp_token' }), (err) => err instanceof Refused && /could not be pushed/.test(err.message) && !err.message.includes('ghp_token'));
+
+  // Over HTTP, as botthebuilder uses it.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: nothing octo/proj\n' });
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/push`, { method: 'POST', body: JSON.stringify({ ticket: 9, token: 'ghp_token' }) });
+  assert.deepEqual([res.status, await res.json()], [200, { remote: 'octo/proj', pushed: false, branch: null, base: null, commit: null }]);
+});
+
+test('the push script publishes a ticket branch to the remote the repository names, and to nothing else', { skip: !hasGit ? 'needs git' : false }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-push-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const repo = join(dir, 'repo');
+  // "GitHub" here is a folder of bare repositories, addressed like the real one: <address>/<owner>/<name>.git
+  const hubDir = join(dir, 'hub');
+  const hubUrl = `file://${hubDir}`;
+  mkdirSync(join(hubDir, 'octo'), { recursive: true });
+  execFileSync('git', ['init', '--quiet', '--bare', join(hubDir, 'octo', 'proj.git')], { env });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  const remote = (...args) => execFileSync('git', ['--git-dir', join(hubDir, 'octo', 'proj.git'), ...args], { env, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  git('checkout', '--quiet', '-b', 'botthebuilder/7-add-export');
+  writeFileSync(join(repo, 'export.js'), 'export const toCsv = () => "";\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'ticket 7');
+  git('branch', 'private-experiment');
+  git('checkout', '--quiet', 'main');
+  const run = (vars) => {
+    const result = spawnSync('sh', ['-euc', PUSH_SCRIPT], { env: { ...env, REPO_DIR: repo, GITHUB_URL: hubUrl, TICKET_ID: '', WORK_BASE: '', ...vars }, encoding: 'utf8' });
+    return { code: result.status, out: (result.stdout + result.stderr).trim() };
+  };
+
+  // No remote, or a remote that is somewhere else: nothing to push to.
+  assert.deepEqual(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }), { code: 3, out: 'The repository has no remote named origin, so there is nowhere to push to.' });
+  git('remote', 'add', 'origin', 'https://gitlab.example.test/octo/proj.git');
+  assert.deepEqual([run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, run({}).code], [3, 3]);
+  for (const address of [`${hubUrl}/octo/proj/extra.git`, `${hubUrl}/onlyone`, `${hubUrl}/../elsewhere/x`]) {
+    git('remote', 'set-url', 'origin', address);
+    assert.equal(run({}).code, 3, address);
+  }
+  // The address of the repository in any of the forms git accepts for it.
+  git('remote', 'set-url', 'origin', `${hubUrl}/octo/proj.git`);
+  assert.deepEqual(run({}), { code: 0, out: 'RESULT: remote octo/proj' });
+  assert.deepEqual(run({ GITHUB_URL: 'https://github.com' }).code, 3, 'and only on the GitHub this installation is set up for');
+  for (const [address, host] of [['git@github.com:octo/proj.git', 'https://github.com'], ['ssh://git@github.com/octo/proj', 'https://github.com/'], ['https://github.com/octo/proj/', 'https://github.com']]) {
+    git('remote', 'set-url', 'origin', address);
+    assert.deepEqual(run({ GITHUB_URL: host }), { code: 0, out: 'RESULT: remote octo/proj' }, address);
+  }
+  git('remote', 'set-url', 'origin', `${hubUrl}/octo/proj.git`);
+
+  // A ticket without a branch: nothing to do. A ticket with one: exactly that branch arrives.
+  assert.deepEqual(run({ TICKET_ID: '8', GITHUB_TOKEN: 't' }), { code: 0, out: 'RESULT: nothing octo/proj' });
+  const pushed = run({ TICKET_ID: '7', GITHUB_TOKEN: 't', WORK_BASE: 'main' });
+  assert.deepEqual([pushed.code, pushed.out], [0, `RESULT: pushed botthebuilder/7-add-export main ${git('rev-parse', 'botthebuilder/7-add-export')} octo/proj`]);
+  assert.deepEqual(remote('for-each-ref', '--format=%(refname)'), 'refs/heads/botthebuilder/7-add-export', 'no other branch, not even the base branch');
+  assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+  assert.ok(!readFileSync(join(repo, '.git', 'config'), 'utf8').includes('GITHUB_TOKEN'), 'the repository keeps no trace of the token');
+  // New commits on the branch are pushed the next time; a push the remote refuses is reported.
+  git('checkout', '--quiet', 'botthebuilder/7-add-export');
+  writeFileSync(join(repo, 'export.js'), 'export const toCsv = () => "a,b";\n');
+  git('commit', '--quiet', '-am', 'fix');
+  git('checkout', '--quiet', 'main');
+  assert.equal(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, 0);
+  assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+  rmSync(join(hubDir, 'octo', 'proj.git'), { recursive: true });
+  const gone = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
+  assert.equal(gone.code, 5);
+  assert.match(gone.out, /The branch botthebuilder\/7-add-export could not be pushed to .*octo\/proj \(see above\)\.$/);
+});
+
 test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
   const launcher = fakeLauncher();
   const { human, agent, harness } = await start(t, { launcher });
@@ -3117,6 +3463,9 @@ test('harness settings are edited in the board, keys are write-only, and they re
     budget_ticket_tokens: 0,
     budget_day_usd: 0,
     budget_day_tokens: 0,
+    delivery: 'merge',
+    github_token_set: false,
+    pr_ci_reject: false,
     require_ready: false,
     retry_limit: 2,
     notify_url_set: false,
@@ -3358,12 +3707,12 @@ test('a project can have its own base branch, context files, Aider arguments and
   await human('PATCH', '/api/harness/config', { repo: 'alpha', base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint' });
   const sharedSteps = [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Build', kind: 'code', prompt: 'Build it.' }];
   await human('PUT', '/api/harness/pipeline', { steps: sharedSteps, max_returns: 2 });
-  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', pipeline: { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', is_default: false } };
+  const shared = { base_branch: 'develop', read_files: 'docs/CONVENTIONS.md', aider_args: '--auto-lint', delivery: 'merge', pipeline: { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', is_default: false } };
 
   // Nothing of its own yet: everything is as shared.
   const initial = await human('GET', '/api/projects/alpha/settings');
   assert.equal(initial.status, 200);
-  assert.deepEqual(initial.data, { project: 'alpha', base_branch: null, read_files: null, aider_args: null, pipeline: null, shared });
+  assert.deepEqual(initial.data, { project: 'alpha', base_branch: null, read_files: null, aider_args: null, delivery: null, pipeline: null, shared });
   for (const name of ['nope', '..', 'a%2Fb']) assert.equal((await human('GET', `/api/projects/${name}/settings`)).status, 404, name);
   assert.equal((await human('PATCH', '/api/projects/nope/settings', { base_branch: 'x' })).status, 404);
   assert.equal((await agent('GET', '/projects/alpha/settings')).status, 404, 'the agent API has no such route');
@@ -3388,7 +3737,7 @@ test('a project can have its own base branch, context files, Aider arguments and
 
   const saved = await human('PATCH', '/api/projects/alpha/settings', { base_branch: 'main', aider_args: ' --test-cmd "make test" ', pipeline: { steps: ownSteps } });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', pipeline: { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '' }, shared });
+  assert.deepEqual(saved.data, { project: 'alpha', base_branch: 'main', read_files: null, aider_args: '--test-cmd "make test"', delivery: null, pipeline: { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '' }, shared });
   assert.deepEqual((await human('GET', '/api/projects/beta/settings')).data.pipeline, null, 'another project is not affected');
   assert.deepEqual((await human('GET', '/api/harness/pipeline')).data.steps, sharedSteps, 'nor is the shared pipeline');
 

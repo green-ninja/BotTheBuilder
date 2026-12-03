@@ -179,6 +179,11 @@ function card(item, isNext) {
     const again = item.pipeline_returns > 0 ? `, sent back ${item.pipeline_returns}×` : '';
     meta.append(el('span', { className: 'badge step', textContent: `step ${step + 1}/${pipelineSteps.length}: ${pipelineSteps[step].name}${again}`, title: 'The pipeline step this ticket is on' }));
   }
+  // The pull request the work was published as, and how its checks stand.
+  if (item.pull?.number && item.pull.state === 'open') {
+    const checks = { passing: ' · checks pass', failing: ' · checks fail', pending: ' · checks running' }[item.pull.ci] ?? '';
+    meta.append(el('span', { className: `badge ${item.pull.ci === 'failing' ? 'blocked' : 'files'}`, textContent: `PR #${item.pull.number}${checks}`, title: [item.pull.url, item.pull.note].filter(Boolean).join('\n') }));
+  }
   if (item.merged_at) {
     meta.append(el('span', { className: 'badge merged', textContent: 'merged', title: "This ticket's branch was merged into the main branch; its files are in the project folder." }));
   }
@@ -523,12 +528,24 @@ function renderPanel(detail) {
   // Delivery: whether the work on the ticket's branch has reached the main branch.
   const deliverable = !archived && (detail.status === 'Review' || detail.status === 'Done') && (detail.merged_at || detail.work_repo !== null || harnessConfigured);
   $('#delivery-box').hidden = !deliverable;
-  $('#merge-now').hidden = Boolean(detail.merged_at);
-  $('#delivery-status').textContent = detail.merged_at
-    ? `The ticket's branch was merged on ${formatTime(detail.merged_at)}. Its files are in the project folder.`
-    : detail.status === 'Done'
-      ? "This ticket's work has not been merged: it is still only on the ticket's branch."
-      : "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
+  const pull = detail.pull;
+  $('#merge-now').hidden = Boolean(detail.merged_at) || Boolean(pull?.number);
+  // A pull request on GitHub: where it is, how its checks stand, and the way to open one or try again.
+  $('#pull-open').hidden = Boolean(detail.merged_at) || !harnessConfigured;
+  $('#pull-open').textContent = pull?.number ? 'Push again to the pull request' : 'Open pull request';
+  $('#pull-status').hidden = !pull;
+  $('#pull-link').hidden = !pull?.number;
+  if (pull?.number) {
+    $('#pull-link').href = pull.url;
+    $('#pull-link').textContent = `Pull request #${pull.number}`;
+  }
+  const checks = { passing: 'its checks pass', failing: 'its checks fail', pending: 'its checks are running', none: 'the repository runs no checks' }[pull?.ci] ?? '';
+  $('#pull-text').textContent = pull ? [pull.number ? [pull.state === 'open' ? 'is open on GitHub' : `is ${pull.state}`, checks].filter(Boolean).join('; ') : '', pull.note ?? ''].filter(Boolean).join('. ') : '';
+  let delivery = "The work is on the ticket's branch. Moving the ticket to Done merges it into the main branch (unless that is switched off in the harness settings).";
+  if (detail.merged_at) delivery = pull?.state === 'merged' ? `The pull request was merged on ${formatTime(detail.merged_at)}. Pull the main branch to have the work in the project folder.` : `The ticket's branch was merged on ${formatTime(detail.merged_at)}. Its files are in the project folder.`;
+  else if (pull?.number) delivery = 'The work is a pull request on GitHub. Moving the ticket to Done merges the pull request there; merging it on GitHub moves the ticket to Done.';
+  else if (detail.status === 'Done') delivery = "This ticket's work has not been merged: it is still only on the ticket's branch.";
+  $('#delivery-status').textContent = delivery;
 
   // A question the agent asked: the next comment by the human is the answer.
   const asked = Boolean(detail.question_at) && !archived;
@@ -1299,7 +1316,7 @@ const settingsDialog = $('#settings-dialog');
 let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
-const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit'];
+const SETTINGS_FIELDS = ['delivery', 'llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit'];
 const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 
 
@@ -1343,6 +1360,12 @@ function renderSettings(config, { full }) {
     'Per ticket: what the work on one ticket may use from the moment the harness takes it until it hands it over. A ticket that reaches it is put on hold after the step it is on; ' +
     'Resume in the ticket allows the same amount once more. Per 24 hours: what all tickets together may use; once reached, nothing new is started until earlier runs are more than 24 hours old. ' +
     'Dollars only count for models whose price the coding tool knows; for a model on your own computer use the token limits.';
+  // Like a key, the GitHub token is stored but never sent back: an empty field means "leave it as it is".
+  if (full) settingsForm.elements.github_token.value = '';
+  if (full) settingsForm.elements.pr_ci_reject.checked = config.pr_ci_reject;
+  $('#settings-github-status').textContent = config.github_token_set
+    ? 'A token is stored (it is not shown again). Type another one to replace it, or a single "-" to remove it.'
+    : 'No token is stored. Pull requests and the import of issues need one that may read and write the code and the pull requests of your repositories (a fine-grained token with "Contents" and "Pull requests" set to read and write, and "Issues" to read).';
   // The notification address is stored but never sent back: an empty field means "leave it as it is".
   if (full) settingsForm.elements.notify_url.value = '';
   if (full) for (const event of NOTIFY_EVENTS) settingsForm.elements[`notify_${event}`].checked = config.notify_events.includes(event);
@@ -1385,6 +1408,7 @@ function renderProjectSettings(settings) {
     form.elements[name].value = settings[name] ?? '';
     form.elements[name].placeholder = settings.shared[name] ? `as above: ${settings.shared[name]}` : 'as above';
   }
+  form.elements.delivery.value = settings.delivery ?? '';
 }
 
 async function openSettings() {
@@ -1838,7 +1862,7 @@ $('#project-settings-form').addEventListener('submit', async (event) => {
   // An empty field means "as for all projects".
   const value = (name) => form.elements[name].value.trim() || null;
   try {
-    renderProjectSettings(await api('PATCH', projectSettingsPath(projects.current), { base_branch: value('base_branch'), read_files: value('read_files'), aider_args: value('aider_args') }));
+    renderProjectSettings(await api('PATCH', projectSettingsPath(projects.current), { base_branch: value('base_branch'), read_files: value('read_files'), aider_args: value('aider_args'), delivery: form.elements.delivery.value || null }));
     toast(`Settings of the project "${projects.current}" saved. They apply from the next step that starts.`);
   } catch (err) {
     error.textContent = err.message;
@@ -1877,6 +1901,9 @@ settingsForm.addEventListener('submit', async (event) => {
       budget_day_usd: Number(fields.budget_day_usd.value),
       budget_day_tokens: Number(fields.budget_day_tokens.value),
       retry_limit: Number(fields.retry_limit.value),
+      delivery: fields.delivery.value,
+      pr_ci_reject: fields.pr_ci_reject.checked,
+      ...(fields.github_token.value.trim() === '' ? {} : { github_token: fields.github_token.value.trim() === '-' ? '' : fields.github_token.value.trim() }),
       // Empty: keep the stored address. "-": remove it.
       ...(fields.notify_url.value.trim() === '' ? {} : { notify_url: fields.notify_url.value.trim() === '-' ? '' : fields.notify_url.value.trim() }),
       notify_events: NOTIFY_EVENTS.filter((event) => fields[`notify_${event}`].checked),
@@ -1928,6 +1955,33 @@ $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 $('#logs-slot').addEventListener('change', showHarnessLog);
+$('#pull-open').addEventListener('click', async () => {
+  if (!open?.id) return;
+  const button = $('#pull-open');
+  button.disabled = true;
+  try {
+    const published = await api('POST', `/api/items/${open.id}/pr`);
+    toast(`Pull request #${published.pull.number} is open on GitHub and has the ticket's commits.`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  button.disabled = false;
+  boardText = '';
+  refresh();
+});
+$('#github-import').addEventListener('click', async () => {
+  const error = $('#project-settings-error');
+  error.hidden = true;
+  try {
+    const result = await api('POST', `/api/projects/${encodeURIComponent(projects.current)}/github/import`);
+    toast(`${result.imported} issue${result.imported === 1 ? '' : 's'} of ${result.remote} imported into Backlog${result.skipped ? `; ${result.skipped} had a ticket already` : ''}.`);
+    boardText = '';
+    refresh();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+});
 $('#settings-notify-browser').addEventListener('click', toggleBrowserNotify);
 $('#settings-notify-test').addEventListener('click', async () => {
   try {

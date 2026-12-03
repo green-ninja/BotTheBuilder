@@ -89,16 +89,20 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   container after container. The exit code says what kind of failure it was
   (1 the step, 2 the setup, 3 something that may pass), and the supervisor
   acts on that: do not reuse the codes for anything else.
-- The server sends nothing to the outside by itself, with one exception the
+- The server sends nothing to the outside by itself, with two exceptions the
   human sets up: notifications to the address in the harness settings
-  (`notify` in `server.js`). They carry ticket ids, titles and reasons, never
-  code or credentials. Do not add another outbound call without the same kind
-  of explicit setting.
+  (`notify` in `server.js`; they carry ticket ids, titles and reasons, never
+  code or credentials), and the GitHub API for projects that deliver by pull
+  request or import issues (`githubClient`; it needs the stored token and
+  carries ticket titles and text). Do not add another outbound call without
+  the same kind of explicit setting.
 - Only `launcher.js` may talk to Docker. `server.js` asks the launcher.
 - The launcher treats its callers as untrusted, because the board's API has no
   login and agent containers can reach it. A caller may supply the agent
   token, a repository name from `listRepos`, the name of a new repository to
-  create, a ticket number and base branch for a merge, the number of the slot
+  create, a ticket number and base branch for a merge, a ticket number and a
+  GitHub token for a push (which goes only to the repository's own `origin`
+  on the GitHub the host names), the number of the slot
   a harness container is started in (within `HARNESS_MAX_PARALLEL`), and environment
   variables that pass `callerEnv`. Never let a caller supply a host path, an image, a
   command, a user or a network; those are host-side settings in `.env`.

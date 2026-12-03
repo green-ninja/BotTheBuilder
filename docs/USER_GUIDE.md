@@ -312,6 +312,7 @@ The other fields are optional:
 | --- | --- |
 | Coding tool | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
 | Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
+| Delivery of approved work, GitHub token, checks | Review and merge on GitHub instead of on your machine. See "Reviewing on GitHub instead" below. |
 | Try a step again by itself... | How often a step is repeated without you when the model provider had trouble. See "When a step fails" below. |
 | Send a message to this address... | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
@@ -513,6 +514,43 @@ Things to know:
 - More steps mean more waiting. With the default pipeline the model runs six
   times per ticket; with a slow model on your own computer that can take a
   while. The **Log** shows the model writing as it goes.
+
+### Reviewing on GitHub instead
+
+If your project is on GitHub you can have each ticket's work arrive there as
+a pull request, and review, run your checks and merge where you are used to.
+
+1. In **Settings**, under "GitHub", paste a **GitHub token** and choose
+   "Open a pull request on GitHub when a ticket is ready for review". To do
+   that for one project only, leave the setting as it is and choose it under
+   "Only for the project ..." further down.
+2. From then on, when a ticket reaches Review, its branch is pushed and a
+   pull request is opened. The card shows `PR #12`; open the ticket for the
+   link.
+3. The card also shows how the pull request's checks stand: "checks
+   running", "checks pass" or "checks fail". Hover over it for the names of
+   the failing ones. If you tick "When the checks of a pull request fail,
+   send the ticket back to the agent", a failing check rejects the ticket by
+   itself, and the agent gets what failed.
+4. Review wherever you like. **Requesting changes on GitHub** rejects the
+   ticket with your review text and the comments you made on lines; rejecting
+   on the board works as always. In both cases the agent's fixes arrive in
+   the same pull request.
+5. To finish, either merge the pull request on GitHub (the ticket moves to
+   Done by itself within a minute) or move the ticket to Done on the board
+   (the pull request is merged for you; if GitHub will not merge it, the
+   ticket stays in Review and you are told why).
+
+Your project folder is not changed by any of this: run `git pull` on the main
+branch to get merged work.
+
+If a pull request cannot be opened (the project has no GitHub remote, the
+token may not push), the ticket gets a comment that says why. Fix it and
+press **Open pull request** in the ticket's "Delivery" section.
+
+**Issues.** In the project's section of the Settings dialog, **Import GitHub
+issues** creates a Backlog ticket for each open issue that does not have one
+yet. Press it again whenever you like; issues are never imported twice.
 
 ### Where the work ends up
 

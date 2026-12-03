@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS items (
   round_run           INTEGER NOT NULL DEFAULT 0,
   budget_grants       INTEGER NOT NULL DEFAULT 0,
   retries             INTEGER NOT NULL DEFAULT 0,
-  retry_at            TEXT
+  retry_at            TEXT,
+  pull                TEXT,
+  github_issue        INTEGER
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -251,6 +253,12 @@ function migrate(db) {
     db.exec('ALTER TABLE items ADD COLUMN retry_at TEXT');
   }
 
+  // 1.30: the pull request an item's work was published as (a JSON object), and the GitHub issue an item was imported from
+  if (!itemColumns.some((column) => column.name === 'pull')) {
+    db.exec('ALTER TABLE items ADD COLUMN pull TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN github_issue INTEGER');
+  }
+
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
   // comments it wrote itself (on a merge) carried its old name as author.
   db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = 'pm-tool'").run();
@@ -316,6 +324,8 @@ export function openDb(path = './data.db') {
       docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
       docs_files: JSON.parse(row.docs_files),
       pipeline_unresolved: row.pipeline_unresolved === 1,
+      // The pull request the item's work was published as, or null: { number, url, repo, state, ci, note, ... }.
+      pull: row.pull ? JSON.parse(row.pull) : null,
       attachment_count: q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ?').get(row.id).n,
       blocked_by,
       // Those of them that are not Done yet. While there is one, the item is blocked: no agent may take it.
@@ -430,13 +440,13 @@ export function openDb(path = './data.db') {
   }
 
   // New items always go to the bottom of Backlog of their project. Call inside a transaction.
-  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '', blocked_by = [] }, actor) {
+  function insertItem({ title, description = '', acceptance_criteria = '', priority = 3, project = '', blocked_by = [], github_issue = null }, actor) {
     const t = now();
     const { lastInsertRowid } = q(
-      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, blocked_by, position, created_at, updated_at)
-       VALUES (?, ?, ?, 'Backlog', ?, ?, ?,
+      `INSERT INTO items (title, description, acceptance_criteria, status, priority, project, blocked_by, github_issue, position, created_at, updated_at)
+       VALUES (?, ?, ?, 'Backlog', ?, ?, ?, ?,
                (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Backlog' AND project = ?), ?, ?)`,
-    ).run(title, description, acceptance_criteria, priority, project, JSON.stringify(blocked_by), project, t, t);
+    ).run(title, description, acceptance_criteria, priority, project, JSON.stringify(blocked_by), github_issue, project, t, t);
     const id = Number(lastInsertRowid);
     logActivity(id, actor, 'created', { to: 'Backlog' });
     return getItem(id);
@@ -654,6 +664,34 @@ export function openDb(path = './data.db') {
       insertComment(id, author, body);
       return true;
     });
+  }
+
+  // --- Pull requests ---------------------------------------------------------
+
+  /**
+   * Notes what is known about the pull request of an item: `changes` is
+   * merged into what is stored ({ number, url, repo, state, ci, note, review,
+   * rejected }). With `comment`, that is posted on the item by `author`.
+   * Returns the item.
+   */
+  function setPull(id, changes, { author = 'BotTheBuilder', comment } = {}) {
+    return tx(() => {
+      const current = getItem(id);
+      if (!current) return undefined;
+      q('UPDATE items SET pull = ? WHERE id = ?').run(JSON.stringify({ ...current.pull, ...changes }), id);
+      if (comment) insertComment(id, author, comment);
+      return getItem(id);
+    });
+  }
+
+  /** The items in Review whose pull request is open: the ones whose checks and reviews are worth asking GitHub about. */
+  function itemsWithOpenPulls() {
+    return listItems({ status: 'Review' }).filter((item) => item.pull?.state === 'open');
+  }
+
+  /** The numbers of the GitHub issues that items of a project were imported from. */
+  function issueNumbers(project) {
+    return new Set(q('SELECT github_issue FROM items WHERE project = ? AND github_issue IS NOT NULL').all(project).map((row) => row.github_issue));
   }
 
   // --- Holds -----------------------------------------------------------------
@@ -1061,6 +1099,9 @@ export function openDb(path = './data.db') {
     noteRunUsage,
     itemSpend,
     spendSince,
+    setPull,
+    itemsWithOpenPulls,
+    issueNumbers,
     holdItem,
     resumeItem,
     scheduleRetry,

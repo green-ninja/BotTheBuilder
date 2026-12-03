@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.29.0",
+    "version": "1.30.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.29.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.30.0" }, "paths": {} } } }
           }
         }
       }
@@ -115,6 +115,20 @@
             "description": "A value is invalid. Nothing was changed",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "base_branch contains characters that are not allowed" } } }
           }
+        }
+      }
+    },
+    "/api/projects/{name}/github/import": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Import GitHub issues as items",
+        "description": "Creates a Backlog item in the project for every open issue of the GitHub repository that the project's remote `origin` points at, with the issue's title, its text as the description and a link back. An issue that an item of the project was imported from before is skipped (`github_issue` on the item), so this can be repeated. Pull requests are not issues and are left out. At most the first 100 open issues are read. A pull request that BotTheBuilder later opens for such an item says that it closes the issue. Needs a GitHub token in the harness settings. No request body.",
+        "parameters": [{ "name": "name", "in": "path", "required": true, "description": "Name of the project", "schema": { "type": "string" }, "example": "my-project" }],
+        "responses": {
+          "201": { "description": "What was imported", "content": { "application/json": { "schema": { "type": "object", "properties": { "remote": { "type": "string", "description": "The GitHub repository, as owner/name" }, "imported": { "type": "integer" }, "skipped": { "type": "integer", "description": "Open issues that have an item already" }, "items": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } } } }, "example": { "remote": "octo/my-project", "imported": 2, "skipped": 1, "items": [] } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "No token is stored, or the project's repository has no remote on GitHub", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The issues of this project cannot be imported: The repository has no remote named origin, so there is nowhere to push to." } } } },
+          "502": { "description": "GitHub refused, or the launcher did not answer", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The issues could not be read: GitHub answered 404: Not Found" } } } }
         }
       }
     },
@@ -425,6 +439,21 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Archived" },
           "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/pr": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Publish an item's work as a pull request",
+        "description": "Pushes the item's branch (botthebuilder/<id>-...) to the remote `origin` of its project's repository, which has to be on GitHub, and opens a pull request for it against the base branch; if one is open for that branch already, it simply has the new commits. The pull request is noted on the item (`pull`). For a project whose `delivery` is `pr` this happens by itself when an agent submits the item for review; this route is for trying again after it failed, and for publishing an item of a project that otherwise merges locally. Needs a GitHub token in the harness settings. No request body.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": { "description": "The item, with `pull`", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not in Review or Done, has no branch, no token is stored, or the branch could not be pushed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The branch of ticket #7 could not be pushed to GitHub: The remote origin of the repository is not on github.com." } } } },
+          "502": { "description": "GitHub refused, in its own words", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The pull request could not be opened: GitHub answered 401: Bad credentials" } } } }
         }
       }
     },
@@ -1503,6 +1532,8 @@
           "blocked_by": { "type": "array", "items": { "type": "integer" }, "description": "Ids of the items this item waits for. While one of them is not Done, no agent may take this item. Set by the human" },
           "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that are not Done yet. Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" },
           "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
+          "pull": { "type": ["object", "null"], "description": "The pull request the item's work was published as, or null. number and url; repo (owner/name on GitHub); state (open, merged or closed); ci, how its checks stand as last asked (pending, passing, failing, or none if the repository has no checks; null before the first look); note (the failing checks, or why GitHub could not be asked, or why no pull request could be opened, in which case there is no number); commit (the head commit); review (the id of the last review that requested changes and sent the item back); rejected (the commit whose failing checks sent it back)", "properties": { "number": { "type": "integer" }, "url": { "type": "string" }, "repo": { "type": "string" }, "state": { "type": "string" }, "ci": { "type": ["string", "null"] }, "note": { "type": ["string", "null"] }, "commit": { "type": "string" } } },
+          "github_issue": { "type": ["integer", "null"], "description": "The number of the GitHub issue the item was imported from, if it was" },
           "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
           "hold_reason": { "type": ["string", "null"], "description": "The reason in words, for example how much of the budget was used" },
           "retries": { "type": "integer", "description": "How often the step the item is on has been tried again by itself after a failure that may pass. Reset when the step is done" },
@@ -1685,6 +1716,9 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "delivery": { "type": "string", "enum": ["merge", "pr"], "description": "How approved work is delivered, unless a project says otherwise. merge (default): moving an item to Done merges its branch in the local repository (see merge_on_done). pr: when an item is submitted for review its branch is pushed to GitHub and a pull request is opened; Done merges that pull request" },
+          "github_token_set": { "type": "boolean", "description": "Whether a GitHub token is stored. The token itself is never returned" },
+          "pr_ci_reject": { "type": "boolean", "description": "Whether a pull request whose checks fail sends its item back to the agent by itself (once per commit). Default false: the failing checks are only shown" },
           "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "How often a step is tried again by itself when it failed because the model provider had trouble (rate limit, overload, no connection). The waits are 1, 5, 15, 30 and 60 minutes. After that many tries the ticket is put on hold. Default 2; 0: never" },
           "notify_url_set": { "type": "boolean", "description": "Whether a notification address is stored. The address itself is never returned: whoever has it can post there" },
@@ -1831,6 +1865,7 @@
         "properties": {
           "project": { "type": "string" },
           "base_branch": { "type": ["string", "null"], "description": "Own base branch; an empty string means the branch checked out in the repository" },
+          "delivery": { "type": ["string", "null"], "enum": ["merge", "pr", null], "description": "Own way of delivering approved work: merge (in the local repository) or pr (a pull request on GitHub); null means as in the shared settings" },
           "read_files": { "type": ["string", "null"], "description": "Own comma-separated read-only context files" },
           "aider_args": { "type": ["string", "null"], "description": "Own extra Aider arguments" },
           "pipeline": { "type": ["object", "null"], "description": "Own pipeline", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer" }, "questions": { "type": "boolean" }, "general_prompt": { "type": "string" } } },
@@ -1842,6 +1877,7 @@
         "description": "Any of these; null gives the field back to the shared value.",
         "properties": {
           "base_branch": { "type": ["string", "null"], "maxLength": 200 },
+          "delivery": { "type": ["string", "null"], "enum": ["merge", "pr", null] },
           "read_files": { "type": ["string", "null"], "maxLength": 1000 },
           "aider_args": { "type": ["string", "null"], "maxLength": 2000 },
           "pipeline": { "type": ["object", "null"], "description": "`{steps, max_returns, questions, general_prompt}` as for PUT /api/harness/pipeline, or null", "properties": { "steps": { "type": "array", "items": { "$ref": "#/components/schemas/PipelineStep" } }, "max_returns": { "type": "integer", "minimum": 0, "maximum": 20 } } }
@@ -1912,6 +1948,9 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "delivery": { "type": "string", "enum": ["merge", "pr"], "description": "See the same field in the answer" },
+          "github_token": { "type": ["string", "null"], "description": "A GitHub token that may push to the repositories and open and merge pull requests in them. Empty or null removes it. Write-only" },
+          "pr_ci_reject": { "type": "boolean", "description": "See the same field in the answer" },
           "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "See the same field in the answer" },
           "notify_url": { "type": ["string", "null"], "description": "Where notifications are sent: an http or https address that takes a JSON POST (see POST /api/harness/notify-test for the body). Empty or null: none. Write-only" },

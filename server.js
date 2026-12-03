@@ -37,6 +37,9 @@ const BREAKER_RUNS = 3; // this many failed runs in a row stop everything: somet
 // What the human can be told about through the notification address.
 export const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 const NOTIFY_TIMEOUT_MS = 5000;
+const GITHUB_POLL_MS = 60_000; // how often GitHub is asked about the open pull requests
+const GITHUB_TIMEOUT_MS = 15_000;
+const DELIVERIES = ['merge', 'pr']; // how approved work is delivered: merged in the local repository, or as a pull request on GitHub
 const MAX_BUDGET_USD = 1_000_000;
 const MAX_TOKENS = 1e12;
 
@@ -555,7 +558,7 @@ export function validatePipeline(steps) {
 }
 
 // What a project may set differently from the shared harness settings.
-const PROJECT_FIELDS = ['base_branch', 'read_files', 'aider_args'];
+const PROJECT_FIELDS = ['base_branch', 'read_files', 'aider_args', 'delivery'];
 
 /**
  * What one project sets differently from the shared settings: its own base
@@ -582,7 +585,8 @@ function saveProjectSettings(db, project, body) {
   const limits = { base_branch: [200, /^[\w./-]*$/], read_files: [1000], aider_args: [2000] };
   for (const name of PROJECT_FIELDS) {
     if (body[name] === undefined) continue;
-    next[name] = body[name] === null ? null : singleLine(body[name], name, ...limits[name]);
+    if (name === 'delivery' && body.delivery !== null && !DELIVERIES.includes(body.delivery)) throw new HttpError(422, 'delivery must be "merge", "pr" or null (as in the shared settings)');
+    next[name] = body[name] === null ? null : name === 'delivery' ? body.delivery : singleLine(body[name], name, ...limits[name]);
   }
   if (body.pipeline !== undefined) {
     const pipeline = body.pipeline;
@@ -704,6 +708,7 @@ export function launcherClient(baseUrl) {
     repos: () => call('GET', '/repos'),
     createRepo: (name) => call('POST', '/repos', { name }),
     mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
+    pushTicket: ({ repo, ticket, base, token }) => call('POST', '/push', { repo, ticket, base, token }),
     diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
     start: ({ agentToken, repo, env, slot = 0 }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot }),
     stop: () => call('POST', '/stop'),
@@ -818,6 +823,11 @@ const HARNESS_DEFAULTS = {
   budget_ticket_tokens: 0,
   budget_day_usd: 0,
   budget_day_tokens: 0,
+  // How finished work is delivered. merge: moving a ticket to Done merges its branch in the local repository.
+  // pr: when a ticket is submitted for review its branch is pushed to GitHub and a pull request is opened.
+  delivery: 'merge',
+  github_token: '', // a GitHub token that may push and open pull requests; a credential, never returned
+  pr_ci_reject: false, // whether a pull request whose checks fail sends its ticket back to the agent by itself
   require_ready: false, // whether the harness leaves To Do tickets alone that say too little (see readyProblems)
   retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
   notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
@@ -875,6 +885,19 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
       throw new HttpError(422, `max_parallel must be a whole number from 1 to ${slots}: this installation runs at most ${slots} harness container${slots === 1 ? '' : 's'} at a time (HARNESS_MAX_PARALLEL in .env)`);
     }
     next.max_parallel = body.max_parallel;
+  }
+  if (body.delivery !== undefined) {
+    if (!DELIVERIES.includes(body.delivery)) throw new HttpError(422, 'delivery must be "merge" (merge the branch locally) or "pr" (open a pull request on GitHub)');
+    next.delivery = body.delivery;
+  }
+  if (body.github_token !== undefined) {
+    const value = body.github_token === null ? '' : singleLine(body.github_token, 'github_token', 512);
+    if (value && !/^[\x21-\x7e]+$/.test(value)) throw new HttpError(422, 'github_token contains characters a token cannot have');
+    next.github_token = value;
+  }
+  if (body.pr_ci_reject !== undefined) {
+    if (typeof body.pr_ci_reject !== 'boolean') throw new HttpError(422, 'pr_ci_reject must be true or false');
+    next.pr_ci_reject = body.pr_ci_reject;
   }
   if (body.require_ready !== undefined) {
     if (typeof body.require_ready !== 'boolean') throw new HttpError(422, 'require_ready must be true or false');
@@ -945,6 +968,41 @@ export function overBudget(spent, usdLimit, tokenLimit) {
   return null;
 }
 
+/**
+ * A small client for the GitHub REST API. `call(method, path, body)` answers
+ * with the parsed JSON, or throws an Error that carries GitHub's own message
+ * and the HTTP status.
+ */
+export function githubClient({ api = 'https://api.github.com', token }) {
+  async function call(method, path, body) {
+    const res = await fetch(api.replace(/\/+$/, '') + path, {
+      method,
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'BotTheBuilder', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail = Array.isArray(data?.errors) && data.errors[0]?.message ? ` (${data.errors[0].message})` : '';
+      throw Object.assign(new Error(`GitHub answered ${res.status}: ${data?.message ?? 'no message'}${detail}`), { status: res.status });
+    }
+    return data;
+  }
+  return { call };
+}
+
+/** The description of the pull request that publishes an item's work. */
+function pullBody(item) {
+  return [
+    item.description.trim(),
+    item.acceptance_criteria.trim() ? `**Acceptance criteria**\n\n${item.acceptance_criteria.trim()}` : '',
+    item.github_issue ? `Closes #${item.github_issue}` : '',
+    `_Opened by BotTheBuilder for ticket #${item.id}._`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /** Sends one notification: a JSON POST to the address the human gave. Throws if it is not accepted in time. */
 export async function postNotification(url, payload) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS) });
@@ -977,7 +1035,7 @@ export function harnessEnv(config) {
  * launcher (`launcher` is undefined) the feature is off and the actions
  * answer 409.
  */
-export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '', notifier = postNotification }) {
+export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '', notifier = postNotification, githubApi = 'https://api.github.com' }) {
   let last = { state: 'unknown' }; // the launcher's answer; until the first tick has asked, nothing is known
   const lastStart = new Map(); // slot -> when a harness was last started in it
   let refusal = null; // why the launcher refused the last start; cleared by new settings or a manual start
@@ -1515,6 +1573,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     await refresh();
     await recordRuns();
     await recordPlans();
+    await syncPulls();
     await checkLlm();
     // A goal the human wants broken down into tickets comes first: they asked for it and are waiting. It takes a
     // container like a ticket does, and is started whether or not auto-start is on.
@@ -1645,6 +1704,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       budget_ticket_tokens: config.budget_ticket_tokens,
       budget_day_usd: config.budget_day_usd,
       budget_day_tokens: config.budget_day_tokens,
+      delivery: config.delivery,
+      // The token is a credential: only whether one is stored is told.
+      github_token_set: Boolean(config.github_token),
+      pr_ci_reject: config.pr_ci_reject,
       require_ready: config.require_ready,
       retry_limit: config.retry_limit,
       // The address itself is a credential (whoever has it can post there): only whether one is set is told.
@@ -1721,6 +1784,158 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     return getConfig();
   }
 
+  // --- GitHub: pull requests, their checks and reviews, and issues --------------
+
+  let pullsCheckedAt = -Infinity;
+  // How the work of a project's tickets is delivered: 'merge' or 'pr'.
+  const deliveryFor = (project) => configFor(project).delivery;
+
+  function hub() {
+    const stored = loadConfig().github_token;
+    if (!stored) throw new HttpError(409, 'No GitHub token is stored. Add one in the harness settings (it needs to be allowed to push and to open pull requests).');
+    return githubClient({ api: githubApi, token: stored });
+  }
+  // Something GitHub refused or could not do is passed on in its own words.
+  const fromGitHub = (err, what) => (err instanceof HttpError ? err : new HttpError(502, `${what}: ${err.message}`));
+
+  /**
+   * Publishes an item's work: has the launcher push the item's branch to the
+   * repository's remote on GitHub and opens a pull request for it, or finds
+   * the one that is open for that branch already (after a rejection the same
+   * pull request simply gets the new commits). Returns the item.
+   */
+  async function publish(item) {
+    assertConfigured();
+    const api = hub();
+    let pushed;
+    try {
+      pushed = await launcher.pushTicket({ repo: item.project || undefined, ticket: item.id, base: configFor(item.project).base_branch, token: loadConfig().github_token });
+    } catch (err) {
+      if (err.refused) throw new HttpError(409, `The branch of ticket #${item.id} could not be pushed to GitHub: ${err.message}`);
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+    if (!pushed.pushed) throw new HttpError(409, `Ticket #${item.id} has no branch in the repository, so there is nothing to open a pull request for.`);
+    try {
+      const head = `${pushed.remote.split('/')[0]}:${pushed.branch}`;
+      const open = await api.call('GET', `/repos/${pushed.remote}/pulls?state=open&head=${encodeURIComponent(head)}`);
+      const pull = open[0] ?? (await api.call('POST', `/repos/${pushed.remote}/pulls`, { title: item.title, head: pushed.branch, base: pushed.base, body: pullBody(item) }));
+      const comment = open[0] ? `Pushed the new commits to pull request #${pull.number}: ${pull.html_url}` : `Opened pull request #${pull.number}: ${pull.html_url}`;
+      return db.setPull(item.id, { number: pull.number, url: pull.html_url, repo: pushed.remote, state: 'open', ci: null, note: null, commit: pushed.commit }, { comment });
+    } catch (err) {
+      throw fromGitHub(err, 'The pull request could not be opened');
+    }
+  }
+
+  /**
+   * After an item was submitted for review: if its project delivers by pull
+   * request, publishes it. Not waited for by the caller; a failure is said
+   * on the item, where the human finds a button to try again.
+   */
+  function publishLater(item) {
+    if (!launcher || deliveryFor(item.project) !== 'pr') return Promise.resolve(null);
+    return publish(item).catch((err) => db.setPull(item.id, { note: err.message }, { comment: `No pull request was opened for this ticket: ${err.message}\n\nPut the cause right and press "Open pull request" in the ticket.` }));
+  }
+
+  /** Merges an item's open pull request on GitHub. Throws a 409 with GitHub's reason if it cannot be merged. */
+  async function mergePull(item) {
+    try {
+      await hub().call('PUT', `/repos/${item.pull.repo}/pulls/${item.pull.number}/merge`, { merge_method: 'merge' });
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(409, `Pull request #${item.pull.number} could not be merged on GitHub: ${err.message}`);
+    }
+    return db.setPull(item.id, { state: 'merged' });
+  }
+
+  /** Sends an item in Review back to the agent because of what happened on GitHub; the next round starts at the first code step. */
+  function sendBack(item, text, noted) {
+    const { steps } = loadPipeline(db, item.project);
+    const code = steps.findIndex((step) => step.kind === 'code');
+    db.setPull(item.id, noted);
+    db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null });
+  }
+
+  /** Brings one item up to date with its pull request: merged or closed, how the checks stand, and whether changes were requested. */
+  async function syncPull(item) {
+    const api = hub();
+    const { repo, number } = item.pull;
+    const pull = await api.call('GET', `/repos/${repo}/pulls/${number}`);
+    if (pull.merged) {
+      db.setPull(item.id, { state: 'merged', note: null });
+      db.markMerged(item.id, 'BotTheBuilder', `Pull request #${number} was merged on GitHub, so this ticket is done. Pull \`${pull.base?.ref ?? 'the base branch'}\` to have the work in your folder.`);
+      db.moveItem(item.id, 'Done', { actor: 'BotTheBuilder' });
+      return;
+    }
+    if (pull.state === 'closed') {
+      db.setPull(item.id, { state: 'closed', note: 'The pull request was closed on GitHub without being merged.' }, { comment: `Pull request #${number} was closed on GitHub without being merged. Reject the ticket to have it reworked (a new pull request is opened then), or archive it.` });
+      return;
+    }
+    const commit = pull.head?.sha ?? '';
+    const runs = (await api.call('GET', `/repos/${repo}/commits/${commit}/check-runs?per_page=100`)).check_runs ?? [];
+    const failing = runs.filter((run) => run.status === 'completed' && ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'].includes(run.conclusion));
+    let ci = 'passing';
+    if (runs.length === 0) ci = 'none';
+    else if (failing.length > 0) ci = 'failing';
+    else if (runs.some((run) => run.status !== 'completed')) ci = 'pending';
+    db.setPull(item.id, { ci, commit, note: failing.length > 0 ? `Failing checks: ${failing.map((run) => run.name).join(', ')}` : null });
+    // A reviewer who requests changes on GitHub rejects the ticket: their words become the rejection.
+    const reviews = await api.call('GET', `/repos/${repo}/pulls/${number}/reviews?per_page=100`);
+    const asked = reviews.filter((review) => review.state === 'CHANGES_REQUESTED' && review.id > (item.pull.review ?? 0)).at(-1);
+    if (asked) {
+      const lines = (await api.call('GET', `/repos/${repo}/pulls/${number}/comments?per_page=100`)).filter((entry) => entry.pull_request_review_id === asked.id);
+      const inline = lines.map((entry) => `- \`${entry.path}${entry.line ? `:${entry.line}` : ''}\`: ${entry.body}`).join('\n');
+      const text = [`Changes were requested on GitHub by ${asked.user?.login ?? 'a reviewer'} in pull request #${number} (${item.pull.url}):`, asked.body?.trim() ?? '', inline].filter(Boolean).join('\n\n');
+      sendBack(item, text, { review: asked.id });
+      return;
+    }
+    // Failing checks send the ticket back too, if the human wants that, once for each commit.
+    if (ci === 'failing' && loadConfig().pr_ci_reject && item.pull.rejected !== commit) {
+      const list = failing.map((run) => `- ${run.name}${run.html_url ? ` (${run.html_url})` : ''}${run.output?.summary ? `: ${String(run.output.summary).slice(0, 500)}` : ''}`).join('\n');
+      sendBack(item, `The checks of pull request #${number} (${item.pull.url}) failed on GitHub:\n\n${list}\n\nFix the code so that they pass.`, { rejected: commit });
+    }
+  }
+
+  /** Every minute or so: asks GitHub about the open pull requests of the items in Review. Trouble with one is noted on it and does not stop the others. */
+  async function syncPulls({ force = false } = {}) {
+    if (!loadConfig().github_token || (!force && now() - pullsCheckedAt < GITHUB_POLL_MS)) return;
+    pullsCheckedAt = now();
+    for (const item of db.itemsWithOpenPulls().slice(0, 20)) {
+      try {
+        await syncPull(item);
+      } catch (err) {
+        db.setPull(item.id, { note: `GitHub could not be asked about the pull request: ${err.message}` });
+      }
+    }
+  }
+
+  /**
+   * Creates a Backlog item for every open issue of the project's repository
+   * on GitHub that has none yet. Returns { remote, items, skipped }.
+   */
+  async function importIssues(project) {
+    assertConfigured();
+    const api = hub();
+    let remote;
+    try {
+      ({ remote } = await launcher.pushTicket({ repo: project }));
+    } catch (err) {
+      if (err.refused) throw new HttpError(409, `The issues of "${project}" cannot be imported: ${err.message}`);
+      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+    }
+    let issues;
+    try {
+      issues = (await api.call('GET', `/repos/${remote}/issues?state=open&per_page=100`)).filter((issue) => !issue.pull_request);
+    } catch (err) {
+      throw fromGitHub(err, 'The issues could not be read');
+    }
+    const known = db.issueNumbers(project);
+    const fresh = issues.filter((issue) => !known.has(issue.number));
+    const items = db.createItems(
+      fresh.map((issue) => ({ title: String(issue.title).replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) || `Issue #${issue.number}`, description: `${String(issue.body ?? '').slice(0, MAX_TEXT - 300).trim()}\n\n(GitHub issue #${issue.number}: ${issue.html_url})`.trim(), project, github_issue: issue.number })),
+    );
+    return { remote, items, skipped: issues.length - fresh.length };
+  }
+
   /** Whether moving a ticket to Done should merge its branch (needs a launcher, and the setting on). */
   const mergesOnDone = () => Boolean(launcher) && loadConfig().merge_on_done;
 
@@ -1763,7 +1978,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The human has resumed an item: whatever its last run did, the next one is wanted and is not "the same work again".
   const forget = (itemId) => launched.delete(itemId);
 
-  return { notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
+  return { publish, publishLater, mergePull, syncPulls, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------
@@ -1840,6 +2055,13 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   app.patch('/api/projects/:name/settings', async (req, res) => {
     const name = await existingProject(req);
     res.json(projectSettingsView(name, saveProjectSettings(db, name, bodyOf(req))));
+  });
+
+  // Creates a Backlog item for every open GitHub issue of the project's repository that has none yet.
+  app.post('/api/projects/:name/github/import', async (req, res) => {
+    const name = await existingProject(req);
+    const { remote, items, skipped } = await harness.importIssues(name);
+    res.status(201).json({ remote, imported: items.length, skipped, items });
   });
 
   app.get('/api/items', (req, res) => {
@@ -1933,8 +2155,16 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     // Done means delivered: the work the harness did on the ticket's branch is
     // merged into the base branch first. If that fails the ticket stays where
     // it is, and the error says why.
-    if (body.status === 'Done' && item.status !== 'Done' && item.work_repo !== null && !item.merged_at && harness.mergesOnDone()) {
-      await mergeWork(item, 'so the ticket was not moved to Done');
+    if (body.status === 'Done' && item.status !== 'Done' && item.work_repo !== null && !item.merged_at) {
+      if (item.pull?.state === 'open') {
+        // The work is a pull request on GitHub: Done merges that. If GitHub refuses, the ticket stays where it is.
+        await harness.mergePull(item);
+        db.markMerged(item.id, 'BotTheBuilder', `Merged pull request #${item.pull.number} on GitHub (${item.pull.url}). Pull the base branch to have the work in your folder.`);
+      } else if (harness.deliveryFor(item.project) === 'pr' && !item.pull?.number) {
+        throw new HttpError(409, `Ticket #${item.id} has no pull request yet, and this project delivers by pull request. Press "Open pull request" in the ticket first (so the ticket was not moved to Done).`);
+      } else if (!item.pull?.number && harness.mergesOnDone()) {
+        await mergeWork(item, 'so the ticket was not moved to Done');
+      }
     }
     res.json(db.moveItem(item.id, body.status, { index, comment, resumeStep }));
   });
@@ -1944,6 +2174,15 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (!['Review', 'Done'].includes(item.status)) throw new HttpError(409, `Item #${item.id} is in "${item.status}". Its branch can be merged once it is in "Review" or "Done".`);
     const result = await mergeWork(item, 'nothing was changed');
     if (!result.merged) throw new HttpError(409, `No branch of ticket #${item.id} was found in the repository${result.repo ? ` "${result.repo}"` : ''}. There is nothing to merge.`);
+    res.json(db.getItemDetail(item.id, { activity: true }));
+  });
+
+  // Publishes the item's work as a pull request on GitHub (again): pushes its branch and opens the pull request, or updates the open one.
+  app.post('/api/items/:id/pr', async (req, res) => {
+    const item = existingItem(req);
+    if (!['Review', 'Done'].includes(item.status)) throw new HttpError(409, `Item #${item.id} is in "${item.status}". A pull request can be opened once it is in "Review".`);
+    await harness.publish(item);
+    await harness.syncPulls({ force: true });
     res.json(db.getItemDetail(item.id, { activity: true }));
   });
 
@@ -2374,6 +2613,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     db.recordWork(item.id, item.project);
     db.noteRunOutcome(item.id, 'done');
     harness.notify('review', item, `Ticket #${item.id} "${item.title}" is ready for your review.`);
+    // A project that delivers by pull request has the branch pushed and the pull request opened now; nobody waits for it.
+    harness.publishLater(db.getItem(item.id));
     res.json(db.getItemDetail(item.id));
   });
 
@@ -2420,6 +2661,8 @@ if (import.meta.main) {
     launcher: launcherUrl ? launcherClient(launcherUrl) : undefined,
     localhostAlias: process.env.LOCALHOST_ALIAS || '',
     defaultLlmUrl: process.env.LLM_URL || '',
+    // Where the GitHub API is, for those whose GitHub is not github.com.
+    githubApi: process.env.GITHUB_API_URL || undefined,
   });
   if (launcherUrl) {
     setInterval(() => harness.tick().catch((err) => console.error(err)), HARNESS_TICK_MS).unref();

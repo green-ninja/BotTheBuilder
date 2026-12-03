@@ -140,7 +140,11 @@
       <section id="delivery-box" hidden>
         <h3>Delivery</h3>
         <p id="delivery-status" class="hint"></p>
-        <div class="actions"><button type="button" id="merge-now">Merge the ticket's branch now</button></div>
+        <p id="pull-status" class="hint" hidden><a id="pull-link" target="_blank" rel="noopener noreferrer"></a> <span id="pull-text"></span></p>
+        <div class="actions">
+          <button type="button" id="merge-now">Merge the ticket's branch now</button>
+          <button type="button" id="pull-open" title="Push the ticket's branch to GitHub and open a pull request for it, or bring the open one up to date">Open pull request</button>
+        </div>
       </section>
 
       <section id="changes-box" hidden>
@@ -284,6 +288,20 @@
         <p id="settings-budget-hint" class="hint"></p>
       </fieldset>
       <fieldset class="budgets">
+        <legend>GitHub</legend>
+        <label>Delivery of approved work
+          <select name="delivery">
+            <option value="merge">Merge the ticket's branch in the project folder when I move the ticket to Done</option>
+            <option value="pr">Open a pull request on GitHub when a ticket is ready for review</option>
+          </select>
+        </label>
+        <label>GitHub token
+          <input name="github_token" type="password" placeholder="leave empty to keep what is stored" autocomplete="off" spellcheck="false">
+        </label>
+        <p id="settings-github-status" class="hint"></p>
+        <label class="check"><input type="checkbox" name="pr_ci_reject"> When the checks of a pull request fail, send the ticket back to the agent with what failed</label>
+      </fieldset>
+      <fieldset class="budgets">
         <legend>When something goes wrong, or needs you</legend>
         <label>Try a step again by itself when the model provider had trouble, this many times
           <input name="retry_limit" type="number" min="0" max="5" step="1" required>
@@ -338,8 +356,16 @@
         <label>Extra Aider arguments
           <input name="aider_args" autocomplete="off" spellcheck="false">
         </label>
+        <label>Delivery of approved work
+          <select name="delivery">
+            <option value="">As above</option>
+            <option value="merge">Merge the ticket's branch in this folder</option>
+            <option value="pr">Open a pull request on GitHub</option>
+          </select>
+        </label>
         <div class="actions">
           <button type="submit">Save project settings</button>
+          <button type="button" id="github-import" title="Create a Backlog ticket for every open issue of this project's repository on GitHub that has none yet">Import GitHub issues</button>
         </div>
       </form>
     </section>

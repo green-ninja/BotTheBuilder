@@ -21,6 +21,10 @@
 //     branch of a repository from the projects folder. No other branch.
 //   - reading what the branch of one ticket changes compared with the base
 //     branch (a diff). The repository is mounted read-only for that.
+//   - pushing the branch of one ticket to the repository's own remote
+//     `origin`, if that is on GitHub, with a token the caller supplies; and
+//     asking which GitHub repository that remote is. No other branch, no
+//     other remote, and the repository is mounted read-only for it too.
 // Image, user, network, privileges and the command that is run come from this
 // process's own configuration (the host's .env), never from a caller.
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
@@ -32,6 +36,7 @@ const CONTAINER = 'botthebuilder-harness';
 const REPO_INIT_CONTAINER = 'botthebuilder-repo-init';
 const REPO_MERGE_CONTAINER = 'botthebuilder-repo-merge';
 const REPO_DIFF_CONTAINER = 'botthebuilder-repo-diff';
+const REPO_PUSH_CONTAINER = 'botthebuilder-repo-push';
 // The harness image that docker compose builds from Dockerfile.harness. It exists only on this machine.
 const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
@@ -134,6 +139,55 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat 
 echo "PATCH:"
 git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/heads/$base...refs/heads/$branch" | head -c ${MAX_DIFF_BYTES}
 `;
+/**
+ * What the one-off container runs to publish a ticket's branch: it pushes the
+ * branch to the remote \`origin\` of the repository mounted read-only at /repo,
+ * provided that remote is a repository on GitHub (GITHUB_URL, normally
+ * https://github.com; ssh and https forms of the address are both
+ * recognised, and the push always goes over https). TICKET_ID, WORK_BASE and
+ * GITHUB_TOKEN arrive in the environment. The token is handed to git by a
+ * credential helper at the moment git asks, so it is never part of a command
+ * line, a URL or the repository's configuration.
+ *
+ * With TICKET_ID empty nothing is pushed: it only says which repository the
+ * remote is. The last line printed is "RESULT: remote <owner>/<name>",
+ * "RESULT: nothing <owner>/<name>" (the ticket has no branch) or "RESULT:
+ * pushed <branch> <base> <commit> <owner>/<name>". Exit code 3: there is no
+ * such remote, or no base branch; 5: the push was refused.
+ */
+export const PUSH_SCRIPT = `
+cd "\${REPO_DIR:-/repo}"
+git config --global --add safe.directory '*'
+host="\${GITHUB_URL:-https://github.com}"
+host="\${host%/}"
+name="\${host#*://}"
+url=$(git remote get-url origin 2>/dev/null || true)
+if [ -z "$url" ]; then echo "The repository has no remote named origin, so there is nowhere to push to."; exit 3; fi
+case "$url" in
+  "$host"/*) path="\${url#"$host"/}" ;;
+  "git@$name:"*) path="\${url#"git@$name:"}" ;;
+  "ssh://git@$name/"*) path="\${url#"ssh://git@$name/"}" ;;
+  *) echo "The remote origin of the repository is not on $name."; exit 3 ;;
+esac
+path="\${path%/}"
+path="\${path%.git}"
+case "$path" in
+  */*/*|/*|*..*|"") echo "The remote origin of the repository does not name a repository on $name."; exit 3 ;;
+  */*) ;;
+  *) echo "The remote origin of the repository does not name a repository on $name."; exit 3 ;;
+esac
+if [ -z "$TICKET_ID" ]; then echo "RESULT: remote $path"; exit 0; fi
+base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
+if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
+if [ -z "$branch" ]; then echo "RESULT: nothing $path"; exit 0; fi
+if ! git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f' \
+     push --quiet "$host/$path.git" "refs/heads/$branch:refs/heads/$branch" 2>&1; then
+  echo "The branch $branch could not be pushed to $name/$path (see above)."
+  exit 5
+fi
+echo "RESULT: pushed $branch $base $(git rev-parse "refs/heads/$branch") $path"
+`;
 const HARNESS_SCRIPT = join(import.meta.dirname, 'harness.py');
 
 // ---------------------------------------------------------------------------
@@ -158,6 +212,8 @@ export function readConfig(env = process.env) {
     user: env.HARNESS_USER || '', // optional "uid:gid" for the harness process
     boardUrl: env.BOTTHEBUILDER_URL || 'http://botthebuilder:8000',
     agentName: env.AGENT_NAME || 'aider',
+    // Where ticket branches are pushed for pull requests: the web address of GitHub (or of a GitHub Enterprise server).
+    githubUrl: env.HARNESS_GITHUB_URL || 'https://github.com',
     // The most harness containers that may run side by side. How many of them
     // are used is the board's setting; this is the ceiling it cannot exceed.
     maxSlots: Math.min(Math.max(Number.parseInt(env.HARNESS_MAX_PARALLEL, 10) || DEFAULT_MAX_SLOTS, 1), MAX_SLOTS_LIMIT),
@@ -172,6 +228,7 @@ const LAUNCHER_ONLY = new Set([
   'HARNESS_NETWORK',
   'HARNESS_USER',
   'HARNESS_MAX_PARALLEL',
+  'HARNESS_GITHUB_URL',
   'HARNESS_FORWARD_ENV',
   'HARNESS_HELPER_IMAGE',
   'HARNESS_PROJECTS_DIR',
@@ -318,6 +375,23 @@ export function diffSpec(config, { image, repoPath, ticket, base }) {
     Entrypoint: ['sh', '-euc', DIFF_SCRIPT],
     Labels: { 'botthebuilder.role': 'repo-diff' },
     HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`] },
+  };
+}
+
+/**
+ * The one-off container that pushes a ticket's branch to GitHub, or asks
+ * which GitHub repository the remote is. Unlike the other helpers it has a
+ * network, because it has to reach GitHub; the repository is mounted
+ * read-only, and the token is in its environment only for as long as it lives.
+ */
+export function pushSpec(config, { image, repoPath, ticket, base, token }) {
+  const spec = mergeSpec(config, { image, repoPath, ticket: ticket ?? '', base });
+  return {
+    ...spec,
+    Entrypoint: ['sh', '-euc', PUSH_SCRIPT],
+    Env: [...spec.Env, `GITHUB_URL=${config.githubUrl ?? 'https://github.com'}`, ...(token ? [`GITHUB_TOKEN=${token}`] : []), 'GIT_TERMINAL_PROMPT=0'],
+    Labels: { 'botthebuilder.role': 'repo-push' },
+    HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`], NetworkMode: 'bridge' },
   };
 }
 
@@ -562,6 +636,32 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   }
 
   /**
+   * Pushes the branch of one ticket to the repository's remote \`origin\` on
+   * GitHub, with the token the caller supplies, so that a pull request can be
+   * opened for it. Without a ticket nothing is pushed and no token is
+   * needed: the answer only says which GitHub repository the remote is.
+   * Returns { remote: "owner/name", pushed, branch, base, commit }.
+   */
+  async function pushTicket({ repo, ticket, base = '', token } = {}) {
+    const asking = ticket === undefined || ticket === null;
+    if (!asking && (!Number.isInteger(ticket) || ticket < 1)) throw new Refused('ticket must be the number of a ticket');
+    if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
+    if (!asking && (typeof token !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(token))) throw new Refused('token is required: a GitHub token that may push to the repository');
+    const repoPath = await resolveRepo(repo);
+    const image = await helperImage();
+    const { exitCode, output } = await runHelper(REPO_PUSH_CONTAINER, pushSpec(config, { image, repoPath, ticket: asking ? null : ticket, base, token: asking ? null : token }));
+    // What git printed may quote the address it pushed to; the token is not in it, but nothing of a URL's credentials would be passed on either.
+    const said = output.replace(/\/\/[^/@\s]+@/g, '//');
+    if (exitCode !== 0) throw new Refused(said.slice(-1500) || `The push failed with exit code ${exitCode}.`);
+    const last = said.split('\n').at(-1);
+    const pushed = last.match(/^RESULT: pushed (\S+) (\S+) ([0-9a-f]{7,64}) (\S+\/\S+)$/);
+    if (pushed) return { remote: pushed[4], pushed: true, branch: pushed[1], base: pushed[2], commit: pushed[3] };
+    const other = last.match(/^RESULT: (?:remote|nothing) (\S+\/\S+)$/);
+    if (!other) throw new Refused(said.slice(-1500) || 'The push helper gave no result.');
+    return { remote: other[1], pushed: false, branch: null, base: base || null, commit: null };
+  }
+
+  /**
    * Turns the caller's choice into the host path to mount. A caller can only
    * name a repository from listRepos(); with no name, the repository pinned in
    * the launcher's own configuration is used.
@@ -735,7 +835,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     return parseJson(Buffer.concat(chunks).toString()) ?? {};
   }
 
-  /** HTTP interface for botthebuilder: GET /status, GET /repos, POST /repos, POST /merge, POST /diff, POST /start, POST /stop, GET /logs, GET /healthz. */
+  /** HTTP interface for botthebuilder: GET /status, GET /repos, POST /repos, POST /merge, POST /diff, POST /push, POST /start, POST /stop, GET /logs, GET /healthz. */
   async function handle(req, res) {
     const url = new URL(req.url, 'http://launcher');
     const route = `${req.method} ${url.pathname}`;
@@ -749,6 +849,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       if (route === 'POST /repos') return json(201, await createRepo((await readBody(req)).name));
       if (route === 'POST /merge') return json(200, await mergeTicket(await readBody(req)));
       if (route === 'POST /diff') return json(200, await diffTicket(await readBody(req)));
+      if (route === 'POST /push') return json(200, await pushTicket(await readBody(req)));
       if (route === 'POST /stop') return json(200, await stop());
       if (route === 'GET /logs') {
         const slot = url.searchParams.has('slot') ? Number(url.searchParams.get('slot')) : 0;
@@ -764,7 +865,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     }
   }
 
-  return { status, repos, createRepo, mergeTicket, diffTicket, start, stop, logs, handle };
+  return { status, repos, createRepo, mergeTicket, diffTicket, pushTicket, start, stop, logs, handle };
 }
 
 // ---------------------------------------------------------------------------

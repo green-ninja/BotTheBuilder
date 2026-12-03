@@ -386,6 +386,55 @@ shorter than a sentence or it has no acceptance criteria. With the setting
 tickets in To Do until you have filled them in, and the yellow line names
 them.
 
+### Pull requests on GitHub
+
+By default everything stays on your machine: work is merged in your folder
+when you approve it. If the project lives on GitHub and you would rather
+review there, switch **Delivery of approved work** to "Open a pull request on
+GitHub", for all projects in Settings or for one project in its own section,
+and store a **GitHub token** in Settings.
+
+- **When a ticket is ready for review**, its branch is pushed to the
+  repository's remote `origin` and a pull request is opened against the base
+  branch, with the ticket's description and acceptance criteria. The card
+  shows `PR #12`, and the ticket links to it.
+- **Checks.** About once a minute BotTheBuilder asks GitHub how the pull
+  request's checks stand and shows it on the card: running, passing, failing
+  (with the names of the failing ones). With "When the checks of a pull
+  request fail, send the ticket back to the agent" ticked, failing checks
+  reject the ticket by themselves, once per commit, with what failed as the
+  comment; the agent fixes the code and the same pull request gets the new
+  commits.
+- **Review on GitHub.** A review that requests changes rejects the ticket:
+  the reviewer's text and their comments on lines become the rejection
+  comment, and the agent works on them. You can also reject on the board as
+  before.
+- **Merging.** Move the ticket to Done and the pull request is merged on
+  GitHub; if GitHub refuses (conflicts, required checks), the ticket stays in
+  Review and you are told why. Or merge on GitHub, and the ticket moves to
+  Done by itself. Either way your folder is not touched: pull the base branch
+  to get the work.
+- **Issues.** "Import GitHub issues" in the project's settings creates a
+  Backlog ticket for every open issue that has none yet. A pull request
+  opened for such a ticket closes the issue when it is merged.
+- **The token** needs to read and write the code and the pull requests of the
+  repositories concerned, and to read issues for the import: a fine-grained
+  personal access token with "Contents" and "Pull requests" set to read and
+  write and "Issues" to read is enough. It is stored unencrypted in the
+  tool's database like the API keys, is never shown again, and is handed only
+  to the short-lived container that pushes; the agent never gets it.
+- **What leaves your machine:** the ticket's branch (to your own repository),
+  and the ticket's title, description and acceptance criteria as the pull
+  request's text. Only the ticket's own `botthebuilder/` branch is ever
+  pushed, and only to the repository's own `origin`, which must be on
+  GitHub.
+- If the push or the pull request fails (no remote, a token without rights),
+  the ticket says why in a comment, and "Open pull request" in the ticket
+  tries again. That button also publishes a ticket of a project that
+  otherwise merges locally.
+- For a GitHub Enterprise server, set `HARNESS_GITHUB_URL` and
+  `GITHUB_API_URL` in `.env`.
+
 ### Running unattended
 
 The harness is meant to be left alone, overnight for example. What it does
@@ -518,7 +567,8 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   ticket's branch and resolves the conflicts. Afterwards the ticket's branch
   is removed.
   You can switch this off in the settings and merge yourself. Nothing is
-  ever pushed to a remote.
+  pushed to a remote, unless you choose delivery by pull request; see
+  [Pull requests on GitHub](#pull-requests-on-github).
 - **A ticket's branch is kept up to date.** Before a step changes code, the
   harness merges the base branch into the ticket's branch if the base branch
   has moved on. Conflicts are handed to the model to resolve in that step; if
@@ -550,6 +600,9 @@ database and apply from the next ticket.
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
+| GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
+| Send a ticket back when its checks fail | With pull requests: failing checks reject the ticket by themselves. Off by default |
 | Only take tickets that say enough | The harness leaves To Do tickets alone that have next to no description or no acceptance criteria. Off by default |
 | Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
 | Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
@@ -572,6 +625,8 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_IMAGE` | `botthebuilder-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
 | `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `botthebuilder-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
+| `HARNESS_GITHUB_URL` | `https://github.com` | The web address of your GitHub, if it is a GitHub Enterprise server. Ticket branches are only ever pushed to repositories there |
+| `GITHUB_API_URL` | `https://api.github.com` | The address of its API (for Enterprise: `https://<host>/api/v3`). Read by the board, not the launcher |
 | `HARNESS_CLAUDE_CODE` | not set | A version of Claude Code (`latest`, or a number) to add to `botthebuilder-harness:local`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_CLAUDE_CMD` | `claude` | The command run for a step done with Claude Code |
 | `HARNESS_AGENT_CMD` | not set | The command behind the coding tool "the agent command of this machine" |
@@ -604,7 +659,9 @@ is saved in the board takes precedence. In `.env`, put values that contain a
   container without network that creates a new repository
   (`botthebuilder-repo-init`), merges an approved ticket's branch (`botthebuilder-repo-merge`) or
   reads what a ticket's branch changes (`botthebuilder-repo-diff`, repository mounted
-  read-only).
+  read-only). One more helper has a network, because it has to reach GitHub:
+  `botthebuilder-repo-push` pushes a ticket's branch for a pull request, with
+  the repository mounted read-only.
   A new repository is always a new folder inside the projects folder, and a
   merge only ever takes a ticket's own `botthebuilder/` branch into the base branch of
   its repository. The board can tell it which

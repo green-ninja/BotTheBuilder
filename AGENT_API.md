@@ -192,6 +192,15 @@ How to read it:
 - Address every point in the feedback, then submit again with a summary that
   says what changed since the last round.
 
+## Rejections that come from GitHub
+
+A project can deliver by pull request. Your branch is then pushed and the
+pull request opened for you when you submit for review; you never push
+yourself. If a reviewer requests changes on GitHub, or the pull request's
+checks fail, the item comes back to "To Do" like any rejected item, with a
+comment by `github` that says what the reviewer wrote or which checks failed.
+Treat it exactly like a rejection comment by the human.
+
 ## Attachments
 
 The human can attach images and videos to an item: a screenshot of the
