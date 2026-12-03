@@ -25,6 +25,9 @@ const MAX_ATTACHMENTS = 10; // files per item
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME = 120;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_BUDGET_USD = 1_000_000;
+const MAX_TOKENS = 1e12;
 
 // Everything the page needs comes from this origin; nothing inline is allowed
 // on the board, so ticket text can never turn into running script.
@@ -575,14 +578,28 @@ export function loadPipeline(db, project = '') {
  */
 export function runStats(runs, steps = []) {
   const byStep = new Map();
+  const byModel = new Map();
+  const total = { tokens_sent: 0, tokens_received: 0, cost_usd: 0 };
   const tickets = new Set();
   let seconds = 0;
   for (const run of runs) {
     const key = `${run.step_kind}\n${run.step_name}`;
     if (!byStep.has(key)) {
-      byStep.set(key, { step_name: run.step_name, step_kind: run.step_kind, runs: 0, tickets: new Set(), seconds: 0, longest_seconds: 0, done: 0, sent_back: 0, question: 0, failed: 0, other: 0 });
+      byStep.set(key, { step_name: run.step_name, step_kind: run.step_kind, runs: 0, tickets: new Set(), seconds: 0, longest_seconds: 0, done: 0, sent_back: 0, question: 0, failed: 0, other: 0, tokens_sent: 0, tokens_received: 0, cost_usd: 0 });
     }
     const entry = byStep.get(key);
+    // What the runs used is summed up three ways: per step, per model, and in all.
+    if (run.model || run.tool) {
+      const name = `${run.tool}\n${run.model}`;
+      if (!byModel.has(name)) byModel.set(name, { model: run.model, tool: run.tool, runs: 0, seconds: 0, tokens_sent: 0, tokens_received: 0, cost_usd: 0 });
+      byModel.get(name).runs += 1;
+      byModel.get(name).seconds += run.seconds ?? 0;
+    }
+    for (const sum of [entry, total, byModel.get(`${run.tool}\n${run.model}`)].filter(Boolean)) {
+      sum.tokens_sent += run.tokens_sent ?? 0;
+      sum.tokens_received += run.tokens_received ?? 0;
+      sum.cost_usd += run.cost_usd ?? 0;
+    }
     entry.runs += 1;
     entry.tickets.add(run.item_id);
     entry.seconds += run.seconds ?? 0;
@@ -599,6 +616,8 @@ export function runStats(runs, steps = []) {
     runs: runs.length,
     tickets: tickets.size,
     seconds,
+    ...total,
+    models: [...byModel.values()].sort((a, b) => b.cost_usd - a.cost_usd || b.tokens_sent + b.tokens_received - (a.tokens_sent + a.tokens_received) || a.model.localeCompare(b.model, 'en')),
     steps: [...byStep.values()]
       .sort((a, b) => place(a) - place(b) || a.step_name.localeCompare(b.step_name, 'en'))
       .map((entry) => ({ ...entry, tickets: entry.tickets.size, average_seconds: Math.round(entry.seconds / entry.runs) })),
@@ -740,6 +759,12 @@ const HARNESS_DEFAULTS = {
   aider_args: '',
   timeout_minutes: 60,
   max_parallel: 1, // how many tickets the harness works on at the same time, each in a container of its own
+  // Budgets; 0 means no limit. Per ticket: what one ticket may use from the moment it is taken until it is
+  // handed over. Per day: what all harness runs together may use within any 24 hours.
+  budget_ticket_usd: 0,
+  budget_ticket_tokens: 0,
+  budget_day_usd: 0,
+  budget_day_tokens: 0,
   merge_on_done: true, // moving a ticket to Done merges its branch into the base branch
   images: 'auto', // whether images attached to tickets are given to the model: auto, on or off (see imageEnv)
   variables: {}, // provider keys and endpoints, and any other AIDER_* option
@@ -794,6 +819,16 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
     }
     next.max_parallel = body.max_parallel;
   }
+  for (const name of ['budget_ticket_usd', 'budget_day_usd']) {
+    if (body[name] === undefined) continue;
+    if (typeof body[name] !== 'number' || !Number.isFinite(body[name]) || body[name] < 0 || body[name] > MAX_BUDGET_USD) throw new HttpError(422, `${name} must be an amount in US dollars from 0 (no limit) to ${MAX_BUDGET_USD}`);
+    next[name] = body[name];
+  }
+  for (const name of ['budget_ticket_tokens', 'budget_day_tokens']) {
+    if (body[name] === undefined) continue;
+    if (!Number.isInteger(body[name]) || body[name] < 0 || body[name] > MAX_TOKENS) throw new HttpError(422, `${name} must be a whole number of tokens, 0 for no limit`);
+    next[name] = body[name];
+  }
   if (body.merge_on_done !== undefined) {
     if (typeof body.merge_on_done !== 'boolean') throw new HttpError(422, 'merge_on_done must be true or false');
     next.merge_on_done = body.merge_on_done;
@@ -817,6 +852,22 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
     if (Object.keys(next.variables).length > MAX_VARIABLES) throw new HttpError(422, `at most ${MAX_VARIABLES} variables`);
   }
   return next;
+}
+
+const usd = (amount) => `$${amount.toFixed(2)}`;
+const tokenCount = (tokens) => `${tokens >= 1000 ? `${Math.round(tokens / 1000).toLocaleString('en')}k` : tokens} tokens`;
+
+/**
+ * Whether `spent` ({ tokens_sent, tokens_received, cost_usd }) has reached a
+ * budget: "what was spent of what is allowed", in words, or null. A limit of
+ * 0 is no limit. Money is checked first; tokens count what was sent and
+ * received together.
+ */
+export function overBudget(spent, usdLimit, tokenLimit) {
+  const tokens = spent.tokens_sent + spent.tokens_received;
+  if (usdLimit > 0 && spent.cost_usd >= usdLimit) return `${usd(spent.cost_usd)} of ${usd(usdLimit)}`;
+  if (tokenLimit > 0 && tokens >= tokenLimit) return `${tokenCount(tokens)} of ${tokenCount(tokenLimit)}`;
+  return null;
 }
 
 /** The environment the stored settings add to the harness container. */
@@ -894,7 +945,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
   // A ticket that waits for the human's answer to a question is set aside until the answer is there.
-  const workers = () => (last.agent ? db.listItems({ status: 'In Progress' }).filter((item) => item.claimed_by === last.agent && !item.question_at) : []);
+  // The same goes for a ticket on hold, until the human resumes it.
+  const workers = () => (last.agent ? db.listItems({ status: 'In Progress' }).filter((item) => item.claimed_by === last.agent && !item.question_at && !item.hold_reason) : []);
+  // The tickets that are on hold, in all projects.
+  const holds = () => db.listItems({ status: 'In Progress' }).filter((item) => item.hold_reason).map((item) => ({ id: item.id, title: item.title, project: item.project, kind: item.hold_kind, reason: item.hold_reason }));
   // The tickets on which an agent is waiting for the human's answer.
   const questions = () => db.listItems({ status: 'In Progress' }).filter((item) => item.question_at).map((item) => ({ id: item.id, title: item.title, project: item.project }));
   // A ticket is worked on in its own project's folder. It can be worked on if
@@ -991,7 +1045,39 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // What keeps a free harness from being started: a start the launcher refused,
   // a run that got nowhere, tickets without a project, or a local LLM server
   // that cannot be used right now.
-  const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? null;
+  const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? dayBudget() ?? null;
+
+  /** Why nothing more may be started today, if the budget for 24 hours is used up; else null. */
+  function dayBudget() {
+    const config = loadConfig();
+    if (!(config.budget_day_usd > 0) && !(config.budget_day_tokens > 0)) return null;
+    const over = overBudget(db.spendSince(new Date(now() - DAY_MS).toISOString()), config.budget_day_usd, config.budget_day_tokens);
+    return over ? `The budget for 24 hours is used up: the harness runs of the last 24 hours used ${over}. Work goes on by itself as those runs get older than 24 hours; to go on now, raise the budget in Settings.` : null;
+  }
+
+  /**
+   * After a run of an item has ended: if the item has used up its budget, it
+   * is put on hold. The budget is for the work since the item was taken, and
+   * every Resume by the human allows the same amount once more.
+   */
+  function checkTicketBudget(itemId) {
+    const item = db.getItem(itemId);
+    if (!item || item.status !== 'In Progress' || item.hold_reason) return;
+    const config = loadConfig();
+    const times = 1 + item.budget_grants;
+    const over = overBudget(db.itemSpend(itemId).round, config.budget_ticket_usd * times, config.budget_ticket_tokens * times);
+    if (!over) return;
+    db.holdItem(itemId, 'budget', `Its budget is used up: ${over}.`, {
+      comment: `**On hold: the budget of this ticket is used up** (${over} since it was taken).\n\nThe harness has set the ticket aside and goes on with other tickets. Press **Resume** in the ticket to let it have the same budget once more, or move the ticket yourself. The budget per ticket is set in the harness settings.`,
+    });
+  }
+
+  /** The budgets and what has been used of the daily one, for display. */
+  function budgetView() {
+    const config = loadConfig();
+    const { runs, ...spent } = db.spendSince(new Date(now() - DAY_MS).toISOString());
+    return { ticket_usd: config.budget_ticket_usd, ticket_tokens: config.budget_ticket_tokens, day_usd: config.budget_day_usd, day_tokens: config.budget_day_tokens, day_spent: spent };
+  }
 
   /** A ticket the harness is in the middle of, with its pipeline step, for display. */
   function workerView(item) {
@@ -1007,7 +1093,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, vision: llm.vision, error: llm.problem } : null);
 
   function view() {
-    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions() };
+    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions(), holds: holds() };
     // What is said about "the" harness is said about one of its containers; the launcher's list is not passed on.
     const { slots: all, max_slots: maxSlots, ...shared } = last;
     const { slot: shown, ticket, ...state } = focus() ?? {};
@@ -1029,6 +1115,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       workers: working,
       pipeline: pipelineView(),
       questions: questions(),
+      holds: holds(),
+      budget: budgetView(),
     };
   }
 
@@ -1113,6 +1201,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
         outcome: runOutcome(run, db.getItem(run.item_id), slot),
         log,
       });
+      checkTicketBudget(run.item_id);
     }
   }
 
@@ -1247,6 +1336,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       timeout_minutes: config.timeout_minutes,
       max_parallel: config.max_parallel,
       max_parallel_limit: last.max_slots ?? 1, // how many harness containers the launcher runs at most
+      budget_ticket_usd: config.budget_ticket_usd,
+      budget_ticket_tokens: config.budget_ticket_tokens,
+      budget_day_usd: config.budget_day_usd,
+      budget_day_tokens: config.budget_day_tokens,
       merge_on_done: config.merge_on_done,
       images: config.images,
       variables: Object.keys(config.variables)
@@ -1560,6 +1653,14 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(db.moveItem(item.id, item.status, { index }));
   });
 
+  // Takes an item off hold. An item held because its budget was used up gets the same budget once more.
+  app.post('/api/items/:id/resume', (req, res) => {
+    const item = existingItem(req);
+    const resumed = db.resumeItem(item.id);
+    if (!resumed) throw new HttpError(409, `Item #${item.id} is not on hold.`);
+    res.json(resumed);
+  });
+
   app.post('/api/items/:id/archive', (req, res) => {
     res.json(db.archiveItem(existingItem(req).id));
   });
@@ -1791,6 +1892,23 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     }
     db.noteRunOutcome(item.id, 'question');
     res.json(db.getItemDetail(item.id));
+  });
+
+  // What the coding tool used in the harness run that is under way for the item. Reported once per run, whatever its outcome.
+  app.post('/api/agent/items/:id/usage', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const whole = (name) => {
+      if (!Number.isInteger(body[name]) || body[name] < 0 || body[name] > MAX_TOKENS) throw new HttpError(422, `${name} is required: a whole number of tokens, 0 or more`);
+      return body[name];
+    };
+    const usage = { tokens_sent: whole('tokens_sent'), tokens_received: whole('tokens_received'), cost_usd: null };
+    if (body.cost_usd !== undefined && body.cost_usd !== null) {
+      if (typeof body.cost_usd !== 'number' || !Number.isFinite(body.cost_usd) || body.cost_usd < 0 || body.cost_usd > MAX_BUDGET_USD) throw new HttpError(422, 'cost_usd must be an amount in US dollars, 0 or more (or left out if the price is not known)');
+      usage.cost_usd = body.cost_usd;
+    }
+    // recorded: false if no harness run is under way for the item (an agent that was not started by BotTheBuilder).
+    res.json({ recorded: db.noteRunUsage(item.id, usage) });
   });
 
   app.get('/api/agent/pipeline', (req, res) => {

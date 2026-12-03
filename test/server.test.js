@@ -12,7 +12,7 @@ import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { reconcileNotice } from '../public/notice.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -484,7 +484,7 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   // Started: a run is open. It has no end, no outcome and no stored log yet.
   await next();
   assert.deepEqual(await runs(), [
-    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', tool: 'aider', slot: 0, started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
+    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', tool: 'aider', slot: 0, started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, tokens_sent: null, tokens_received: null, cost_usd: null, seconds: null, has_log: false },
   ]);
   assert.equal((await human('GET', `/api/items/${id}/runs/1/log`)).status, 404, 'no log while it runs');
   await next(30);
@@ -655,9 +655,11 @@ test('the agent can suggest follow-up tickets; only the human turns one into a t
 });
 
 test('timings: per pipeline step, how often it ran, how long it took and how its runs ended', async (t) => {
-  const run = (item_id, step_name, step_kind, seconds, outcome) => ({ item_id, step_name, step_kind, seconds, outcome });
+  const run = (item_id, step_name, step_kind, seconds, outcome) => ({ item_id, step_name, step_kind, seconds, outcome, model: '', tool: '' });
   const steps = [{ name: 'Plan', kind: 'analyse' }, { name: 'Build', kind: 'code' }, { name: 'QA', kind: 'analyse' }];
-  assert.deepEqual(runStats([], steps), { runs: 0, tickets: 0, seconds: 0, steps: [] });
+  const NOTHING = { runs: 0, tickets: 0, seconds: 0, tokens_sent: 0, tokens_received: 0, cost_usd: 0, models: [], steps: [] };
+  const UNUSED = { tokens_sent: 0, tokens_received: 0, cost_usd: 0 };
+  assert.deepEqual(runStats([], steps), NOTHING);
   const stats = runStats(
     [
       run(1, 'QA', 'analyse', 50, 'sent_back'),
@@ -675,10 +677,10 @@ test('timings: per pipeline step, how often it ran, how long it took and how its
   );
   assert.deepEqual([stats.runs, stats.tickets, stats.seconds], [10, 3, 1456]);
   assert.deepEqual(stats.steps, [
-    { step_name: 'Plan', step_kind: 'analyse', runs: 3, tickets: 2, seconds: 391, longest_seconds: 200, done: 2, sent_back: 0, question: 1, failed: 0, other: 0, average_seconds: 130 },
-    { step_name: 'Build', step_kind: 'code', runs: 4, tickets: 2, seconds: 940, longest_seconds: 600, done: 2, sent_back: 0, question: 0, failed: 1, other: 1, average_seconds: 235 },
-    { step_name: 'QA', step_kind: 'analyse', runs: 2, tickets: 1, seconds: 120, longest_seconds: 70, done: 1, sent_back: 1, question: 0, failed: 0, other: 0, average_seconds: 60 },
-    { step_name: 'Old step', step_kind: 'code', runs: 1, tickets: 1, seconds: 5, longest_seconds: 5, done: 0, sent_back: 0, question: 0, failed: 0, other: 1, average_seconds: 5 },
+    { step_name: 'Plan', step_kind: 'analyse', runs: 3, tickets: 2, seconds: 391, longest_seconds: 200, done: 2, sent_back: 0, question: 1, failed: 0, other: 0, ...UNUSED, average_seconds: 130 },
+    { step_name: 'Build', step_kind: 'code', runs: 4, tickets: 2, seconds: 940, longest_seconds: 600, done: 2, sent_back: 0, question: 0, failed: 1, other: 1, ...UNUSED, average_seconds: 235 },
+    { step_name: 'QA', step_kind: 'analyse', runs: 2, tickets: 1, seconds: 120, longest_seconds: 70, done: 1, sent_back: 1, question: 0, failed: 0, other: 0, ...UNUSED, average_seconds: 60 },
+    { step_name: 'Old step', step_kind: 'code', runs: 1, tickets: 1, seconds: 5, longest_seconds: 5, done: 0, sent_back: 0, question: 0, failed: 0, other: 1, ...UNUSED, average_seconds: 5 },
   ], 'in pipeline order, steps that are no longer in the pipeline last');
 
   // Through the API: what the supervisor recorded, per project, without the run that is still going.
@@ -693,7 +695,7 @@ test('timings: per pipeline step, how often it ran, how long it took and how its
     clock += seconds * 1000;
     return harness.tick();
   };
-  assert.deepEqual((await human('GET', '/api/harness/stats')).data, { project: null, runs: 0, tickets: 0, seconds: 0, steps: [] });
+  assert.deepEqual((await human('GET', '/api/harness/stats')).data, { project: null, ...NOTHING });
   await next(60); // Plan starts
   await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
   await agent('POST', `/items/${a}/step`, { step: 0, output: 'plan' });
@@ -706,8 +708,125 @@ test('timings: per pipeline step, how often it ran, how long it took and how its
   assert.deepEqual([all.project, all.runs, all.tickets, all.seconds], [null, 2, 1, 165]);
   assert.deepEqual(all.steps.map((step) => [step.step_name, step.runs, step.seconds, step.done, step.sent_back]), [['Plan', 1, 120, 1, 0], ['Build', 1, 45, 0, 1]]);
   assert.deepEqual((await human('GET', '/api/harness/stats?project=alpha')).data.steps, all.steps);
-  assert.deepEqual((await human('GET', '/api/harness/stats?project=beta')).data, { project: 'beta', runs: 0, tickets: 0, seconds: 0, steps: [] });
+  assert.deepEqual((await human('GET', '/api/harness/stats?project=beta')).data, { project: 'beta', ...NOTHING });
   assert.equal((await agent('GET', '/harness/stats')).status, 404, 'the agent API has no such route');
+});
+
+test('what a harness run used is kept; a ticket that has used up its budget is put on hold, and a daily budget stops new starts', async (t) => {
+  assert.equal(overBudget({ tokens_sent: 900, tokens_received: 99, cost_usd: 5 }, 0, 1000), null, 'no limit on money, and not yet at the limit on tokens');
+  assert.equal(overBudget({ tokens_sent: 900, tokens_received: 200, cost_usd: 0 }, 0, 1000), '1k tokens of 1k tokens');
+  assert.equal(overBudget({ tokens_sent: 1, tokens_received: 1, cost_usd: 2.5 }, 2.5, 1000), '$2.50 of $2.50');
+
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-03T10:00:00Z');
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = (seconds = 60) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  const exits = () => {
+    launcher.state = { state: 'exited', exit_code: 0 };
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p', model: 'cheap' }, { name: 'Build', kind: 'code', prompt: 'b' }, { name: 'QA', kind: 'analyse', prompt: 'q' }] });
+  await human('PATCH', '/api/harness/config', { model: 'strong' });
+  const a = await itemIn('To Do', { title: 'A' });
+
+  // The agent reports what a run used; it is noted on the run that is under way for the item.
+  assert.deepEqual((await agent('POST', `/items/${a}/usage`, { tokens_sent: 1, tokens_received: 1 })).data, { recorded: false }, 'no run under way yet');
+  await next();
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  for (const bad of [{}, { tokens_sent: -1, tokens_received: 0 }, { tokens_sent: 1.5, tokens_received: 0 }, { tokens_sent: 1, tokens_received: 1, cost_usd: -0.1 }, { tokens_sent: 1, tokens_received: 1, cost_usd: '1' }]) {
+    assert.equal((await agent('POST', `/items/${a}/usage`, bad)).status, 422, JSON.stringify(bad));
+  }
+  assert.equal((await human('POST', `/api/items/${a}/usage`, { tokens_sent: 1, tokens_received: 1 })).status, 404, 'only the agent API has it');
+  assert.deepEqual((await agent('POST', `/items/${a}/usage`, { tokens_sent: 4000, tokens_received: 1000, cost_usd: 0.4 })).data, { recorded: true });
+  await agent('POST', `/items/${a}/step`, { step: 0, output: 'plan' });
+  exits();
+  await next();
+  let ticket = await item(a);
+  assert.deepEqual(ticket.runs.map((run) => [run.step_name, run.model, run.tokens_sent, run.tokens_received, run.cost_usd]), [['Plan', 'cheap', 4000, 1000, 0.4], ['Build', 'strong', null, null, null]]);
+  assert.deepEqual(ticket.spend, { total: { runs: 2, tokens_sent: 4000, tokens_received: 1000, cost_usd: 0.4 }, round: { runs: 2, tokens_sent: 4000, tokens_received: 1000, cost_usd: 0.4 } });
+
+  // Budgets are amounts of money and numbers of tokens; 0 means no limit.
+  for (const bad of [{ budget_ticket_usd: -1 }, { budget_day_usd: 'ten' }, { budget_ticket_tokens: 1.5 }, { budget_day_tokens: -5 }]) {
+    assert.equal((await human('PATCH', '/api/harness/config', bad)).status, 422, JSON.stringify(bad));
+  }
+  const config = (await human('PATCH', '/api/harness/config', { budget_ticket_usd: 1 })).data;
+  assert.deepEqual([config.budget_ticket_usd, config.budget_ticket_tokens, config.budget_day_usd, config.budget_day_tokens], [1, 0, 0, 0]);
+
+  // The second step takes the ticket over its budget: when that run has ended the ticket is put on hold.
+  const b = await itemIn('To Do', { title: 'B' });
+  await agent('POST', `/items/${a}/usage`, { tokens_sent: 9000, tokens_received: 2000, cost_usd: 0.7 });
+  await agent('POST', `/items/${a}/step`, { step: 1, output: 'built' });
+  exits();
+  let view = await next();
+  ticket = await item(a);
+  assert.deepEqual([ticket.status, ticket.pipeline_step, ticket.hold_kind, ticket.hold_reason], ['In Progress', 2, 'budget', 'Its budget is used up: $1.10 of $1.00.']);
+  assert.deepEqual([ticket.comments.at(-1).author, ticket.comments.at(-1).body.split('\n')[0]], ['BotTheBuilder', '**On hold: the budget of this ticket is used up** ($1.10 of $1.00 since it was taken).']);
+  assert.deepEqual(view.holds, [{ id: a, title: 'A', project: '', kind: 'budget', reason: 'Its budget is used up: $1.10 of $1.00.' }]);
+  // It is set aside, not in the way: the harness goes on with the next ticket.
+  assert.deepEqual([launcher.starts.length, launcher.starts.at(-1).env.HARNESS_TICKET, view.working], [3, String(b), null]);
+  assert.equal(view.budget.day_spent.cost_usd.toFixed(2), '1.10');
+
+  // B is taken away again; A stays on hold until the human resumes it, which allows the same budget once more.
+  await human('POST', `/api/items/${b}/move`, { status: 'Backlog' });
+  exits();
+  await next();
+  await next();
+  assert.equal(launcher.starts.length, 3, 'a ticket on hold is not worked on');
+  const resumed = await human('POST', `/api/items/${a}/resume`);
+  assert.deepEqual([resumed.status, resumed.data.hold_reason, resumed.data.hold_kind, resumed.data.budget_grants], [200, null, null, 1]);
+  assert.equal((await human('POST', `/api/items/${a}/resume`)).status, 409, 'it is not on hold any more');
+  assert.equal((await item(a)).activity.at(-1).detail, 'taken off hold (budget)');
+  view = await next();
+  assert.deepEqual([launcher.starts.length, launcher.starts.at(-1).env.HARNESS_TICKET, view.holds, view.working.step_name], [4, String(a), [], 'QA']);
+  await agent('POST', `/items/${a}/usage`, { tokens_sent: 3000, tokens_received: 500, cost_usd: 0.5 });
+  await agent('POST', `/items/${a}/step`, { step: 2, output: 'fine' });
+  await agent('POST', `/items/${a}/review`, GOOD_REVIEW);
+  exits();
+  await next();
+  ticket = await item(a);
+  assert.deepEqual([ticket.status, ticket.hold_reason, ticket.spend.total.cost_usd.toFixed(2)], ['Review', null, '1.60'], '$1.60 is within twice the budget, and a ticket in Review is never held');
+
+  // Where the money went: per step and per model.
+  const stats = (await human('GET', '/api/harness/stats')).data;
+  assert.deepEqual([stats.tokens_sent, stats.tokens_received, stats.cost_usd.toFixed(2)], [16000, 3500, '1.60']);
+  assert.deepEqual(stats.steps.map((step) => [step.step_name, step.tokens_sent, step.tokens_received, step.cost_usd]), [['Plan', 4000, 1000, 0.4], ['Build', 9000, 2000, 0.7], ['QA', 3000, 500, 0.5]]);
+  assert.deepEqual(stats.models.map((model) => [model.model, model.tool, model.runs, model.cost_usd.toFixed(2)]), [['strong', 'aider', 2, '1.20'], ['cheap', 'aider', 2, '0.40']], 'B was started once, for its first step, and used nothing');
+
+  // A daily budget: once the runs of the last 24 hours have used it up, nothing is started, not even by hand.
+  await human('PATCH', '/api/harness/config', { budget_day_usd: 1.5 });
+  await human('POST', `/api/items/${a}/move`, { status: 'To Do', comment: 'Not quite.' });
+  view = await next();
+  assert.deepEqual([launcher.starts.length, view.state], [4, 'needs_config']);
+  assert.match(view.detail, /^The budget for 24 hours is used up: the harness runs of the last 24 hours used \$1\.60 of \$1\.50\. Work goes on by itself/);
+  const refused = await human('POST', '/api/harness/start');
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /budget for 24 hours is used up/);
+  // A day later those runs no longer count, and work goes on by itself.
+  view = await next(25 * 3600);
+  assert.deepEqual([launcher.starts.length, view.state, view.budget.day_spent.cost_usd], [5, 'running', 0]);
+
+  // A rejected ticket that is taken again starts a new round: its budget counts from there.
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${a}/usage`, { tokens_sent: 100, tokens_received: 100, cost_usd: 0.3 });
+  ticket = await item(a);
+  assert.deepEqual([ticket.spend.round.cost_usd, ticket.spend.total.cost_usd.toFixed(2), ticket.budget_grants], [0.3, '1.90', 0]);
+  await agent('POST', `/items/${a}/step`, { step: 0, output: 'plan again' });
+  exits();
+  await next();
+  assert.equal((await item(a)).hold_reason, null, 'so $0.30 of a budget of $1.00 is no reason to hold it');
+
+  // A budget in tokens, for models that have no price.
+  await human('PATCH', '/api/harness/config', { budget_ticket_usd: 0, budget_ticket_tokens: 1000 });
+  await agent('POST', `/items/${a}/usage`, { tokens_sent: 700, tokens_received: 200 });
+  await agent('POST', `/items/${a}/step`, { step: 1, output: 'built again' });
+  exits();
+  await next();
+  assert.equal((await item(a)).hold_reason, 'Its budget is used up: 1k tokens of 1k tokens.');
+  // Moving the ticket is the human's decision and ends the hold as well.
+  assert.equal((await human('POST', `/api/items/${a}/move`, { status: 'Review' })).data.hold_reason, null);
 });
 
 test('images and videos can be attached to a ticket; what a file is, is decided by its content', async (t) => {
@@ -1186,6 +1305,7 @@ test('a database from before archiving is upgraded in place and keeps its data',
     assert.deepEqual([before.pipeline_step, before.pipeline_returns, before.pipeline_unresolved, before.work_repo, before.merged_at], [null, 0, false, null, null], 'and not on any pipeline step'
     );
     assert.deepEqual([before.blocked_by, before.blockers_open, before.question_at, before.resume_step], [[], [], null, null], 'and wait for nothing');
+    assert.deepEqual([before.hold_kind, before.hold_reason, before.budget_grants, before.round_run], [null, null, 0, 0], 'and are not on hold');
     // Assignees are worked out from what is known: the agent holding a ticket, or the one that last took a finished one.
     assert.deepEqual([4, 5, 6, 7].map((id) => db.getItem(id).assignee), ['bot', 'second-bot', null, null], 'a ticket that is back in To Do or still in Backlog is nobody\'s');
     assert.deepEqual(db.getItemDetail(5).assignments.map((entry) => entry.agent), ['first-bot', 'second-bot'], 'and the history of who took it is there too');
@@ -1705,12 +1825,14 @@ test('a database from before several tickets could run at a time is told the con
     const { id } = db.createItem({ title: 'Ran before' });
     db.close();
     const old = new DatabaseSync(file);
-    old.exec('ALTER TABLE runs DROP COLUMN slot');
+    for (const column of ['slot', 'tool', 'tokens_sent', 'tokens_received', 'cost_usd']) old.exec(`ALTER TABLE runs DROP COLUMN ${column}`); // 1.25, 1.26, 1.27
     old.prepare("INSERT INTO runs (item_id, step, step_name, step_kind, started_at, ended_at, outcome) VALUES (?, 0, 'Plan', 'analyse', '2026-11-30T10:00:00.000Z', '2026-11-30T10:01:00.000Z', 'done')").run(id);
     old.close();
 
     db = openDb(file);
     assert.deepEqual(db.listRuns(id).map((run) => [run.step_name, run.slot, run.seconds]), [['Plan', 0, 60]], 'earlier runs were all done by the one container there was');
+    assert.deepEqual(db.listRuns(id).map((run) => [run.tool, run.tokens_sent, run.tokens_received, run.cost_usd]), [['', null, null, null]], 'with which tool, and what they used, is not known');
+    assert.deepEqual(db.itemSpend(id).total, { runs: 1, tokens_sent: 0, tokens_received: 0, cost_usd: 0 });
     db.startRun({ item_id: id, project: '', step: 1, step_name: 'Build', step_kind: 'code', returns: 0, slot: 2, started_at: '2026-12-03T10:00:00.000Z' });
     assert.deepEqual(db.openRuns().map((run) => [run.item_id, run.slot]), [[id, 2]]);
     db.close();
@@ -2671,6 +2793,10 @@ test('harness settings are edited in the board, keys are write-only, and they re
     timeout_minutes: 60,
     max_parallel: 1,
     max_parallel_limit: 1,
+    budget_ticket_usd: 0,
+    budget_ticket_tokens: 0,
+    budget_day_usd: 0,
+    budget_day_tokens: 0,
     merge_on_done: true,
     images: 'auto',
     variables: [],
@@ -4315,7 +4441,7 @@ test('a pipeline step can name its own coding tool and its own model; left out, 
 });
 
 test('harness.py does a step with the coding tool it names: Aider, Claude Code or a command of the host', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
-  const { human, base, itemIn } = await start(t);
+  const { human, base, itemIn, db } = await start(t);
   await human('PUT', '/api/harness/pipeline', {
     steps: [
       { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.', tool: 'claude', model: 'opus' },
@@ -4371,6 +4497,7 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
     appendFileSync('built-by-agent.txt', 'built\\n');
     console.log('chatter that is not the answer');
     if (process.env.STUB_AGENT !== 'noanswerfile') writeFileSync(process.env.HARNESS_ANSWER_FILE, 'Built the thing.');
+    if (process.env.STUB_AGENT !== 'noanswerfile') writeFileSync(process.env.HARNESS_USAGE_FILE, JSON.stringify({ tokens_sent: 10, tokens_received: 5 }));
   `);
   const aider = join(dir, 'stub-aider.mjs');
   writeFileSync(aider, `
@@ -4379,6 +4506,9 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'aider', args, prompt }) + '\\n');
     appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\nAider reviewed it. No findings.\\n\\n> Tokens: 10 sent, 10 received.\\n');
+    // What Aider prints after each reply of the model; the session cost is a running total.
+    console.log('Tokens: 4.2k sent, 1.1k cache hit, 350 received. Cost: $0.02 message, $0.02 session.');
+    console.log('Tokens: 12k sent, 1,234 received. Cost: $0.03 message, $0.05 session.');
   `);
   const node = `"${process.execPath}"`;
   const runHarness = async (extraEnv = {}) => {
@@ -4396,8 +4526,18 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   const branch = `botthebuilder/${id}-add-export`;
 
   // Step 1, a report by Claude Code: it may only read, gets the prompt on standard input, and its final answer is the result.
+  // As when BotTheBuilder starts the harness, a run is under way for the ticket; what the tool used is noted on it.
+  const underWay = (step) => db.startRun({ item_id: id, project: '', step, step_name: '', step_kind: '', returns: 0, started_at: new Date().toISOString() });
+  const used = () => {
+    const last = db.listRuns(id).at(-1);
+    db.finishRun(last.id, { ended_at: new Date().toISOString(), exit_code: 0, outcome: 'done', log: null });
+    return [last.tokens_sent, last.tokens_received, last.cost_usd];
+  };
+  underWay(0);
   let run = await runHarness();
   assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /this run used 1500 tokens sent, 250 received, \$0\.0421/);
+  assert.deepEqual(used(), [1500, 250, 0.0421], 'Claude Code says in its result what the run used, cached input included');
   let call = calls().at(-1);
   assert.deepEqual([call.tool, call.step], ['claude', 1]);
   assert.deepEqual(call.args.slice(0, 4), ['--print', '--output-format', 'stream-json', '--verbose']);
@@ -4414,8 +4554,10 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.doesNotMatch(run.stdout, /"type"|tool_result/);
 
   // Step 2, code by the host's own agent command: what it changed is committed for it, and its answer file is the result.
+  underWay(1);
   run = await runHarness();
   assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(used(), [10, 5, null], 'a command can report its usage in a file; without a price there is no cost');
   call = calls().at(-1);
   assert.deepEqual([call.tool, call.kind, call.model, call.sameInFile], ['custom', 'code', 'sonnet', true]);
   assert.match(call.prompt, /keep going until it does\.\nDo not commit, push, switch branches/);
@@ -4425,8 +4567,10 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.match(ticket.comments.at(-1).body, /^\*\*Step 2\/4 · Build\*\*\n\nCommitted to `botthebuilder\/1-add-export`:\n- Build \(ticket #1: Add export\)\n\nFiles changed in this step:\n- built-by-agent\.txt$/);
 
   // Step 3, a report by Aider with a model of its own: on a local LLM server, addressed like that server's other models.
+  underWay(2);
   run = await runHarness({ HARNESS_MODEL_PREFIX: 'openai/' });
   assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(used(), [4200 + 1100 + 12000, 350 + 1234, 0.05], 'Aider reports after every reply: tokens add up, the session cost is the last one');
   call = calls().at(-1);
   assert.deepEqual([call.tool, flag(call.args, '--model'), flag(call.args, '--chat-mode')], ['aider', 'openai/big-model', 'ask']);
   assert.doesNotMatch(call.prompt, /How you work here/);

@@ -53,7 +53,10 @@ in, else the repository selected at the time of the upgrade; add
 `items.blocked_by` (1.14), `items.question_at` (1.15) and
 `items.resume_step` (1.17); add `items.assignee`, filled for existing items
 from the claiming agent or the activity log, and `runs.agent` and
-`runs.model` (1.24); add `runs.slot` (1.25); add `runs.tool` (1.26).
+`runs.model` (1.24); add `runs.slot` (1.25); add `runs.tool` (1.26); add
+`runs.tokens_sent`, `runs.tokens_received` and `runs.cost_usd`, and
+`items.hold_kind`, `items.hold_reason`, `items.round_run` and
+`items.budget_grants` (1.27).
 
 ### `items`
 
@@ -82,6 +85,9 @@ from the claiming agent or the activity log, and `runs.agent` and
 | `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
+| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
+| `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
+| `budget_grants` | INTEGER | NOT NULL DEFAULT 0 | How often the human resumed the item after its budget was used up, since the last claim |
 
 Index: `items_by_column (status, position)`.
 
@@ -126,6 +132,7 @@ with their item.
 | `project` | TEXT | the item's project when the run started |
 | `step`, `step_name`, `step_kind` | INTEGER, TEXT, TEXT | the pipeline step the run was started for (0 for a ticket taken from To Do) |
 | `agent`, `model`, `tool` | TEXT | who did the run: the harness's agent name, the model it was given (the step's own if it names one) and the coding tool (`aider`, `claude`, `custom`; empty for a test step); empty if not recorded |
+| `tokens_sent`, `tokens_received`, `cost_usd` | INTEGER, INTEGER, REAL | what the coding tool used in the run, as the agent reported it (`POST /api/agent/items/:id/usage`); NULL if nothing was reported, `cost_usd` also if the model has no known price |
 | `slot` | INTEGER | which harness container did the run (0 = the first); this is also how the supervisor knows which container an unfinished run belongs to |
 | `returns` | INTEGER | the item's `pipeline_returns` at the start, to tell a send-back from a step forward |
 | `started_at`, `ended_at` | TEXT | `ended_at` is NULL while the container runs |
@@ -176,7 +183,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -312,13 +319,54 @@ Images and the model:
 `GET /api/harness/stats?project=` sums up the rows of `runs` that have ended
 (`db.listEndedRuns`). `runStats` in `server.js` groups them by the step name
 and kind stored with each run, and gives per step the number of runs, of
-different tickets, the total, average and longest duration, and how the runs
+different tickets, the total, average and longest duration, the tokens and
+cost, and how the runs
 ended (`done`, `sent_back`, `question`, `failed`; everything else under
 `other`). Steps of the current pipeline (of the project asked for, else the
 shared one) come first, in pipeline order. Nothing is stored for this: it is
 computed on request, which is cheap for the few thousand rows a local board
 collects. The board shows it in the Timings dialog, and sums up the runs of
 one ticket itself from `runs` in the item detail.
+
+### Cost, budgets and holds
+
+- Usage: the coding tool of a run says what it used, and `harness.py` passes
+  it on once per run with `POST /api/agent/items/:id/usage {tokens_sent,
+  tokens_received, cost_usd}` (`report_usage`, also when the step failed).
+  For Aider it is read from the "Tokens: ... Cost: ..." line it prints after
+  each reply (`note_aider_usage`: tokens add up, cached ones count as sent,
+  the session cost is a running total); for Claude Code from the `usage` and
+  `total_cost_usd` of its result; for a host command from the JSON file named
+  by `HARNESS_USAGE_FILE`. The server notes it on the item's unfinished row
+  of `runs` (`db.noteRunUsage`); without such a row the answer is
+  `recorded: false`. Cost is the tool's estimate and is NULL where it knows
+  no price.
+- Sums: `db.itemSpend(id)` gives `{ total, round }` for an item (in the item
+  detail as `spend`); `db.spendSince(time)` what all runs started since then
+  used; `runStats` adds tokens and cost per step, per model and tool
+  (`models`) and in all.
+- The round of an item is the work since it was last claimed: the runs with
+  an id above `items.round_run`, which `claimItem` sets to the item's newest
+  run that had ended by then. (The run that claims is already under way, so
+  it has not ended and counts.) Run ids are used, not times, so that nothing
+  depends on two clocks agreeing.
+- Budget per ticket (`checkTicketBudget`, called by `recordRuns` after each
+  run): if the item is still In Progress and the round has reached
+  `budget_ticket_usd` or `budget_ticket_tokens`, each times
+  `1 + budget_grants`, the item is put on hold (`overBudget` words it).
+- Hold: `items.hold_kind` (`budget`) and `hold_reason`, set by `db.holdItem`
+  (one conditional UPDATE, In Progress only, plus a comment by
+  `BotTheBuilder`). An item on hold is left out of `workers`, so the
+  supervisor neither continues it nor counts it as under way; `holds` in the
+  harness status lists them. `POST /api/items/:id/resume` (`db.resumeItem`)
+  clears the hold and, for a budget hold, raises `budget_grants`; any move by
+  the human, a claim and a review submission clear it too, and a claim also
+  resets `budget_grants`.
+- Budget per 24 hours (`dayBudget`): part of `missing()`, so while the runs
+  started in the last 24 hours have reached it the state is `needs_config`
+  with the reason, nothing is started, and Start answers 409. It is computed
+  on every tick, so work resumes by itself.
+- Both checks happen between runs. A run under way is not interrupted.
 
 ### Suggestions for follow-up tickets
 
@@ -1245,6 +1293,10 @@ README.
 | Claude Code runs with a list of allowed tools, not with permissions switched off | `--dangerously-skip-permissions` would also allow web access, sub-agents and whatever tools are added later. Naming the tools keeps a report step read-only and a code step to files and the shell, which is what a step needs. In print mode a tool that is not allowed is refused and the run goes on. |
 | Claude Code is not in the harness image unless asked for | It is a second large download, tied to one provider, and useless with a local model. `HARNESS_CLAUDE_CODE` in `.env` adds it at build time. |
 | A step's tool and model are part of the pipeline, not of the ticket | Which model plans and which one reviews is a decision about the process. It is made once, where the steps are defined, and a project can decide differently through its own pipeline. |
+| Budgets are enforced between runs, never inside one | What a run costs is only known when the coding tool reports it. Cutting a run off half-way would throw away what was already paid for; the time limit per step bounds a single run. So a budget can be overshot by one step, and the documentation says so. |
+| A ticket over budget is put on hold, not failed or stopped | Other tickets have nothing to do with it and go on. The ticket keeps its step, its branch and its comments, and one press of Resume continues it with the same allowance again. |
+| The budget of a ticket is per round | A rejection is the human asking for more work, with new guidance. Counting the earlier round against it would put the ticket on hold after its first step. |
+| "Per day" means any 24 hours | It needs no time zone and has no midnight at which a paused queue suddenly starts. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | One failed container holds all automatic starts | Until tickets can be set aside one by one, a failure may mean something is wrong for all of them (a rejected key, a model that is gone). Stopping new starts keeps that from being paid for several times over; the containers already running finish their step. |

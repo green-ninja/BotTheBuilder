@@ -44,7 +44,11 @@ CREATE TABLE IF NOT EXISTS items (
   blocked_by          TEXT    NOT NULL DEFAULT '[]',
   question_at         TEXT,
   resume_step         INTEGER,
-  assignee            TEXT
+  assignee            TEXT,
+  hold_kind           TEXT,
+  hold_reason         TEXT,
+  round_run           INTEGER NOT NULL DEFAULT 0,
+  budget_grants       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -83,7 +87,10 @@ CREATE TABLE IF NOT EXISTS runs (
   ended_at   TEXT,
   exit_code  INTEGER,
   outcome    TEXT,
-  log        TEXT
+  log        TEXT,
+  tokens_sent     INTEGER,
+  tokens_received INTEGER,
+  cost_usd        REAL
 );
 CREATE INDEX IF NOT EXISTS runs_by_item ON runs (item_id, id);
 
@@ -198,6 +205,22 @@ function migrate(db) {
   // 1.26: the coding tool (aider, claude, custom) a harness run was done with
   if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'tool')) {
     db.exec("ALTER TABLE runs ADD COLUMN tool TEXT NOT NULL DEFAULT ''");
+  }
+
+  // 1.27: what a harness run used (tokens, and money where the model has a price), and items that are on
+  // hold: set aside by the tool itself (a used-up budget) until the human resumes them. round_run is the last
+  // harness run of the item that had ended when it was last claimed: its budget counts the runs after that
+  // one. budget_grants is how often the human has given it the budget again since.
+  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'cost_usd')) {
+    db.exec('ALTER TABLE runs ADD COLUMN tokens_sent INTEGER');
+    db.exec('ALTER TABLE runs ADD COLUMN tokens_received INTEGER');
+    db.exec('ALTER TABLE runs ADD COLUMN cost_usd REAL');
+  }
+  if (!itemColumns.some((column) => column.name === 'hold_reason')) {
+    db.exec('ALTER TABLE items ADD COLUMN hold_kind TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN hold_reason TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN round_run INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE items ADD COLUMN budget_grants INTEGER NOT NULL DEFAULT 0');
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -333,6 +356,7 @@ export function openDb(path = './data.db') {
         .all(id)
         .map((row) => ({ ...row }));
       item.runs = listRuns(id);
+      item.spend = itemSpend(id);
     }
     // Every agent that has taken the item, in order: who worked on it, and when each started.
     item.assignments = q(
@@ -446,6 +470,7 @@ export function openDb(path = './data.db') {
         // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
         q(
           `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ?,
+                  hold_kind = NULL, hold_reason = NULL,
                   assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
             WHERE id = ?`,
         ).run(to, resumeStep, now(), to, id);
@@ -471,6 +496,8 @@ export function openDb(path = './data.db') {
       const { changes } = q(
         `UPDATE items
             SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?,
+                round_run = (SELECT COALESCE(MAX(id), 0) FROM runs WHERE item_id = items.id AND ended_at IS NOT NULL),
+                hold_kind = NULL, hold_reason = NULL, budget_grants = 0,
                 pipeline_step = ?, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
@@ -490,7 +517,7 @@ export function openDb(path = './data.db') {
       const before = getItem(id);
       const { changes } = q(
         `UPDATE items
-            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ?,
+            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ?, hold_kind = NULL, hold_reason = NULL,
                 docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
           WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`,
@@ -600,6 +627,41 @@ export function openDb(path = './data.db') {
     });
   }
 
+  // --- Holds -----------------------------------------------------------------
+
+  /**
+   * Puts an In Progress item on hold: the harness sets it aside and works on
+   * other items until the human resumes it. `kind` says what kind of reason
+   * it is ('budget'), `reason` is the sentence shown to the human, and
+   * `comment`, if given, is posted on the item by `author`. One conditional
+   * UPDATE; false if the item is not In Progress or is on hold already.
+   */
+  function holdItem(id, kind, reason, { author = 'BotTheBuilder', comment } = {}) {
+    return tx(() => {
+      const { changes } = q(
+        "UPDATE items SET hold_kind = ?, hold_reason = ?, updated_at = ? WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND hold_reason IS NULL",
+      ).run(kind, reason, now(), id);
+      if (changes === 0) return false;
+      if (comment) insertComment(id, author, comment);
+      return true;
+    });
+  }
+
+  /**
+   * The human takes an item off hold. An item that was held because its
+   * budget was used up is given that budget once more. Returns the item, or
+   * undefined if it was not on hold.
+   */
+  function resumeItem(id, actor = 'human') {
+    return tx(() => {
+      const item = getItem(id);
+      if (!item?.hold_reason) return undefined;
+      q('UPDATE items SET hold_kind = NULL, hold_reason = NULL, budget_grants = budget_grants + ?, updated_at = ? WHERE id = ?').run(item.hold_kind === 'budget' ? 1 : 0, now(), id);
+      logActivity(id, actor, 'edited', { detail: `taken off hold (${item.hold_kind})` });
+      return getItem(id);
+    });
+  }
+
   // --- Attachments ----------------------------------------------------------
 
   /** The files attached to an item, oldest first, without their content. */
@@ -644,10 +706,11 @@ export function openDb(path = './data.db') {
 
   function toRun(row) {
     const { returns, has_log, ...run } = row;
+    // tokens_sent, tokens_received and cost_usd are null where the tool reported none (a test step, or an unknown price).
     const seconds = run.ended_at ? Math.max(0, Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 1000)) : null;
     return { ...run, seconds, has_log: has_log === 1 };
   }
-  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, agent, model, tool, slot, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
+  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, agent, model, tool, slot, started_at, ended_at, exit_code, outcome, tokens_sent, tokens_received, cost_usd, log IS NOT NULL AS has_log';
 
   /** The harness runs of an item, oldest first, without their output. */
   function listRuns(itemId) {
@@ -679,6 +742,36 @@ export function openDb(path = './data.db') {
    */
   function noteRunOutcome(itemId, outcome) {
     q('UPDATE runs SET outcome = ? WHERE item_id = ? AND ended_at IS NULL').run(outcome, itemId);
+  }
+
+  /**
+   * Notes on the run that is under way for an item what the coding tool used:
+   * tokens sent to the model and received from it, and what that cost (null
+   * if the tool does not know the model's price). Returns false if no run is
+   * under way for the item.
+   */
+  function noteRunUsage(itemId, { tokens_sent, tokens_received, cost_usd }) {
+    return q('UPDATE runs SET tokens_sent = ?, tokens_received = ?, cost_usd = ? WHERE item_id = ? AND ended_at IS NULL').run(tokens_sent, tokens_received, cost_usd, itemId).changes > 0;
+  }
+
+  const SPEND = 'COUNT(*) AS runs, COALESCE(SUM(tokens_sent), 0) AS tokens_sent, COALESCE(SUM(tokens_received), 0) AS tokens_received, COALESCE(SUM(cost_usd), 0) AS cost_usd';
+
+  /**
+   * What the harness runs of an item have used: { total, round }, each with
+   * runs, tokens_sent, tokens_received and cost_usd. The round is the work
+   * since the item was last claimed, which is what its budget is about: the
+   * runs after the last one that had ended by then (the run that claimed the
+   * item was already under way, so it belongs to the round).
+   */
+  function itemSpend(itemId) {
+    const total = { ...q(`SELECT ${SPEND} FROM runs WHERE item_id = ?`).get(itemId) };
+    const round = { ...q(`SELECT ${SPEND} FROM runs WHERE item_id = ? AND id > (SELECT round_run FROM items WHERE id = ?)`).get(itemId, itemId) };
+    return { total, round };
+  }
+
+  /** What all harness runs that started at or after `since` (an ISO time) have used. */
+  function spendSince(since) {
+    return { ...q(`SELECT ${SPEND} FROM runs WHERE started_at >= ?`).get(since) };
   }
 
   /** The runs that have not ended yet, oldest first: one per harness container that is at work. */
@@ -816,6 +909,11 @@ export function openDb(path = './data.db') {
     listEndedRuns,
     startRun,
     noteRunOutcome,
+    noteRunUsage,
+    itemSpend,
+    spendSince,
+    holdItem,
+    resumeItem,
     openRuns,
     finishRun,
     getRunLog,

@@ -3,6 +3,57 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Cost tracking and budgets
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Third of the suggestions.
+
+What changed:
+
+- Every harness run records what it used: `tokens_sent`, `tokens_received`
+  and `cost_usd` on the run. The harness reads them from its coding tool
+  (Aider's "Tokens: ..." lines, Claude Code's result, a usage file for a host
+  command) and reports them with the new agent endpoint
+  `POST /api/agent/items/{id}/usage`.
+- An item's detail has `spend` (`total` and `round`). `GET
+  /api/harness/stats` has tokens and cost per step, per model (`models`) and
+  in all.
+- New harness settings: `budget_ticket_usd`, `budget_ticket_tokens`,
+  `budget_day_usd`, `budget_day_tokens`; 0 means no limit.
+- A ticket that has reached its budget when a run ends is put on hold: new
+  item fields `hold_kind` and `hold_reason` (and `budget_grants`,
+  `round_run`). It stays In Progress, gets a comment, and the harness goes on
+  with other tickets. New endpoint `POST /api/items/{id}/resume` takes it off
+  hold and allows the budget once more. The budget counts per round: from the
+  claim to the hand-over.
+- While the runs of the last 24 hours have used up the daily budget, nothing
+  is started (state `needs_config` with the reason; Start answers 409). It
+  resumes by itself.
+- `GET /api/harness` has `holds` and `budget`.
+- UI: budget fields in Settings; "on hold" badge, note and Resume button;
+  tokens and cost in the list of harness runs and in the Timings dialog, with
+  a table per model.
+- Existing databases get the new columns on startup.
+- API version is now 1.27.0.
+
+Budgets are checked between runs; a run under way is not cut off.
+
+Files touched:
+
+- `db.js` (columns of `runs` and `items`, `migrate`, `holdItem`,
+  `resumeItem`, `noteRunUsage`, `itemSpend`, `spendSince`, `claimItem`,
+  `moveItem`, `submitReview`, `getItemDetail`), `server.js` (`overBudget`,
+  `checkTicketBudget`, `dayBudget`, `budgetView`, `holds`, `workers`,
+  `recordRuns`, `runStats`, `mergeHarnessConfig`, the two routes),
+  `harness.py` (`USAGE`, `token_count`, `note_aider_usage`, `report_usage`,
+  `ClaudeStream`, `run_custom`, `run_step`)
+- `public/index.html`, `public/app.js` (`formatTokens`, `formatCost`,
+  `formatUsage`, `card`, `renderPanel`, `runRow`, `showStats`,
+  `harnessNotice`, `renderSettings`)
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) A coding tool and a model per pipeline step
 
 Requested directly by the human ("Implement all of the suggestions one by

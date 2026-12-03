@@ -278,6 +278,24 @@ When that happens:
 The human may unarchive the item later. It then reappears as it was (still
 `In Progress` and claimed by you), and you will find it in step 0 of the loop.
 
+## Reporting what your work used (optional)
+
+If you know how many tokens your model was sent and returned while you worked
+on an item, and what that cost, say so:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"tokens_sent": 42000, "tokens_received": 3100, "cost_usd": 0.17}' \
+  "$BOARD/api/agent/items/7/usage"
+```
+
+`cost_usd` may be left out. The figures are kept with the harness run that is
+under way for the item and count against the human's budgets; the answer says
+`"recorded": false` if BotTheBuilder did not start you, in which case there is
+no such run and nothing is kept. An item whose budget is used up is put on
+hold by BotTheBuilder (`hold_reason` on the item): leave it alone until the
+human has resumed it.
+
 ## The pipeline (optional)
 
 The human can define a pipeline: a list of steps a ticket should go through,

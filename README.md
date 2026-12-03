@@ -273,7 +273,8 @@ you define the steps. The built-in default is:
 - More steps mean more model runs per ticket: six with the default pipeline,
   plus two or so for every send-back. **Timings** in the Pipeline editor shows
   what that costs you in practice: per step, how often it ran, how long it
-  took, and how often it sent a ticket back, asked or failed. A step that
+  took, how many tokens and how much money it used, and how often it sent a
+  ticket back, asked or failed. A step that
   takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
 
@@ -319,6 +320,36 @@ single step (Pipeline editor, "Done with").
 - Whatever the tool, the rules of the pipeline are the same: one step per
   fresh container, the same instructions, verdict lines, questions and
   follow-up suggestions, and the same time limit and runaway guard.
+
+### Cost and budgets
+
+Every harness run notes what it used: the tokens sent to the model and
+received from it, and what that cost.
+
+- **Where you see it:** in a ticket under "Harness runs" (per run, and summed
+  up for the ticket), and under **Pipeline**, **Timings** (per step, per
+  model, and in all).
+- **Where the numbers come from:** Aider prints them after each reply of the
+  model, and Claude Code reports them at the end of its run; the harness
+  passes them on. The cost is the coding tool's own estimate from the model's
+  list price. A model on your own computer has no price, so it shows tokens
+  only. A command of your own (`HARNESS_AGENT_CMD`) can report its usage by
+  writing `{"tokens_sent": n, "tokens_received": n, "cost_usd": x}` to the
+  file `$HARNESS_USAGE_FILE`.
+- **Budget per ticket** (Settings, in US dollars and/or tokens; 0 = no
+  limit): what the work on one ticket may use from the moment the harness
+  takes it until it hands it over. When a run ends and the ticket has reached
+  its budget, the ticket is put **on hold**: it stays In Progress with an "on
+  hold" badge and a comment that says why, and the harness goes on with other
+  tickets. Open it and press **Resume** to allow the same amount once more,
+  or move it yourself. A ticket you reject starts with a fresh budget when it
+  is taken again.
+- **Budget per 24 hours:** what all tickets together may use. Once the runs
+  started in the last 24 hours have used that much, nothing new is started,
+  not even with Start; the board says so. Work goes on by itself when enough
+  of those runs are older than 24 hours, or when you raise the budget.
+- Budgets are checked between runs, when the numbers are in. A run that is
+  under way is never cut off, so a budget can be overshot by one step.
 
 ### Attachments and models that can see
 
@@ -450,6 +481,7 @@ database and apply from the next ticket.
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
 | Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |

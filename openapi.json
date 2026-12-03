@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.26.0",
+    "version": "1.27.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.26.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.27.0" }, "paths": {} } } }
           }
         }
       }
@@ -425,6 +425,20 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Archived" },
           "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/resume": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Take an item off hold",
+        "description": "An In Progress item is put on hold by BotTheBuilder itself when it has used up its budget (`hold_kind` budget, `hold_reason` says how much of how much). The harness sets such an item aside and works on others. This takes it off hold, so that the harness goes on with it at the step it is on, and allows it the budget per ticket once more (`budget_grants` goes up by one). Moving the item also ends a hold. No request body.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": { "description": "The item, no longer on hold", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not on hold", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #12 is not on hold." } } } }
         }
       }
     },
@@ -1132,6 +1146,39 @@
         }
       }
     },
+    "/api/agent/items/{id}/usage": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Report what a run used",
+        "description": "Tells BotTheBuilder how many tokens the model was sent and returned in the harness run that is under way for the item, and what that cost if the price is known. The built-in harness reports this once per run, when its coding tool has ended, whatever the outcome. It is kept with the run (see `runs` of an item), summed up in GET /api/harness/stats, and counted against the budgets of the harness settings. An agent that BotTheBuilder did not start has no run to note it on; the answer then says `recorded: false`.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "security": [{ "agentToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["tokens_sent", "tokens_received"],
+                "properties": {
+                  "tokens_sent": { "type": "integer", "minimum": 0, "description": "Tokens sent to the model in this run, cached ones included" },
+                  "tokens_received": { "type": "integer", "minimum": 0, "description": "Tokens the model wrote" },
+                  "cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "What the run cost in US dollars; leave out or null if the model has no known price (a local model)" }
+                }
+              },
+              "example": { "tokens_sent": 42000, "tokens_received": 3100, "cost_usd": 0.17 }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Whether a run was under way to note it on", "content": { "application/json": { "schema": { "type": "object", "properties": { "recorded": { "type": "boolean" } } }, "example": { "recorded": true } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
     "/api/agent/pipeline": {
       "get": {
         "tags": ["Agent"],
@@ -1354,6 +1401,10 @@
           "blocked_by": { "type": "array", "items": { "type": "integer" }, "description": "Ids of the items this item waits for. While one of them is not Done, no agent may take this item. Set by the human" },
           "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that are not Done yet. Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" },
           "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
+          "hold_kind": { "type": ["string", "null"], "enum": ["budget", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
+          "hold_reason": { "type": ["string", "null"], "description": "The reason in words, for example how much of the budget was used" },
+          "budget_grants": { "type": "integer", "description": "How often the human has resumed the item after it used up its budget, since it was last claimed. Each time allows the budget per ticket once more" },
+          "round_run": { "type": "integer", "description": "Internal: the id of the item's last harness run that had ended when it was last claimed. The budget per ticket counts the runs after that one" },
           "resume_step": { "type": ["integer", "null"], "description": "For an item in To Do: the index of the pipeline step it starts at when it is claimed next, if the human chose one when sending it back (`restart_step` of the move). null: it starts at the first step. Cleared by the claim and by any other move" },
           "attachment_count": { "type": "integer", "description": "How many images and videos are attached to the item. They are listed when the single item is fetched" }
         }
@@ -1433,7 +1484,7 @@
         "required": ["configured", "state", "auto_start", "held", "todo", "pipeline"],
         "properties": {
           "configured": { "type": "boolean", "description": "false if this server runs without a launcher (LAUNCHER_URL is not set)" },
-          "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, or the configured local LLM server cannot be used right now (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
+          "state": { "type": "string", "enum": ["not_configured", "unknown", "unreachable", "needs_config", "idle", "starting", "running", "exited"], "description": "not_configured: no launcher. unknown: not checked yet. unreachable: the launcher does not answer. needs_config: the waiting tickets have no project, the launcher refused the last start, the last run ended without making progress or could not be started, the configured local LLM server cannot be used right now, or the budget for 24 hours is used up (see detail). Nothing is started; a local LLM server that comes back is noticed automatically. idle: no harness container. starting: being created (or its image pulled). running: working. exited: finished, see exit_code" },
           "auto_start": { "type": "boolean", "description": "Whether the harness is started automatically when To Do has tickets" },
           "held": { "type": "boolean", "description": "true after an error or a manual stop: no automatic start until POST /api/harness/start" },
           "todo": { "type": "integer", "description": "Tickets in To Do that could be taken now: not archived and not blocked by a ticket that is not Done" },
@@ -1449,6 +1500,8 @@
           "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name, returns (how often it was sent back a step) and slot (the harness container at work on it, null between two steps); null if none. With several tickets at a time this is one of them, see `workers`", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" }, "slot": { "type": ["integer", "null"] } } },
           "workers": { "type": "array", "description": "Every ticket the harness is in the middle of, each with the same fields as `working`. More than one only if `max_parallel` is above 1", "items": { "type": "object" } },
           "max_parallel": { "type": "integer", "description": "How many tickets the harness works on at the same time (the setting; default 1)" },
+          "holds": { "type": "array", "description": "The In Progress items that are on hold, in all projects: id, title, project, kind and reason. They are not worked on until resumed", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string" }, "reason": { "type": "string" } } } },
+          "budget": { "type": "object", "description": "The budgets of the settings (0 = no limit) and what the harness runs of the last 24 hours have used", "properties": { "ticket_usd": { "type": "number" }, "ticket_tokens": { "type": "integer" }, "day_usd": { "type": "number" }, "day_tokens": { "type": "integer" }, "day_spent": { "type": "object", "properties": { "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } } },
           "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps that apply to the current project (its own pipeline if it has one, else the shared one), in order" },
           "project": { "type": "string", "description": "Name of the current project (what the board shows); empty if none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env (HARNESS_REPO), if any" },
@@ -1518,6 +1571,10 @@
           "aider_args": { "type": "string", "description": "Extra command-line arguments for Aider" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "The coding tool for pipeline steps that name none (see PipelineStep.tool). Default aider" },
           "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "budget_ticket_usd": { "type": "number", "minimum": 0, "description": "Budget per ticket in US dollars: what the harness runs of one ticket may cost from the moment it is taken until it is handed over. When a run ends and the ticket has reached it, the ticket is put on hold. 0 (default): no limit" },
+          "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
+          "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
+          "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
           "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets the harness works on at the same time, each in a harness container of its own. Default 1: one ticket after the other" },
           "max_parallel_limit": { "type": "integer", "description": "The highest value max_parallel can take here: how many harness containers the launcher runs at most (HARNESS_MAX_PARALLEL in .env, default 8)" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether the images attached to a ticket are given to the model. auto: to a hosted model (Aider leaves them out if the model does not accept images) and to a local model that the LLM server reports as accepting images (`llm.vision`). on: also to a local model the server does not report as such. off: never. Videos are never passed on" },
@@ -1532,12 +1589,16 @@
       "RunStats": {
         "type": "object",
         "description": "Finished harness runs summed up per pipeline step.",
-        "required": ["project", "runs", "tickets", "seconds", "steps"],
+        "required": ["project", "runs", "tickets", "seconds", "tokens_sent", "tokens_received", "cost_usd", "models", "steps"],
         "properties": {
           "project": { "type": ["string", "null"], "description": "The project asked for; null for all projects" },
           "runs": { "type": "integer", "description": "Finished runs in total" },
           "tickets": { "type": "integer", "description": "Different tickets they were for" },
           "seconds": { "type": "integer", "description": "Time they took in total" },
+          "tokens_sent": { "type": "integer", "description": "Tokens sent to the model in those runs" },
+          "tokens_received": { "type": "integer", "description": "Tokens the model wrote" },
+          "cost_usd": { "type": "number", "description": "What those runs cost in US dollars, as far as the coding tool knew the price (a local model counts as 0)" },
+          "models": { "type": "array", "description": "The same sums per model and coding tool, the most expensive first", "items": { "type": "object", "properties": { "model": { "type": "string" }, "tool": { "type": "string" }, "runs": { "type": "integer" }, "seconds": { "type": "integer" }, "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } },
           "steps": {
             "type": "array",
             "items": {
@@ -1550,6 +1611,9 @@
                 "seconds": { "type": "integer" },
                 "average_seconds": { "type": "integer" },
                 "longest_seconds": { "type": "integer" },
+                "tokens_sent": { "type": "integer" },
+                "tokens_received": { "type": "integer" },
+                "cost_usd": { "type": "number" },
                 "done": { "type": "integer", "description": "Runs that completed the step" },
                 "sent_back": { "type": "integer", "description": "Runs in which this step sent the ticket back" },
                 "question": { "type": "integer", "description": "Runs that ended with a question to the human" },
@@ -1602,6 +1666,9 @@
           "agent": { "type": "string", "description": "Name of the agent that did the run (the harness's AGENT_NAME). Empty for runs recorded before version 1.24" },
           "model": { "type": "string", "description": "The model the run was given: the local server's model, else the model from the settings. Empty if it comes from the host's .env, or was not recorded" },
           "tool": { "type": "string", "description": "The coding tool the run was done with: aider, claude or custom. Empty for a test step, and for runs recorded before version 1.26" },
+          "tokens_sent": { "type": ["integer", "null"], "description": "Tokens sent to the model in this run; null if the coding tool reported none (a test step, or a run from before version 1.27)" },
+          "tokens_received": { "type": ["integer", "null"], "description": "Tokens the model wrote in this run" },
+          "cost_usd": { "type": ["number", "null"], "description": "What the run cost in US dollars; null if the price is not known (a local model)" },
           "slot": { "type": "integer", "description": "Which of the harness containers did the run: 0 is the first (botthebuilder-harness), 1 the second (botthebuilder-harness-2) and so on. Always 0 unless several tickets are worked on at a time" },
           "started_at": { "type": "string", "format": "date-time" },
           "ended_at": { "type": ["string", "null"], "format": "date-time", "description": "null while the run is still going" },
@@ -1695,6 +1762,10 @@
           "aider_args": { "type": "string", "maxLength": 2000, "description": "One line of extra arguments" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "The coding tool for pipeline steps that name none (see PipelineStep.tool). Default aider" },
           "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "budget_ticket_usd": { "type": "number", "minimum": 0, "description": "Budget per ticket in US dollars: what the harness runs of one ticket may cost from the moment it is taken until it is handed over. When a run ends and the ticket has reached it, the ticket is put on hold. 0 (default): no limit" },
+          "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
+          "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
+          "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
           "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets to work on at the same time; at most max_parallel_limit (422 otherwise). Lowering it stops nothing that is running" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether attached images are given to the model; see the same field in the answer" },
           "merge_on_done": { "type": "boolean", "description": "Merge an item's branch into the base branch when it is moved to Done" },

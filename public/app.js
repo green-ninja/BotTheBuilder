@@ -158,6 +158,9 @@ function card(item, isNext) {
   if (item.attachment_count > 0) {
     meta.append(el('span', { className: 'badge files', textContent: `${item.attachment_count} file${item.attachment_count === 1 ? '' : 's'}`, title: 'Images or videos are attached to this ticket' }));
   }
+  if (item.hold_reason) {
+    meta.append(el('span', { className: 'badge question', textContent: 'on hold', title: `The harness has set this ticket aside. ${item.hold_reason} Open the ticket and press Resume to let it go on.` }));
+  }
   if (item.question_at) {
     meta.append(el('span', { className: 'badge question', textContent: 'needs your answer', title: 'The agent asked a question about this ticket and waits for your answer. Open the ticket and reply in a comment.' }));
   }
@@ -546,7 +549,11 @@ function renderPanel(detail) {
   $('#runs-box').hidden = runs.length === 0;
   const ended = runs.filter((run) => run.seconds !== null);
   const sentBack = runs.filter((run) => run.outcome === 'sent_back').length;
-  $('#runs-summary').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}, ${formatDuration(ended.reduce((sum, run) => sum + run.seconds, 0))} in total${sentBack ? `, sent back ${sentBack}×` : ''}.`;
+  const spent = detail.spend?.total;
+  $('#runs-summary').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}, ${formatDuration(ended.reduce((sum, run) => sum + run.seconds, 0))} in total${sentBack ? `, sent back ${sentBack}×` : ''}${spent ? formatUsage(spent, ', ') : ''}.`;
+  // On hold: the harness has set the ticket aside until the human says to go on.
+  $('#hold-note').hidden = !detail.hold_reason || archived;
+  $('#hold-text').textContent = detail.hold_reason ? `This ticket is on hold. ${detail.hold_reason} The harness works on other tickets meanwhile.` : '';
   if (JSON.stringify(previous?.runs) !== JSON.stringify(runs)) $('#runs').replaceChildren(...runs.map((run) => runRow(detail.id, run)));
 
   if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
@@ -701,6 +708,24 @@ function runTitle(run) {
   return `Step ${run.step + 1}${run.step_name ? `: ${run.step_name}` : ''}`;
 }
 
+/** A number of tokens in short: 950, 4.2k, 1.3M. */
+function formatTokens(count) {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  return count >= 1000 ? `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k` : String(count);
+}
+
+/** An amount of money: two decimals, more for amounts under a cent. */
+function formatCost(usd) {
+  return `$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+}
+
+/** What a run, or a number of runs, used: "12k tokens, $0.42", with `lead` in front; '' if nothing was reported. */
+function formatUsage(used, lead = '') {
+  const tokens = (used.tokens_sent ?? 0) + (used.tokens_received ?? 0);
+  const parts = [tokens > 0 ? `${formatTokens(tokens)} tokens` : '', used.cost_usd ? formatCost(used.cost_usd) : ''].filter(Boolean);
+  return parts.length ? lead + parts.join(', ') : '';
+}
+
 /** Who did a run: "by aider (Claude Code, model name)", as far as it was recorded. The tool is named when it is not Aider. */
 function runBy(run) {
   if (!run.agent) return '';
@@ -716,7 +741,7 @@ function runRow(itemId, run) {
     'li',
     { className: run.outcome === 'failed' ? 'failed' : '' },
     el('span', { className: 'run-step', textContent: runTitle(run) }),
-    el('span', { className: 'run-meta', textContent: [formatTime(run.started_at), run.seconds === null ? '' : formatDuration(run.seconds), outcome, runBy(run)].filter(Boolean).join(' · ') }),
+    el('span', { className: 'run-meta', textContent: [formatTime(run.started_at), run.seconds === null ? '' : formatDuration(run.seconds), outcome, formatUsage(run), runBy(run)].filter(Boolean).join(' · ') }),
   );
   if (run.has_log) {
     const button = el('button', { type: 'button', textContent: 'Log', title: 'What this run printed' });
@@ -894,7 +919,13 @@ function harnessNotice(harness) {
   const asked = harness.questions ?? [];
   const names = asked.map((ticket) => `#${ticket.id}${ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : ''}`).join(', ');
   const questions = asked.length === 0 ? '' : `${asked.length === 1 ? 'A ticket is' : `${asked.length} tickets are`} waiting for your answer to a question: ${names}. Open ${asked.length === 1 ? 'it' : 'each'} and reply in a comment.`;
-  return [harnessTrouble(harness), questions].filter(Boolean).join(' ');
+  // So are tickets the harness has put on hold.
+  const held = harness.holds ?? [];
+  const holds =
+    held.length === 0
+      ? ''
+      : `${held.length === 1 ? 'A ticket is' : `${held.length} tickets are`} on hold: ${held.map((ticket) => `#${ticket.id}${ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : ''}`).join(', ')}. ${held.length === 1 ? held[0].reason : ''} Open ${held.length === 1 ? 'it' : 'each'} and press Resume to let it go on.`;
+  return [harnessTrouble(harness), questions, holds].filter(Boolean).join(' ');
 }
 
 function harnessTrouble(harness) {
@@ -1189,7 +1220,7 @@ async function showStats() {
   $('#stats-summary').textContent =
     stats.runs === 0
       ? `The harness has not finished a run${where} yet.`
-      : `${stats.runs} harness run${stats.runs === 1 ? '' : 's'}${where} on ${stats.tickets} ticket${stats.tickets === 1 ? '' : 's'}, ${formatDuration(stats.seconds)} in total.`;
+      : `${stats.runs} harness run${stats.runs === 1 ? '' : 's'}${where} on ${stats.tickets} ticket${stats.tickets === 1 ? '' : 's'}, ${formatDuration(stats.seconds)} in total${formatUsage(stats, ', ')}.`;
   const cell = (value) => el('td', { textContent: String(value) });
   $('#stats-table tbody').replaceChildren(
     ...stats.steps.map((step) =>
@@ -1206,9 +1237,26 @@ async function showStats() {
         cell(step.sent_back),
         cell(step.question),
         cell(step.failed),
+        cell(formatTokens(step.tokens_sent + step.tokens_received)),
+        cell(step.cost_usd ? formatCost(step.cost_usd) : ''),
       ),
     ),
   );
+  $('#stats-models tbody').replaceChildren(
+    ...stats.models.map((model) =>
+      el(
+        'tr',
+        {},
+        el('th', { scope: 'row', textContent: [model.model || '(not recorded)', model.tool && model.tool !== 'aider' ? (TOOL_LABELS[model.tool] ?? model.tool).split(' (')[0] : ''].filter(Boolean).join(', ') }),
+        cell(model.runs),
+        cell(formatDuration(model.seconds)),
+        cell(formatTokens(model.tokens_sent)),
+        cell(formatTokens(model.tokens_received)),
+        cell(model.cost_usd ? formatCost(model.cost_usd) : ''),
+      ),
+    ),
+  );
+  $('#stats-models').hidden = stats.models.length === 0;
   $('#stats-table').hidden = stats.runs === 0;
   $('#stats-dialog').showModal();
   return undefined;
@@ -1220,7 +1268,7 @@ const settingsDialog = $('#settings-dialog');
 let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
-const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args'];
+const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens'];
 
 
 /** One sentence on what was found at the local LLM address in the saved settings. */
@@ -1258,6 +1306,10 @@ function renderSettings(config, { full }) {
       ? `Your LLM server says the model ${config.llm.model} ${config.llm.vision ? 'accepts images, so "automatic" shows them to it' : 'does not accept images, so "automatic" leaves them out'}. Videos are never passed on: Aider cannot send them.`
       : 'Whether the model accepts images is known once the LLM server answers. Videos are never passed on: Aider cannot send them.';
 
+  $('#settings-budget-hint').textContent =
+    'Per ticket: what the work on one ticket may use from the moment the harness takes it until it hands it over. A ticket that reaches it is put on hold after the step it is on; ' +
+    'Resume in the ticket allows the same amount once more. Per 24 hours: what all tickets together may use; once reached, nothing new is started until earlier runs are more than 24 hours old. ' +
+    'Dollars only count for models whose price the coding tool knows; for a model on your own computer use the token limits.';
   savedLlmUrl = config.llm_url;
   const llmStatus = describeLlm(config);
   $('#settings-llm-status').textContent = llmStatus.text;
@@ -1660,6 +1712,10 @@ settingsForm.addEventListener('submit', async (event) => {
       tool: fields.tool.value,
       timeout_minutes: Number(fields.timeout_minutes.value),
       max_parallel: Number(fields.max_parallel.value),
+      budget_ticket_usd: Number(fields.budget_ticket_usd.value),
+      budget_ticket_tokens: Number(fields.budget_ticket_tokens.value),
+      budget_day_usd: Number(fields.budget_day_usd.value),
+      budget_day_tokens: Number(fields.budget_day_tokens.value),
       base_branch: fields.base_branch.value,
       read_files: fields.read_files.value,
       aider_args: fields.aider_args.value,
@@ -1704,6 +1760,16 @@ $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 $('#logs-slot').addEventListener('change', showHarnessLog);
+$('#hold-resume').addEventListener('click', async () => {
+  if (!open?.id) return;
+  try {
+    await api('POST', `/api/items/${open.id}/resume`);
+    toast('The ticket is off hold. The harness goes on with it when it has room.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
 
 $('#harness-notice-close').addEventListener('click', dismissNotice);
 $('#filters-toggle').addEventListener('click', toggleFilters);

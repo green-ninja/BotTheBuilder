@@ -280,6 +280,7 @@ The other fields are optional:
 | --- | --- |
 | Coding tool | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
 | Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
+| Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
 | Tickets worked on at the same time | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
 | Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
 | Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
@@ -619,6 +620,36 @@ can take many minutes. Two places show what the steps cost:
   check step that takes ten minutes and has never sent anything back may not
   be worth keeping; a step that fails often needs better instructions or a
   longer time limit.
+
+### What it costs, and budgets
+
+Each run of the harness notes how many tokens it sent to the model and got
+back and, for a model with a price, what that cost.
+
+- In a ticket, every line under **Harness runs** ends with what that run
+  used, and the line above the list sums the ticket up.
+- **Pipeline**, **Timings** shows tokens and cost per step, and in a second
+  table per model. That is where you see what the review step costs you, or
+  whether the expensive model is worth it.
+- A model on your own computer costs nothing here; you see tokens only.
+
+To keep the cost in bounds, open **Settings** and fill in **Budgets**:
+
+- **Per ticket:** when a ticket has used this much since the harness took it,
+  it is put **on hold** after the step it is on. The card gets an "on hold"
+  badge, a comment says what was used, the yellow line names the ticket, and
+  the harness goes on with other tickets. Open the ticket and press
+  **Resume** to allow the same amount once more, or move the ticket yourself
+  (back to To Do with new guidance, say; it then starts with a fresh budget).
+- **Per 24 hours:** when all tickets together have used this much within the
+  last 24 hours, the harness starts nothing new, and **Start** does not
+  either. The yellow line says so. It goes on by itself as the earlier runs
+  get older than 24 hours; to go on at once, raise the budget.
+- Use the dollar fields for hosted models and the token fields for a model on
+  your own computer. You can fill in both; whichever is reached first counts.
+- A run that is under way is never cut off for the budget: the check happens
+  when a run has ended, so a budget can be overshot by one step. The **time
+  limit per step** is what cuts a single step off.
 
 ### Tips
 

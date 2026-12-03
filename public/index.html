@@ -161,6 +161,8 @@
       <section id="comments-box">
         <h3>Comments</h3>
         <ol id="comments" class="comments"></ol>
+        <p id="hold-note" class="docs skipped" hidden><span id="hold-text"></span>
+          <button type="button" id="hold-resume" title="Let the harness go on with this ticket. A ticket that used up its budget gets the same budget once more.">Resume</button></p>
         <p id="question-note" class="docs skipped" hidden>The agent is waiting for your answer. Its question is the
           last comment above. Write your answer here: the agent then carries on with this ticket.</p>
         <form id="comment-form">
@@ -260,6 +262,26 @@
         <input name="max_parallel" type="number" min="1" step="1" required>
       </label>
       <p id="settings-parallel-hint" class="hint"></p>
+      <fieldset class="budgets">
+        <legend>Budgets (0 = no limit)</legend>
+        <div class="row">
+          <label>Per ticket, US dollars
+            <input name="budget_ticket_usd" type="number" min="0" step="0.01" required>
+          </label>
+          <label>Per ticket, tokens
+            <input name="budget_ticket_tokens" type="number" min="0" step="1000" required>
+          </label>
+        </div>
+        <div class="row">
+          <label>Per 24 hours, US dollars
+            <input name="budget_day_usd" type="number" min="0" step="0.01" required>
+          </label>
+          <label>Per 24 hours, tokens
+            <input name="budget_day_tokens" type="number" min="0" step="1000" required>
+          </label>
+        </div>
+        <p id="settings-budget-hint" class="hint"></p>
+      </fieldset>
       <label>Images attached to tickets
         <select name="images">
           <option value="auto">Show them to the model if it can see images (automatic)</option>
@@ -387,19 +409,29 @@
   </dialog>
 
   <dialog id="stats-dialog">
-    <h2>Pipeline timings</h2>
+    <h2>Pipeline timings and cost</h2>
     <p id="stats-summary" class="hint"></p>
     <div class="table-scroll">
       <table id="stats-table" class="stats">
         <thead>
-          <tr><th>Step</th><th>Runs</th><th>Tickets</th><th>Total time</th><th>Average</th><th>Longest</th><th>Done</th><th>Sent back</th><th>Asked</th><th>Failed</th></tr>
+          <tr><th>Step</th><th>Runs</th><th>Tickets</th><th>Total time</th><th>Average</th><th>Longest</th><th>Done</th><th>Sent back</th><th>Asked</th><th>Failed</th><th>Tokens</th><th>Cost</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="table-scroll">
+      <table id="stats-models" class="stats">
+        <thead>
+          <tr><th>Model</th><th>Runs</th><th>Total time</th><th>Tokens sent</th><th>Tokens received</th><th>Cost</th></tr>
         </thead>
         <tbody></tbody>
       </table>
     </div>
     <p class="hint">Runs: how often the harness was started for the step. Tickets: for how many different tickets;
       more runs than tickets means the step was repeated. Sent back: runs in which this step found its requirements
-      unmet and sent the ticket back. Asked: runs that ended with a question to you.</p>
+      unmet and sent the ticket back. Asked: runs that ended with a question to you. Tokens: sent to the model and
+      received from it, together. Cost: as far as the coding tool knows the model's price; a model on your own
+      computer costs nothing here.</p>
     <div class="actions">
       <button type="button" id="stats-close" class="primary">Close</button>
     </div>

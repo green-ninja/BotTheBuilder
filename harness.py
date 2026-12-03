@@ -587,12 +587,58 @@ def run_process(command, name, stdin_text=None, show=None, env=None):
     return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
 
 
+# What the coding tool of this run has used so far: tokens sent to the model and received from it, and what
+# that cost in US dollars (None while no price has been reported, as with a local model).
+USAGE = {"tokens_sent": 0, "tokens_received": 0, "cost_usd": None}
+
+
+def token_count(text):
+    """A number of tokens as tools print it: "350", "4.2k", "1,234", "1.5M"."""
+    match = re.match(r"([\d.,]*\d)\s*([kKmM]?)", text.strip())
+    if not match:
+        return 0
+    try:
+        value = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return 0
+    return int(round(value * {"": 1, "k": 1000, "m": 1000000}[match.group(2).lower()]))
+
+
+def note_aider_usage(line):
+    """Adds up what Aider reports after each reply of the model.
+
+    The line reads "Tokens: 4.2k sent, 1.1k received. Cost: $0.02 message,
+    $0.05 session." (the cost only for a model whose price Aider knows; with
+    prompt caching there are also "cache write" and "cache hit" figures, which
+    were sent as well). The session cost is a running total, so the last one
+    counts.
+    """
+    if "Tokens:" in line:
+        for amount, what in re.findall(r"(\d[\d.,]*[kKmM]?) (sent|received|cache write|cache hit)", line.split("Tokens:", 1)[1]):
+            USAGE["tokens_received" if what == "received" else "tokens_sent"] += token_count(amount)
+        session = re.search(r"\$([\d,]*\.?\d+) session", line)
+        if session:
+            USAGE["cost_usd"] = float(session.group(1).replace(",", ""))
+    return line
+
+
+def report_usage(item_id):
+    """Tells BotTheBuilder what this run used, so that it is kept with the run and counted against the budgets."""
+    if not USAGE["tokens_sent"] and not USAGE["tokens_received"] and USAGE["cost_usd"] is None:
+        return
+    status, _ = api("POST", "/items/%d/usage" % item_id, USAGE)
+    if status != 200:
+        log("the usage of this run could not be reported (HTTP %s)" % status)
+    cost = "" if USAGE["cost_usd"] is None else ", $%.4f" % USAGE["cost_usd"]
+    log("this run used %d tokens sent, %d received%s" % (USAGE["tokens_sent"], USAGE["tokens_received"], cost))
+
+
 def run_aider(prompt, kind, conflicts=(), images=(), model=""):
     """Runs Aider for one step. Returns (exit code or None, last output lines, reason it was stopped or None, the model's answer)."""
     prompt_file = os.path.join(WORK_DIR, "prompt.md")
     with open(prompt_file, "w", encoding="utf-8") as handle:
         handle.write(prompt)
-    code, output, stopped = run_process(aider_command(prompt_file, kind, conflicts, images, model), "Aider")
+    code, output, stopped = run_process(aider_command(prompt_file, kind, conflicts, images, model), "Aider", show=note_aider_usage)
     return code, output, stopped, written_answer()
 
 
@@ -601,13 +647,12 @@ class ClaudeStream:
 
     Each line becomes readable text for the log: what the model wrote, and
     which tool it used. The last object, of type "result", carries the final
-    answer, which is the result of the step, and what the run cost.
+    answer, which is the result of the step, and what the run used (noted in USAGE).
     """
 
     def __init__(self):
         self.answer = ""
         self.error = None
-        self.usage = None  # (tokens sent, tokens received, cost in USD or None), once the run has ended
 
     def show(self, raw):
         event = parse_json(raw.strip())
@@ -628,8 +673,10 @@ class ClaudeStream:
                 # A run that failed carries no answer: it says what went wrong under "errors", and how under "subtype".
                 self.error = "; ".join(str(entry) for entry in event.get("errors") or []) or self.answer or str(event.get("subtype") or "error")
             usage = event.get("usage") or {}
-            sent = sum(usage.get(name) or 0 for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-            self.usage = (sent, usage.get("output_tokens") or 0, event.get("total_cost_usd"))
+            USAGE["tokens_sent"] += sum(usage.get(name) or 0 for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            USAGE["tokens_received"] += usage.get("output_tokens") or 0
+            if isinstance(event.get("total_cost_usd"), (int, float)):
+                USAGE["cost_usd"] = (USAGE["cost_usd"] or 0) + event["total_cost_usd"]
             return "[result: %s, %s turn(s)]" % (event.get("subtype") or "done", event.get("num_turns", "?"))
         return None  # system and tool-result events are not worth a log line
 
@@ -668,7 +715,9 @@ def run_custom(prompt, kind, model=""):
     The command gets the prompt on standard input and in the file named by
     HARNESS_PROMPT_FILE, and is told the kind of step and the model. Its
     answer is what it writes to the file named by HARNESS_ANSWER_FILE or, if
-    it writes none, everything it printed.
+    it writes none, everything it printed. If it writes a JSON object with
+    tokens_sent, tokens_received and optionally cost_usd to the file named by
+    HARNESS_USAGE_FILE, that is taken as what the run used.
     """
     if not AGENT_CMD:
         raise ConfigError('The coding tool "custom" needs the command to run: set HARNESS_AGENT_CMD in .env on this machine.')
@@ -677,7 +726,10 @@ def run_custom(prompt, kind, model=""):
         handle.write(prompt)
     if os.path.exists(ANSWER_FILE):
         os.remove(ANSWER_FILE)
-    env = dict(os.environ, HARNESS_STEP_KIND=kind, HARNESS_STEP_MODEL=model or os.environ.get("AIDER_MODEL", ""), HARNESS_PROMPT_FILE=prompt_file, HARNESS_ANSWER_FILE=ANSWER_FILE)
+    usage_file = os.path.join(WORK_DIR, "usage.json")
+    env = dict(
+        os.environ, HARNESS_STEP_KIND=kind, HARNESS_STEP_MODEL=model or os.environ.get("AIDER_MODEL", ""), HARNESS_PROMPT_FILE=prompt_file, HARNESS_ANSWER_FILE=ANSWER_FILE, HARNESS_USAGE_FILE=usage_file
+    )
     printed = []
 
     def show(raw):
@@ -685,6 +737,15 @@ def run_custom(prompt, kind, model=""):
         return raw
 
     code, output, stopped = run_process(AGENT_CMD, "The agent command", stdin_text=prompt, show=show, env=env)
+    try:
+        with open(usage_file, encoding="utf-8") as handle:
+            used = json.load(handle)
+        USAGE["tokens_sent"] += max(0, int(used.get("tokens_sent") or 0))
+        USAGE["tokens_received"] += max(0, int(used.get("tokens_received") or 0))
+        if isinstance(used.get("cost_usd"), (int, float)) and used["cost_usd"] >= 0:
+            USAGE["cost_usd"] = (USAGE["cost_usd"] or 0) + used["cost_usd"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # the command reported no usage
     try:
         with open(ANSWER_FILE, encoding="utf-8", errors="replace") as handle:
             answer = handle.read()
@@ -879,7 +940,10 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             merged = git("rev-parse", "HEAD")
             images, unseen = fetch_attachments(item)
             tool_name = TOOL_NAMES[step_tool(step)]
-            code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
+            try:
+                code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
+            finally:
+                report_usage(item_id)  # also when the step failed or was stopped: it was used all the same
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
