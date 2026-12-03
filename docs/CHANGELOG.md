@@ -3,6 +3,29 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) A features section at the top of the README
+
+Requested directly by the human, so there is no ticket id: "add a features
+section near the top that highlights marketing-style what this product allows
+you to do".
+
+What changed:
+
+- `README.md` has a new section "Features" right after the introduction: what
+  the product lets you do, in four groups (hands-off work, models and budget,
+  review, staying in charge). It describes what exists; every point is
+  explained further down in the same file.
+- The list of rules that used to follow the introduction is now under its own
+  heading, "How it works".
+- The human put a screenshot of the board above the title (on GitHub). The
+  test that checks the product's name in the README now allows a picture
+  before the first heading.
+- No change to the code or the API.
+
+Files touched:
+
+- `README.md`, `docs/CHANGELOG.md`, `test/server.test.js`
+
 ## 2026-12-03 · (no ticket id) A download cache per project
 
 Requested directly by the human ("Implement all of the suggestions one by

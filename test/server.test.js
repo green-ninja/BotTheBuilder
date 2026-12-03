@@ -1743,7 +1743,9 @@ test('the product is called BotTheBuilder everywhere: in the board, the API refe
   assert.match(read('public/docs.html'), /<title>BotTheBuilder API<\/title>/);
   assert.equal(JSON.parse(read('openapi.json')).info.title, 'BotTheBuilder API');
   assert.equal(JSON.parse(read('package.json')).name, 'botthebuilder');
-  assert.match(read('README.md'), /^# BotTheBuilder\n/);
+  // The README's first heading is the product's name. A picture of the board may come before it.
+  assert.match(read('README.md'), /^(<img [^\n]*\/>\n\n)?# BotTheBuilder\n/);
+  assert.equal(read('README.md').match(/^#+ .*$/m)[0], '# BotTheBuilder');
   assert.match(read('AGENT_API.md'), /http:\/\/botthebuilder:8000/);
 
   // The former name ("PM Tool") and the identifiers derived from it are gone. They may still be named where an

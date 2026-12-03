@@ -10,6 +10,63 @@ review through a small HTTP API. The workflow rules are enforced by the server.
 There are no users and no cloud. One board, one SQLite file, and one key
 that unlocks the board in your browser.
 
+## Features
+
+**Turn a backlog into reviewed code while you do something else.** Write
+tickets, drag them to To Do, and come back to finished work waiting in Review:
+planned, written, reviewed and checked before it ever reaches you.
+
+### Hands-off, from idea to review
+
+- **Start from a goal, not a ticket.** Describe what you want. The agent reads
+  your project and proposes the tickets for it, in the order they need doing.
+- **A pipeline you design.** Plan, code, review, fix, QA: your steps, your
+  instructions. A step that is not satisfied sends the work back until it is.
+- **Several tickets at once.** One at a time by default. Turn it up and
+  tickets are worked on side by side, each in its own container and branch.
+- **Built to run overnight.** A ticket that fails is set aside and the rest
+  carry on. Provider hiccups are retried by themselves. You get a message
+  when something needs you, and not before.
+
+### Your models, your budget
+
+- **Local or hosted, your choice.** Point it at llama.cpp, Ollama or LM Studio
+  and your code stays on your machine, or use a hosted model with your own
+  key.
+- **The right model for each step.** Plan with a cheap one, write the code
+  with a strong one, have a third review it. Aider is built in; Claude Code or
+  an agent of your own can be plugged in per step.
+- **Know what it costs, and cap it.** Tokens and cost for every run, step and
+  model, with budgets per ticket and per day that stop the spending instead
+  of just reporting it.
+
+### Review that respects your time
+
+- **See the change, not only the diff.** Screenshot steps start your app and
+  attach pictures of the result to the ticket.
+- **Checks, not opinions.** Test steps run your own test suite and send
+  failures back to the agent until they pass.
+- **Point at the line.** Click a line of the diff, say what is wrong, reject.
+  The agent gets the file, the line and your note.
+- **It learns from you.** Turn a rejection into a lesson, and every later
+  ticket of that project is done with it in mind.
+- **Compare models on real work.** Replay a ticket with another model or tool
+  and see time, cost and rework side by side.
+- **GitHub, if you want it.** Pull requests opened for you, failing checks and
+  review comments handed back to the agent, issues imported as tickets.
+
+### You stay in charge
+
+- **Nothing ships without you.** Only you create tickets and approve work.
+  The board is locked with a key the agent is never given.
+- **A fresh container for every step.** Nothing carries over from one step or
+  ticket to the next, and your working folder is not touched until you
+  approve.
+- **Local first.** One `docker compose up`, one SQLite file, no accounts, no
+  cloud service in between.
+
+## How it works
+
 Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 
 - The human may make any move. Rejecting (Review -> To Do) requires a comment.
