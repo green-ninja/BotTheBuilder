@@ -214,6 +214,7 @@
       <label id="move-comment-field">What needs to change? The agent reads this comment.
         <textarea name="comment" rows="5"></textarea>
       </label>
+      <p id="move-notes" class="hint" hidden></p>
       <label id="move-restart-field">Start again from
         <select name="restart"></select>
       </label>
@@ -563,8 +564,10 @@
   <dialog id="diff-dialog">
     <h2 id="diff-heading">Changes</h2>
     <p id="diff-status" class="hint"></p>
+    <p id="diff-notes-status" class="hint"></p>
     <pre id="diff-text" class="logs patch" tabindex="0"></pre>
     <div class="actions">
+      <button type="button" id="diff-reject" hidden>Reject with these notes…</button>
       <button type="button" id="diff-close" class="primary">Close</button>
     </div>
   </dialog>

@@ -10,10 +10,11 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
+import { parsePatch } from '../public/diff.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -5662,6 +5663,118 @@ test('a ticket can be replayed with another model or coding tool, and the result
   assert.equal(compared.length, 4, 'every replay of the original is in the comparison');
   assert.deepEqual((await human('GET', `/api/items/${original}/compare`)).data.map((entry) => entry.id), compared.map((entry) => entry.id), 'from whichever of them it is asked');
   assert.equal((await human('GET', '/api/items/999/compare')).status, 404);
+});
+
+test('the human can note things on single lines of a ticket\'s changes; a rejection sends the notes to the agent', async (t) => {
+  // The diff viewer knows which file and line every line of a diff is.
+  const patch = [
+    'diff --git a/src/export.js b/src/export.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/export.js',
+    '+++ b/src/export.js',
+    '@@ -10,4 +10,5 @@ export function toCsv(items) {',
+    '   const rows = [];',
+    '-  for (const item of items) rows.push(item.title);',
+    '+  for (const item of items) {',
+    '+    rows.push(item.title + "," + item.status);',
+    '+  }',
+    '   return rows.join("\\n");',
+    'diff --git a/docs/NOTES.md b/docs/NOTES.md',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/docs/NOTES.md',
+    '@@ -0,0 +1,2 @@',
+    '+# Notes',
+    '+--- not a file header, a line of the new file',
+    '',
+  ].join('\n');
+  const parsed = parsePatch(patch);
+  assert.equal(parsed.length, patch.split('\n').length, 'one entry per line');
+  assert.deepEqual(
+    parsed.filter((line) => line.path).map((line) => [line.kind, line.path, line.side, line.line]),
+    [
+      ['ctx', 'src/export.js', 'new', 10],
+      ['del', 'src/export.js', 'old', 11],
+      ['add', 'src/export.js', 'new', 11],
+      ['add', 'src/export.js', 'new', 12],
+      ['add', 'src/export.js', 'new', 13],
+      ['ctx', 'src/export.js', 'new', 14],
+      ['add', 'docs/NOTES.md', 'new', 1],
+      ['add', 'docs/NOTES.md', 'new', 2],
+    ],
+  );
+  assert.deepEqual(parsed.slice(0, 5).map((line) => line.kind), ['file', 'file', 'file', 'file', 'hunk']);
+  assert.deepEqual([parsePatch('').length, parsePatch(undefined).length, parsePatch('Binary files a/x.png and b/x.png differ')[0].kind], [1, 1, 'file']);
+
+  const { human, agent, itemIn } = await start(t);
+  const id = await itemIn('To Do', { title: 'Export' });
+  const note = (fields) => human('POST', `/api/items/${id}/notes`, fields);
+  const first = { path: 'src/export.js', line: 12, body: 'Quote the title: it can contain a comma.', quote: '+    rows.push(item.title + "," + item.status);' };
+  assert.equal((await note(first)).status, 409, 'there is nothing to review yet');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+
+  for (const bad of [{ ...first, path: '' }, { ...first, line: 0 }, { ...first, line: '12' }, { ...first, side: 'left' }, { ...first, body: ' ' }, { ...first, path: 'a\nb' }]) {
+    assert.equal((await note(bad)).status, 422, JSON.stringify(bad).slice(0, 60));
+  }
+  const made = await note(first);
+  assert.deepEqual([made.status, made.data.path, made.data.line, made.data.side, made.data.body], [201, 'src/export.js', 12, 'new', first.body]);
+  await note({ path: 'src/export.js', line: 11, side: 'old', body: 'Why was this removed?\nIt was shorter.', quote: '-  for (const item of items) rows.push(item.title);' });
+  const third = (await note({ path: 'docs/NOTES.md', line: 1, body: 'Delete this file.' })).data;
+  const mistake = (await note({ path: 'README.md', line: 3, body: 'Never mind.' })).data;
+  assert.equal((await human('DELETE', `/api/items/${id}/notes/${mistake.id}`)).status, 204);
+  assert.equal((await human('DELETE', `/api/items/${id}/notes/${mistake.id}`)).status, 404);
+  // They are kept with the ticket, in the order of the files and lines, until they are sent. They are the human's own.
+  const kept = (await human('GET', `/api/items/${id}`)).data.notes;
+  assert.deepEqual(kept.map((entry) => [entry.path, entry.line, entry.side]), [['docs/NOTES.md', 1, 'new'], ['src/export.js', 11, 'old'], ['src/export.js', 12, 'new']]);
+  assert.equal((await agent('GET', `/items/${id}`)).data.notes, undefined, 'the agent is not shown drafts');
+  assert.equal(third.quote, '');
+
+  // Rejecting sends them: they are the rejection, with or without further words.
+  const rejected = await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+  assert.equal(rejected.status, 200, 'the notes are comment enough');
+  const comments = (await human('GET', `/api/items/${id}`)).data;
+  assert.equal(
+    comments.comments.at(-1).body,
+    [
+      '**Notes on the changes** (3), each on the line it is about:',
+      '',
+      '- `docs/NOTES.md:1`',
+      '  Delete this file.',
+      '- `src/export.js:11` (a line that was removed)',
+      '  > -  for (const item of items) rows.push(item.title);',
+      '  Why was this removed?',
+      '  It was shorter.',
+      '- `src/export.js:12`',
+      '  > +    rows.push(item.title + "," + item.status);',
+      '  Quote the title: it can contain a comma.',
+    ].join('\n'),
+  );
+  assert.equal(comments.comments.at(-1).author, 'human');
+  assert.deepEqual(comments.notes, [], 'and are gone from the ticket once sent');
+  assert.equal(notesText([]), '');
+  // The agent reads them like any rejection comment.
+  assert.match((await agent('GET', `/items/${id}`)).data.comments.at(-1).body, /src\/export\.js:12/);
+
+  // With words of the human's own, those come first. Without notes a rejection still needs a comment.
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  assert.equal((await human('POST', `/api/items/${id}/move`, { status: 'To Do' })).status, 409);
+  await note({ path: 'a.js', line: 1, body: 'One more.' });
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Closer, but:' });
+  assert.match((await human('GET', `/api/items/${id}`)).data.comments.at(-1).body, /^Closer, but:\n\n\*\*Notes on the changes\*\* \(1\)/);
+  // Notes of a review that ends in approval are dropped, not sent later.
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  await note({ path: 'a.js', line: 2, body: 'A nit I can live with.' });
+  await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+  assert.deepEqual((await human('GET', `/api/items/${id}`)).data.notes, []);
+  // There is a limit to how many can wait.
+  const other = await itemIn('To Do');
+  await agent('POST', `/items/${other}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${other}/review`, GOOD_REVIEW);
+  for (let n = 1; n <= 50; n++) assert.equal((await human('POST', `/api/items/${other}/notes`, { path: 'a.js', line: n, body: 'x' })).status, 201);
+  assert.equal((await human('POST', `/api/items/${other}/notes`, { path: 'a.js', line: 51, body: 'x' })).status, 409);
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {

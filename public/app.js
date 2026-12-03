@@ -2,6 +2,7 @@
 // innerHTML), because titles, comments and file names may come from an agent.
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
+import { parsePatch } from './diff.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
 
@@ -401,8 +402,12 @@ function ask(mode, item) {
   );
   $('#move-restart-field').hidden = !reject || !harnessConfigured || pipelineSteps.length < 2;
   $('#move-lesson-field').hidden = !reject;
+  // Notes the human made on lines of the changes go with a rejection, and are comment enough.
+  const noted = reject && open?.id === item.id ? (open.detail?.notes ?? []).length : 0;
+  $('#move-notes').hidden = noted === 0;
+  $('#move-notes').textContent = noted === 0 ? '' : `Your ${noted} note${noted === 1 ? '' : 's'} on lines of the changes ${noted === 1 ? 'is' : 'are'} sent with this rejection, after the comment. With notes, the comment can be left empty.`;
   $('#move-check-field').hidden = reject;
-  moveForm.elements.comment.required = reject;
+  moveForm.elements.comment.required = reject && noted === 0;
   moveForm.elements.checked.required = !reject;
   $('#move-confirm').textContent = reject ? 'Reject' : 'Move to Done';
   moveDialog.returnValue = '';
@@ -833,26 +838,102 @@ async function loadChanges() {
 }
 
 /** One line of a patch, coloured by what it is. Text only: file content may come from an agent. */
-function patchLine(line) {
-  let kind = '';
-  if (line.startsWith('diff --git ')) kind = 'file';
-  else if (line.startsWith('@@')) kind = 'hunk';
-  else if (line.startsWith('+') && !line.startsWith('+++')) kind = 'add';
-  else if (line.startsWith('-') && !line.startsWith('---')) kind = 'del';
-  return el('span', { className: kind, textContent: line === '' ? ' ' : line });
+/** One line of the diff. A line of a file (added, removed or unchanged) can be clicked to note something on it. */
+function patchLine(entry, notable) {
+  const node = el('span', { className: { file: 'file', hunk: 'hunk', add: 'add', del: 'del' }[entry.kind] ?? '', textContent: entry.text === '' ? ' ' : entry.text });
+  if (notable && entry.path) {
+    node.classList.add('notable');
+    node.title = `Click to note something on ${entry.path}:${entry.line}`;
+    node.tabIndex = 0;
+    const start = () => writeNote(node, entry);
+    node.addEventListener('click', start);
+    node.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') start();
+    });
+  }
+  return node;
 }
 
-function showDiff() {
+/** A note of the human's, shown under the line it is about. */
+function noteRow(note) {
+  const remove = el('button', { type: 'button', textContent: 'Remove' });
+  remove.addEventListener('click', async () => {
+    try {
+      await api('DELETE', `/api/items/${note.item_id}/notes/${note.id}`);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    await refreshPanel();
+    showDiff({ keepPlace: true });
+  });
+  return el('span', { className: 'note' }, el('span', { className: 'note-text', textContent: note.body }), remove);
+}
+
+/** Opens a field under a line of the diff for a note on that line. */
+function writeNote(lineNode, entry) {
+  if (lineNode.nextSibling?.classList?.contains('note-form')) return lineNode.nextSibling.querySelector('input').focus();
+  const input = el('input', { maxLength: 2000, placeholder: `What should change on ${entry.path}:${entry.line}?`, autocomplete: 'off' });
+  const save = el('button', { type: 'button', className: 'primary', textContent: 'Add note' });
+  const cancel = el('button', { type: 'button', textContent: 'Cancel' });
+  const form = el('span', { className: 'note note-form' }, input, save, cancel);
+  const submit = async () => {
+    if (!input.value.trim()) return;
+    try {
+      await api('POST', `/api/items/${open.id}/notes`, { path: entry.path, line: entry.line, side: entry.side, quote: entry.text, body: input.value.trim() });
+    } catch (err) {
+      return toast(err.message, 'error');
+    }
+    await refreshPanel();
+    return showDiff({ keepPlace: true });
+  };
+  save.addEventListener('click', submit);
+  cancel.addEventListener('click', () => form.remove());
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      submit();
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      event.preventDefault();
+      form.remove();
+    }
+  });
+  lineNode.after(form);
+  return input.focus();
+}
+
+/** Shows the diff of the open ticket. While the ticket is in Review, lines can be clicked to note something on them. */
+function showDiff({ keepPlace = false } = {}) {
   const changes = open?.changes;
   if (!changes?.found) return;
+  const reviewing = open.detail?.status === 'Review' && !open.detail?.archived_at;
+  const notes = open.detail?.notes ?? [];
   $('#diff-heading').textContent = `Changes of #${open.id}`;
   $('#diff-status').textContent = `${changes.branch} compared with ${changes.base}${changes.repo ? `, in ${changes.repo}` : ''}.${changes.truncated ? ' The diff is long and was cut off; see the rest with git in the project folder.' : ''}`;
+  $('#diff-notes-status').textContent = !reviewing
+    ? ''
+    : notes.length === 0
+      ? 'Click a line to note what should change there. Your notes are sent to the agent when you reject the ticket.'
+      : `${notes.length} note${notes.length === 1 ? '' : 's'} so far. ${notes.length === 1 ? 'It is' : 'They are'} sent to the agent, each with its line, when you reject the ticket.`;
+  $('#diff-reject').hidden = !reviewing || notes.length === 0;
   const text = $('#diff-text');
+  const place = text.scrollTop;
   const lines = document.createDocumentFragment();
-  for (const line of changes.patch.split('\n')) lines.append(patchLine(line));
+  const shown = new Set();
+  for (const entry of parsePatch(changes.patch)) {
+    lines.append(patchLine(entry, reviewing));
+    if (!entry.path) continue;
+    for (const note of notes.filter((candidate) => candidate.path === entry.path && candidate.line === entry.line && candidate.side === entry.side)) {
+      lines.append(noteRow(note));
+      shown.add(note.id);
+    }
+  }
+  // A note whose line is not in the diff any more (the diff was cut off, or has changed since) is still shown.
+  for (const note of notes.filter((candidate) => !shown.has(candidate.id))) lines.append(el('span', { className: 'hunk', textContent: `${note.path}:${note.line}` }), noteRow(note));
   text.replaceChildren(lines);
-  $('#diff-dialog').showModal();
-  text.scrollTop = 0;
+  if (!$('#diff-dialog').open) $('#diff-dialog').showModal();
+  text.scrollTop = keepPlace ? place : 0;
 }
 
 async function refreshPanel() {
@@ -2092,6 +2173,10 @@ panel.addEventListener('drop', (event) => {
 });
 $('#suggestions-open').addEventListener('click', showSuggestions);
 $('#plans-open').addEventListener('click', showPlans);
+$('#diff-reject').addEventListener('click', () => {
+  $('#diff-dialog').close();
+  if (open?.detail) requestMove(open.detail, 'To Do');
+});
 $('#lessons-open').addEventListener('click', showLessons);
 $('#lessons-close').addEventListener('click', () => $('#lessons-dialog').close());
 $('#lesson-form').addEventListener('submit', submitLesson);

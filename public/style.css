@@ -1190,3 +1190,31 @@ fieldset.budgets legend {
   gap: 0.25rem 1rem;
   margin: 0.25rem 0 0.5rem;
 }
+
+/* The diff viewer while reviewing: lines that take a note, and the notes under them. */
+.patch .notable {
+  cursor: pointer;
+}
+
+.patch .notable:hover,
+.patch .notable:focus {
+  outline: 1px solid var(--accent, #3b82f6);
+  outline-offset: -1px;
+}
+
+.patch .note {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.15rem 0 0.15rem 1.5rem;
+  padding: 0.3rem 0.5rem;
+  border-left: 3px solid var(--accent, #3b82f6);
+  background: var(--panel, #8881);
+  font-family: inherit;
+  white-space: pre-wrap;
+}
+
+.patch .note .note-text,
+.patch .note input {
+  flex: 1;
+}

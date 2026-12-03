@@ -22,6 +22,8 @@ const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority
 const MAX_BLOCKERS = 20; // how many other items one item may wait for
 const MAX_SUGGESTIONS_PER_ITEM = 5; // undecided follow-up suggestions one item may have at a time
 const MAX_SUGGESTION_TEXT = 5000;
+const MAX_NOTES = 50; // notes on the lines of one item's changes
+const MAX_NOTE = 2000;
 const MAX_LESSON = 500; // a lesson is a rule in a sentence or two
 const MAX_LESSONS = 30; // lessons in force per project: all of them go into every prompt
 const MAX_PENDING_LESSONS_PER_ITEM = 3;
@@ -378,6 +380,25 @@ export function importRows(csv) {
     throw new HttpError(422, `Nothing was imported. ${problems.length} line(s) need fixing:\n${shown.join('\n')}`);
   }
   return items;
+}
+
+// ---------------------------------------------------------------------------
+// Review notes
+// ---------------------------------------------------------------------------
+
+/**
+ * Turns the notes the human made on lines of an item's changes into the text
+ * that goes into the rejection comment: for each note the file and line, the
+ * line itself as it stood in the diff, and what the human said about it.
+ */
+export function notesText(notes) {
+  if (notes.length === 0) return '';
+  const entries = notes.map((note) => {
+    const where = `\`${note.path}:${note.line}\`${note.side === 'old' ? ' (a line that was removed)' : ''}`;
+    const quoted = note.quote ? `\n  > ${note.quote}` : '';
+    return `- ${where}${quoted}\n  ${note.body.replace(/\n/g, '\n  ')}`;
+  });
+  return `**Notes on the changes** (${notes.length}), each on the line it is about:\n\n${entries.join('\n')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -2163,7 +2184,11 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const body = bodyOf(req);
     if (!STATUSES.includes(body.status)) throw new HttpError(422, `status must be one of: ${STATUSES.join(', ')}`);
     const index = optionalIndex(body.position);
-    const comment = optionalText(body.comment, 'comment')?.trim() || undefined;
+    const said = optionalText(body.comment, 'comment')?.trim() || undefined;
+    // The notes the human made on lines of the changes are part of a rejection: with them, no other comment is needed.
+    const rejecting = item.status === 'Review' && body.status === 'To Do';
+    const notes = rejecting ? db.listNotes(item.id) : [];
+    const comment = [said, notesText(notes)].filter(Boolean).join('\n\n') || undefined;
     // restart_step: where in the pipeline a ticket that goes (back) to To Do starts when it is taken next.
     let resumeStep = null;
     if (body.restart_step !== undefined && body.restart_step !== null) {
@@ -2194,6 +2219,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       }
     }
     const moved = db.moveItem(item.id, body.status, { index, comment, resumeStep });
+    // The review of this round is over, whichever way: its notes were sent, or are no longer needed.
+    if (item.status === 'Review' && body.status !== 'Review') db.clearNotes(item.id);
     if (lesson) db.addLesson({ project: item.project, text: lesson, source: 'human', item_id: item.id });
     res.json(moved);
   });
@@ -2213,6 +2240,28 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     await harness.publish(item);
     await harness.syncPulls({ force: true });
     res.json(db.getItemDetail(item.id, { activity: true }));
+  });
+
+  // A note on one line of the item's changes, made while reviewing. It is sent to the agent when the item is rejected.
+  app.post('/api/items/:id/notes', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const path = singleLine(requiredText(body.path, 'path', 500), 'path', 500);
+    if (!Number.isInteger(body.line) || body.line < 1 || body.line > 10_000_000) throw new HttpError(422, 'line is required: the number of the line in the file');
+    const side = body.side ?? 'new';
+    if (!['new', 'old'].includes(side)) throw new HttpError(422, 'side must be "new" (a line of the file as it is now) or "old" (a line that was removed)');
+    const quote = optionalText(body.quote, 'quote', 2000)?.replace(/[\r\n]+/g, ' ').slice(0, 300) ?? '';
+    const text = requiredText(body.body, 'body', MAX_NOTE);
+    if (item.status !== 'Review') throw new HttpError(409, `Item #${item.id} is in "${item.status}". Notes on its changes can be made while it is in "Review".`);
+    if (db.listNotes(item.id).length >= MAX_NOTES) throw new HttpError(409, `Item #${item.id} already has ${MAX_NOTES} notes. Reject it with those first.`);
+    res.status(201).json(db.addNote(item.id, { path, line: body.line, side, quote, body: text }));
+  });
+
+  app.delete('/api/items/:id/notes/:note', (req, res) => {
+    const item = existingItem(req);
+    const removed = /^[1-9]\d{0,14}$/.test(req.params.note) && db.deleteNote(item.id, Number(req.params.note));
+    if (!removed) throw new HttpError(404, `Item #${item.id} has no note ${req.params.note.slice(0, 20)}`);
+    res.status(204).end();
   });
 
   app.get('/api/items/:id/changes', async (req, res) => {

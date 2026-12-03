@@ -28,7 +28,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
   after later steps have run.
 - A ticket's changes can be read on the board: the files its branch changes
   and the diff, so a ticket in Review can be reviewed without leaving the
-  board.
+  board. Click a line of the diff to note what should change there; when you
+  reject the ticket, the agent gets your notes with the file, the line and
+  the line's text.
 - A ticket can be marked as blocked by other tickets. The agent does not
   take it until those are Done, so work that builds on other work starts from
   a main branch that already contains it.

@@ -59,8 +59,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
 (1.28); add `items.pull` and `items.github_issue` (1.30); add
 `attachments.source` and `attachments.step` (1.31); add `items.replay_of`,
-`items.run_model` and `items.run_tool` (1.32). The table `lessons` (1.32) is
-new, like `plans`. The table `plans` (1.29) is new and is created like any table of a
+`items.run_model` and `items.run_tool` (1.32). The tables `lessons` (1.32)
+and `review_notes` (1.33) are new, like `plans`. The table `plans` (1.29) is new and is created like any table of a
 new database.
 
 ### `items`
@@ -201,6 +201,20 @@ One row per goal the human asked to have broken down into tickets.
 | `slot` | INTEGER | the harness container that is or was at work on it |
 | `created_at`, `started_at`, `ended_at` | TEXT | |
 | `tokens_sent`, `tokens_received`, `cost_usd` | INTEGER, INTEGER, REAL | what the planning run used, if it said |
+
+### `review_notes`
+
+What the human noted on single lines of an item's changes and has not sent
+yet. Rows are deleted with their item, and when the item leaves Review.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `item_id` | INTEGER | NOT NULL, references `items`, ON DELETE CASCADE |
+| `path`, `line`, `side` | TEXT, INTEGER, TEXT | the file, the line in it, and whether that is a line of the file as it is now (`new`) or one the change removed (`old`) |
+| `quote` | TEXT | the line as the diff showed it |
+| `body` | TEXT | what the human said |
+| `created_at` | TEXT | |
 
 ### `lessons`
 
@@ -571,6 +585,24 @@ projects (`harness_config`) or for one (`project_config`; `deliveryFor`).
   handed to git by a credential helper defined on the command line, so it is
   in no URL, no command line and no file. What git printed is passed back
   with anything that looks like credentials in an address removed.
+
+### Notes on lines of the changes
+
+- `parsePatch` in `public/diff.js` (no DOM, tested) reads the patch of
+  `GET /api/items/:id/changes` line by line and gives each line of a file its
+  path and line number: in the new version of the file, or in the old one
+  for a removed line. The diff viewer (`showDiff`, `patchLine`, `writeNote`,
+  `noteRow` in `app.js`) makes those lines clickable while the item is in
+  Review.
+- `POST /api/items/:id/notes {path, line, side, quote, body}` stores a note
+  (Review only, at most 50 per item); `DELETE .../notes/:note` removes one.
+  The notes come with the item detail for the human (`notes`), not for the
+  agent.
+- A rejection sends them: the move route puts `notesText(notes)` after the
+  human's comment, or in its place (so a rejection with notes needs no
+  comment), and deletes the notes. Any other move out of Review deletes them
+  unsent. The agent reads them as part of an ordinary rejection comment;
+  nothing in the agent API or the harness is specific to them.
 
 ### Lessons and replays
 
@@ -1588,6 +1620,8 @@ README.
 | Lessons are sentences the human keeps, not something a model distils by itself | What the next hundred prompts contain should be decided by the person who rejects the work. An agent may propose, since it knows what it had to correct, but a proposal has no effect until it is kept, and a discarded one stays discarded. |
 | Lessons go into the prompt whole, and are limited | Retrieval would need embeddings and guesswork about relevance. Thirty sentences cost little and are always there; the limit keeps them from crowding out the ticket. Longer rules belong in the project's conventions file. |
 | A replay is an ordinary item with its own branch | Comparing two approaches needs nothing new if the second attempt is simply another ticket: the board, the pipeline, the runs and the diff all work as they are. Only the link (`replay_of`) and the override (`run_model`, `run_tool`) are added. |
+| Notes on lines travel inside the rejection comment | The comment history is already how a rejection reaches every later step, with any agent. Putting file, line and the quoted line into that text gives the agent the precision of an inline review without a second channel to implement, and the human can read back exactly what was sent. |
+| Notes are drafts until the rejection | A reviewer reads the whole change before deciding. Sending each note as it is written would start the agent on half a review. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

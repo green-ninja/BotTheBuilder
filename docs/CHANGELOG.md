@@ -3,6 +3,38 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Notes on single lines of a ticket's changes
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Ninth of the suggestions.
+
+What changed:
+
+- While a ticket is in Review, a line of its diff can be clicked to note
+  what should change there. New table `review_notes`; new endpoints
+  `POST /api/items/{id}/notes` and `DELETE /api/items/{id}/notes/{note}`; an
+  item's detail has `notes` (for the human only).
+- A rejection sends the notes: they are put after the rejection comment,
+  each with its file, line and the line as it stood in the diff, and are then
+  removed. A rejection that has notes needs no other comment. Notes of a
+  review that ends otherwise are dropped.
+- New file `public/diff.js` (`parsePatch`): which file and line each line of
+  a diff is.
+- UI: clickable lines and notes in the diff dialog, "Reject with these
+  notes…", and a line in the reject dialog that says how many notes go along.
+- API version is now 1.33.0.
+
+Files touched:
+
+- `db.js` (table `review_notes`, `listNotes`, `addNote`, `deleteNote`,
+  `clearNotes`, `getItemDetail`), `server.js` (`notesText`, the move route,
+  the two routes)
+- `public/diff.js` (new), `public/index.html`, `public/app.js` (`showDiff`,
+  `patchLine`, `writeNote`, `noteRow`, `ask`), `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Lessons from rejections, and replays
 
 Requested directly by the human ("Implement all of the suggestions one by

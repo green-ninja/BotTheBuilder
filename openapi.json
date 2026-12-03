@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.32.0",
+    "version": "1.33.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.32.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.33.0" }, "paths": {} } } }
           }
         }
       }
@@ -440,6 +440,31 @@
           "409": { "$ref": "#/components/responses/Archived" },
           "422": { "$ref": "#/components/responses/Invalid" }
         }
+      }
+    },
+    "/api/items/{id}/notes": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Note something on a line of the item's changes",
+        "description": "While an item is in Review: attaches a note to one line of its changes, as shown by GET /api/items/{id}/changes. The notes wait with the item (`notes` in GET /api/items/{id}) until the human rejects it. Then they become part of the rejection comment, each with its file, line and the line as it stood in the diff, so the agent knows exactly what is meant; a rejection that has notes needs no other comment. When the item leaves Review in any other way, its notes are dropped. An item can have 50 notes.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["path", "line", "body"], "properties": { "path": { "type": "string", "maxLength": 500, "description": "The file, as the diff names it" }, "line": { "type": "integer", "minimum": 1, "description": "The line in the file" }, "side": { "type": "string", "enum": ["new", "old"], "description": "new (default): a line of the file as it is now. old: a line the change removed" }, "quote": { "type": "string", "description": "The line as the diff shows it, to be quoted in the rejection; cut to 300 characters" }, "body": { "type": "string", "maxLength": 2000, "description": "What the human says about the line" } } }, "example": { "path": "src/export.js", "line": 12, "quote": "+    rows.push(item.title + \",\" + item.status);", "body": "Quote the title: it can contain a comma." } } } },
+        "responses": {
+          "201": { "description": "The note", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewNote" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not in Review, or has 50 notes already", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #7 is in \"Done\". Notes on its changes can be made while it is in \"Review\"." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/items/{id}/notes/{note}": {
+      "delete": {
+        "tags": ["Items (human)"],
+        "summary": "Remove a note",
+        "description": "Removes a note that has not been sent yet.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }, { "name": "note", "in": "path", "required": true, "description": "Id of the note", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": { "204": { "description": "Removed" }, "400": { "$ref": "#/components/responses/BadRequest" }, "404": { "$ref": "#/components/responses/NotFound" } }
       }
     },
     "/api/items/{id}/replay": {
@@ -1894,6 +1919,21 @@
           "created_at": { "type": "string", "format": "date-time" },
           "source": { "type": "string", "enum": ["human", "agent"], "description": "human: attached by the human. agent: a screenshot of the running app that the harness took" },
           "step": { "type": ["integer", "null"], "description": "For a screenshot: the index of the pipeline step that took it" }
+        }
+      },
+      "ReviewNote": {
+        "type": "object",
+        "description": "What the human noted on one line of an item's changes, not yet sent to the agent.",
+        "required": ["id", "item_id", "path", "line", "side", "quote", "body", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "item_id": { "type": "integer" },
+          "path": { "type": "string" },
+          "line": { "type": "integer" },
+          "side": { "type": "string", "enum": ["new", "old"] },
+          "quote": { "type": "string" },
+          "body": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" }
         }
       },
       "Lesson": {

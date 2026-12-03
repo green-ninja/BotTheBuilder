@@ -136,6 +136,20 @@ CREATE TABLE IF NOT EXISTS plans (
   cost_usd        REAL
 );
 
+-- What the human noted on single lines of an item's changes while reviewing.
+-- The notes wait here until the item is rejected; then they become part of
+-- the rejection comment and are removed.
+CREATE TABLE IF NOT EXISTS review_notes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id    INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+  path       TEXT    NOT NULL,
+  line       INTEGER NOT NULL,
+  side       TEXT    NOT NULL DEFAULT 'new' CHECK (side IN ('new', 'old')),
+  quote      TEXT    NOT NULL DEFAULT '',
+  body       TEXT    NOT NULL,
+  created_at TEXT    NOT NULL
+);
+
 -- What a project has learned from tickets that were rejected or sent back:
 -- short rules that every model step of that project is given from then on.
 -- The human writes them (active at once); an agent can propose one (pending).
@@ -427,6 +441,7 @@ export function openDb(path = './data.db') {
         .map((row) => ({ ...row }));
       item.runs = listRuns(id);
       item.spend = itemSpend(id);
+      item.notes = listNotes(id); // the human's own, until they are sent with a rejection
     }
     // Every agent that has taken the item, in order: who worked on it, and when each started.
     item.assignments = q(
@@ -696,6 +711,30 @@ export function openDb(path = './data.db') {
       insertComment(id, author, body);
       return true;
     });
+  }
+
+  // --- Notes on the lines of an item's changes --------------------------------
+
+  /** The notes the human has made on an item's changes and not yet sent, in the order of the files and lines they are on. */
+  function listNotes(itemId) {
+    return q('SELECT * FROM review_notes WHERE item_id = ? ORDER BY path, line, id').all(itemId).map((row) => ({ ...row }));
+  }
+
+  /** Adds a note to a line of an item's changes. Returns the note. */
+  function addNote(itemId, { path, line, side, quote, body }) {
+    const created_at = now();
+    const { lastInsertRowid } = q('INSERT INTO review_notes (item_id, path, line, side, quote, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, path, line, side, quote, body, created_at);
+    return { id: Number(lastInsertRowid), item_id: itemId, path, line, side, quote, body, created_at };
+  }
+
+  /** Removes one note of an item. Returns false if the item has no such note. */
+  function deleteNote(itemId, id) {
+    return q('DELETE FROM review_notes WHERE id = ? AND item_id = ?').run(id, itemId).changes > 0;
+  }
+
+  /** Removes all notes of an item: they were sent with a rejection, or the review is over. */
+  function clearNotes(itemId) {
+    q('DELETE FROM review_notes WHERE item_id = ?').run(itemId);
   }
 
   // --- Replays ---------------------------------------------------------------
@@ -1227,6 +1266,10 @@ export function openDb(path = './data.db') {
     noteRunUsage,
     itemSpend,
     spendSince,
+    listNotes,
+    addNote,
+    deleteNote,
+    clearNotes,
     replayItem,
     replayFamily,
     listLessons,

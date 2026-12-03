@@ -969,6 +969,23 @@ up").
 You can also drag the card to Done; you will be asked to tick "Docs checked"
 first. The tick is a reminder for you. It is not recorded.
 
+### Notes on single lines
+
+Most of what is wrong with a change is wrong in a particular place. While a
+ticket is in Review, open **View the diff** and click the line you mean: a
+field opens under it. Write what should change and press **Add note** (or
+Enter). The note stays under its line, and you can remove it again.
+
+- Any line of a file can take a note: added, removed or unchanged.
+- Notes are yours until you reject the ticket. Nothing is sent while you are
+  still reading.
+- When you reject (the button **Reject with these notes…** under the diff,
+  or the usual way), every note goes to the agent as part of the rejection
+  comment, with its file and line number and the line as it stood. With
+  notes, the comment field can stay empty, or carry what applies to the
+  change as a whole.
+- If you approve instead, the notes are dropped.
+
 ### Rejecting
 
 1. Click **Reject → To Do…** in the panel, or drag the card to To Do.
