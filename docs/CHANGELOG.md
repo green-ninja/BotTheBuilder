@@ -3,6 +3,39 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-04 · (no ticket id) Projects are listed in a panel at the left
+
+Requested directly by the human, so there is no ticket id: "Instead of a
+project dropdown at the top page, I want projects to be listed in a new left
+side panel that is resizable and can be "minimized" showing only initials of
+the project".
+
+What changed:
+
+- The "Project" dropdown in the top bar is gone. A **Projects** panel at the
+  left lists every project as a button: a coloured badge with its initials,
+  its name and its number of open tickets. The project on screen is
+  highlighted; a click switches. "New project" is at the bottom of the panel.
+- The panel's right edge can be dragged to resize it (160 to 480 pixels;
+  arrow keys work too).
+- It can be minimised to a rail that shows only the initials: with the «
+  button, by dragging the edge far to the left, or by double-clicking the
+  edge. Initials are the first letters of the first two words of a name,
+  where a capital inside a name starts a word ("BotTheBuilder" is BT).
+- Width and state are kept in the browser (`localStorage`). On a screen
+  narrower than 700 pixels the panel is always the rail.
+- New file `public/sidebar.js` with that logic, free of the DOM and tested.
+  No change to the API.
+
+Files touched:
+
+- `public/sidebar.js` (new), `public/app.js` (`refreshProjects`,
+  `renderSidebar`, `setSidebar`; `projectLabel` removed),
+  `public/index.html`, `public/style.css`
+- `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-04 · (no ticket id) A click outside a pop-up closes it
 
 Requested directly by the human, so there is no ticket id: "I want every

@@ -37,8 +37,9 @@ agent claims or submits something. You never need to reload.
 
 ## A tour of the screen
 
-- **Project** (left of the top bar): the project whose tickets you are
-  looking at, and **New project** to create one (see "Projects").
+- **Projects** (the panel at the left): every project, the one whose tickets
+  you are looking at highlighted, and **New project** to create one (see
+  "Projects"). You can make the panel wider or narrower, or minimise it.
 - **Top bar:** "API docs" opens the API reference, "Import CSV" creates many
   tickets at once, and "New item" creates one. **Suggestions (n)** appears
   when the agent has proposed follow-up tickets for the project on screen
@@ -83,11 +84,22 @@ Every ticket belongs to a project. A project is a folder on your computer: one
 of the git repositories in your projects folder. The board shows the tickets
 of one project at a time.
 
-- **Switching project:** choose it under **Project** at the left of the top
-  bar. The board then shows that project's tickets and nothing else. Next to
-  each name you see how many open tickets it has.
+- **Switching project:** click it in the **Projects** panel at the left. The
+  board then shows that project's tickets and nothing else. The project on
+  screen is highlighted. Next to each name you see how many open tickets it
+  has.
+- **Making the panel wider or narrower:** drag its right edge. (With the
+  keyboard: move to the edge with Tab and press the left or right arrow key.)
+- **Minimising the panel:** press **«** at its top, drag the edge far to the
+  left, or double-click the edge. The panel shrinks to a narrow strip that
+  shows only the initials of each project, such as "BT" for BotTheBuilder,
+  each in its own colour. Rest the pointer on one to read its full name and
+  ticket count; click it to switch. **»** opens the panel again at the width
+  it had. Your browser remembers the width and whether it was minimised. On a
+  narrow screen (a phone) the panel is always minimised.
 - **New tickets** go into the project on screen. So do tickets you import.
-- **A new project:** press **New project** and type a name (letters, digits,
+- **A new project:** press **New project** at the bottom of the panel (a
+  **+** when it is minimised) and type a name (letters, digits,
   dots, hyphens and underscores, up to 64 characters, starting with a letter
   or digit). A new folder with that name appears in your projects folder. It
   is a git repository with a `README.md` and one first commit on the branch
@@ -296,7 +308,7 @@ tickets by itself. If the top bar shows a **Harness** box, it is available.
 
 You do this once, in the board.
 
-1. Choose your **project** in the top bar (see "Projects" below).
+1. Choose your **project** in the panel at the left (see "Projects" below).
 2. Press **Settings** in the Harness box.
 3. Tell it which model to use. Either:
    - **Local LLM server:** if you run a model on your own computer, enter its
@@ -1198,7 +1210,7 @@ Add a comment that explains why.
 | The board says it is locked | This browser has not been given the board key yet, or its cookies were cleared. Run `docker compose logs botthebuilder` in the BotTheBuilder folder and open the link in the line "Open the board with this link", or paste the key from the line "Board key". |
 | Harness says "waiting" | Nothing to do: it goes on by itself when the pause or the 24 hours are over. **Start** ends a pause before a retry at once; a used-up daily budget has to be raised in **Settings**. |
 | Creating a repository fails with "Permission denied" | The folder could not be written with the user the harness runs as. This can happen on Linux; the README explains the `HARNESS_USER` setting. |
-| I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back with **Project** in the top bar. The number next to each project says how many open tickets it has. |
+| I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back by clicking the project in the panel at the left. The number next to each project says how many open tickets it has. |
 | A ticket is in the wrong project | Open it, choose the right **Project** and save. |
 | The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Switch **Project** to "(no project)", open each one and choose its project. |
 | A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |

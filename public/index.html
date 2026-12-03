@@ -9,13 +9,21 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <aside id="sidebar" class="sidebar" aria-label="Projects" hidden>
+    <div class="sidebar-head">
+      <h2 class="sidebar-label">Projects</h2>
+      <button type="button" id="sidebar-toggle" class="icon" aria-controls="projects" aria-expanded="true"></button>
+    </div>
+    <ul id="projects" class="projects"></ul>
+    <div class="sidebar-foot">
+      <button type="button" id="new-project" title="Create a new project folder" aria-label="New project"><span aria-hidden="true">+</span><span class="sidebar-label"> New project</span></button>
+    </div>
+    <div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Width of the project list" tabindex="0" title="Drag to make the project list wider or narrower. Drag far to the left to minimise it."></div>
+  </aside>
+
+  <div class="page">
   <header class="topbar">
     <h1>BotTheBuilder</h1>
-    <div id="project-box" class="project-box" hidden>
-      <label for="project">Project</label>
-      <select id="project" title="The board shows the tickets of this project"></select>
-      <button type="button" id="new-project" title="Create a new project folder">New project</button>
-    </div>
     <span id="offline" class="offline" hidden>Server unreachable, retrying…</span>
     <div id="harness" class="harness" hidden>
       <span id="harness-state" class="harness-state" role="status"></span>
@@ -73,6 +81,7 @@
   </form>
 
   <main id="board" class="board" aria-label="Kanban board"></main>
+  </div>
 
   <aside id="panel" class="panel" aria-label="Item details" hidden>
     <header class="panel-head">

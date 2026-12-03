@@ -16,6 +16,7 @@ import { closeOnOutsideClick, dismiss, outsideFrame } from '../public/dismiss.js
 import { OTHER_MODEL, modelChoices } from '../public/models.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
+import { SIDEBAR, draggedLayout, keyedLayout, nameHue, projectEntries, projectInitials, storedLayout } from '../public/sidebar.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
@@ -1878,6 +1879,67 @@ test('notifications in the browser say what is new since the last look, once', (
   // The page uses it for the Notification API, behind a switch the human sets in this browser.
   const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
   assert.match(script, /browserNotifications\(\) && harness\.configured\) for \(const text of harnessEvents\(lastHarness, harness\)\) new Notification\(/);
+});
+
+test('projects are listed in a panel at the left that can be resized and minimised to their initials', () => {
+  // Minimised, a project is its initials: the first letters of two words, where a capital inside a name starts a word too.
+  for (const [name, letters] of [['BotTheBuilder', 'BT'], ['webGame', 'WG'], ['web-game', 'WG'], ['my_new.project', 'MN'], ['notes', 'NO'], ['API', 'AP'], ['APIServer', 'AS'], ['shop2', 'S2'], ['x', 'X'], ['42', '42'], ['---', '--'], ['', '–']]) {
+    assert.equal(projectInitials(name), letters, name);
+  }
+  assert.deepEqual([nameHue('alpha'), nameHue('alpha'), nameHue('') >= 0 && nameHue('beta') < 8], [nameHue('alpha'), nameHue('alpha'), true], 'a project keeps its colour');
+
+  // The entries: every project folder, the one on screen marked, with what a pointer resting on it is told.
+  const answer = { current: 'alpha', projects: [{ name: 'alpha', exists: true, tickets: 4, open: 3 }, { name: 'webGame', exists: true, tickets: 1, open: 1 }, { name: 'gone', exists: false, tickets: 2, open: 0 }, { name: '', exists: true, tickets: 0, open: 0 }] };
+  assert.deepEqual(
+    projectEntries(answer).map((entry) => [entry.name, entry.label, entry.initials, entry.current, entry.missing, entry.open, entry.title]),
+    [
+      ['alpha', 'alpha', 'AL', true, false, 3, 'alpha · 3 open tickets · on screen now'],
+      ['webGame', 'webGame', 'WG', false, false, 1, 'webGame · 1 open ticket'],
+      ['gone', 'gone', 'GO', false, true, 0, 'gone (folder missing) · 0 open tickets'],
+    ],
+    'tickets without a project are not listed while there are none',
+  );
+  // They are listed once there are some, or while the board shows them. And the project on screen is always there.
+  const loose = { ...answer, projects: answer.projects.map((project) => (project.name === '' ? { ...project, tickets: 2, open: 2 } : project)) };
+  assert.deepEqual(projectEntries(loose).at(-1).title, '(no project) · 2 open tickets');
+  assert.deepEqual(projectEntries({ ...answer, current: '' }).map((entry) => [entry.label, entry.initials, entry.current]).at(-1), ['(no project)', '–', true]);
+  assert.deepEqual(projectEntries({ current: 'new', projects: [] }).map((entry) => [entry.name, entry.current, entry.open]), [['new', true, 0]]);
+
+  // The width: as it was left in this browser, within limits; nothing stored gives the width to start with.
+  assert.deepEqual(storedLayout(), { width: SIDEBAR.initial, minimised: false });
+  assert.deepEqual(storedLayout({ width: null, minimised: null }), { width: 220, minimised: false });
+  assert.deepEqual(storedLayout({ width: '300', minimised: 'yes' }), { width: 300, minimised: true });
+  assert.deepEqual([storedLayout({ width: '5' }).width, storedLayout({ width: '9999' }).width, storedLayout({ width: 'wide' }).width], [160, 480, 220]);
+  // Dragging the edge: the width follows the pointer within the limits. Far to the left minimises, and the width is kept for later.
+  const layout = { width: 300, minimised: false };
+  assert.deepEqual(draggedLayout(250.4, layout), { width: 250, minimised: false });
+  assert.deepEqual([draggedLayout(130, layout), draggedLayout(900, layout)], [{ width: 160, minimised: false }, { width: 480, minimised: false }]);
+  assert.deepEqual(draggedLayout(109, layout), { width: 300, minimised: true });
+  assert.deepEqual(draggedLayout(200, { width: 300, minimised: true }), { width: 200, minimised: false }, 'dragging out again opens it');
+  // The same with the arrow keys, for those who do not use a mouse.
+  assert.deepEqual(keyedLayout('ArrowRight', layout), { width: 316, minimised: false });
+  assert.deepEqual(keyedLayout('ArrowLeft', layout), { width: 284, minimised: false });
+  assert.deepEqual(keyedLayout('ArrowLeft', { width: 160, minimised: false }), { width: 160, minimised: true });
+  assert.deepEqual(keyedLayout('ArrowRight', { width: 160, minimised: true }), { width: 160, minimised: false });
+  assert.deepEqual(keyedLayout('ArrowRight', { width: 480, minimised: false }), { width: 480, minimised: false });
+  assert.equal(keyedLayout('Enter', layout), layout, 'other keys are not for it');
+  assert.equal(keyedLayout('ArrowLeft', { width: 300, minimised: true }).minimised, true);
+
+  // The page: the list stands beside everything else, the dropdown is gone, and the pieces are wired up.
+  const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
+  assert.match(page, /<body>\n {2}<aside id="sidebar" class="sidebar" aria-label="Projects" hidden>[^]*<ul id="projects" class="projects"><\/ul>[^]*<button type="button" id="new-project"[^]*<div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical"[^]*<\/aside>\n\n {2}<div class="page">\n {2}<header class="topbar">/);
+  assert.match(page, /<main id="board" class="board" aria-label="Kanban board"><\/main>\n {2}<\/div>\n/);
+  assert.doesNotMatch(page, /<select id="project"|project-box/);
+  assert.doesNotMatch(script, /\$\('#project'\)|project-box/);
+  assert.match(script, /\$\('#projects'\)\.replaceChildren\(\s*\.\.\.projectEntries\(projects\)\.map\(/);
+  assert.match(script, /onclick: \(\) => entry\.current \|\| switchProject\(entry\.name\)/);
+  assert.match(script, /sidebar\.classList\.toggle\('minimised', minimised\);/);
+  assert.match(script, /setSidebar\(draggedLayout\(move\.clientX - left, sidebarLayout\), \{ remember: false \}\)/);
+  assert.match(script, /localStorage\.setItem\(SIDEBAR_WIDTH_KEY, String\(layout\.width\)\);\n\s*localStorage\.setItem\(SIDEBAR_MINIMISED_KEY, layout\.minimised \? 'yes' : 'no'\);/);
+  assert.match(style, /\.sidebar\.minimised \.sidebar-label \{\n {2}display: none;\n\}/);
+  assert.match(style, /\.sidebar \{[^}]*width: var\(--sidebar-width, 220px\);/);
 });
 
 test('every pop-up closes on a click outside its frame, as on Escape, and not on anything else', () => {

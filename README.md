@@ -238,7 +238,7 @@ Docker Compose setup.
 
 Everything is done in the board; no file needs editing.
 
-1. Open the board and choose your **project** at the left of the top bar. The
+1. Open the board and choose your **project** in the list at the left. The
    list shows the git repositories that sit directly inside your projects
    folder, which by default is the folder that contains the BotTheBuilder folder.
    For a new project press **New project** and type a name: BotTheBuilder makes the
@@ -265,9 +265,12 @@ projects folder. Point the projects folder at the right place with
 Tickets belong to a project, and a project is a folder: one of the git
 repositories in your projects folder.
 
-- The board shows the tickets of **one project at a time**. Switch with
-  **Project** in the top bar; the list also says how many open tickets each
-  project has.
+- The board shows the tickets of **one project at a time**. Switch by
+  clicking a project in the **Projects** list at the left; the number beside
+  each says how many open tickets it has. Drag the list's right edge to make
+  it wider or narrower, and minimise it with the « button (or by dragging
+  the edge far to the left): it then shows only the initials of each project.
+  Width and state are remembered in your browser.
 - A new ticket, and tickets imported from CSV, go into the project that is on
   screen. A ticket's project can be changed later when you open the ticket.
 - The harness works through the To Do tickets of **all** projects, most urgent
@@ -869,7 +872,7 @@ database and apply from the next ticket.
 
 | Setting | Meaning |
 | --- | --- |
-| *(project)* | Not a setting any more: each ticket is worked on in its own project's folder. Choose the project in the top bar |
+| *(project)* | Not a setting any more: each ticket is worked on in its own project's folder. Choose the project in the list at the left |
 | Local LLM server | Address of an LLM server on your computer or network. Its model is detected and used; see [Using a local model](#using-a-local-model) |
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |

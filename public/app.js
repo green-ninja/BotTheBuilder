@@ -8,6 +8,7 @@ import { closeOnOutsideClick } from './dismiss.js';
 import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
+import { SIDEBAR, draggedLayout, keyedLayout, projectEntries, storedLayout } from './sidebar.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
@@ -1522,7 +1523,7 @@ function settingsError(message) {
 /** Fills the settings dialog. `full` also resets the text fields (not wanted after a key change). */
 function renderSettings(config, { full }) {
   $('#settings-repo-hint').textContent = config.projects_dir
-    ? `These settings apply to every project. Each ticket is worked on in its own project's folder; projects are the git repositories directly inside ${config.projects_dir}, and you switch between them with "Project" in the top bar.`
+    ? `These settings apply to every project. Each ticket is worked on in its own project's folder; projects are the git repositories directly inside ${config.projects_dir}, and you switch between them in the project list at the left.`
     : 'No projects folder is available to the launcher, so tickets have no folder to be worked on in. See the README.';
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
@@ -1723,9 +1724,46 @@ function hasProjects() {
   return projects.projects.some((project) => project.name !== '');
 }
 
-function projectLabel(project) {
-  const name = project.name === '' ? '(no project)' : project.name;
-  return `${name}${project.exists || project.name === '' ? '' : ' (folder missing)'} · ${project.open} open`;
+// The project list: how wide it is and whether it is minimised are preferences of this browser, kept between visits.
+const SIDEBAR_WIDTH_KEY = 'botthebuilder.sidebar-width';
+const SIDEBAR_MINIMISED_KEY = 'botthebuilder.sidebar-minimised';
+const narrowScreen = window.matchMedia('(max-width: 700px)');
+let sidebarLayout = storedLayout();
+try {
+  sidebarLayout = storedLayout({ width: localStorage.getItem(SIDEBAR_WIDTH_KEY), minimised: localStorage.getItem(SIDEBAR_MINIMISED_KEY) });
+} catch {
+  // Private mode, or storage switched off: it starts as it comes.
+}
+
+/** Shows the project list as `sidebarLayout` says. On a narrow screen it is always minimised: there is no room for more. */
+function renderSidebar() {
+  const sidebar = $('#sidebar');
+  const minimised = sidebarLayout.minimised || narrowScreen.matches;
+  sidebar.classList.toggle('minimised', minimised);
+  sidebar.style.setProperty('--sidebar-width', `${minimised ? SIDEBAR.rail : sidebarLayout.width}px`);
+  const toggle = $('#sidebar-toggle');
+  toggle.hidden = narrowScreen.matches;
+  toggle.textContent = minimised ? '»' : '«';
+  toggle.ariaExpanded = String(!minimised);
+  toggle.title = minimised ? 'Show the project list in full' : 'Minimise the project list: only the initials of each project stay';
+  toggle.ariaLabel = toggle.title;
+  const edge = $('#sidebar-resize');
+  edge.hidden = narrowScreen.matches;
+  edge.ariaValueMin = String(SIDEBAR.min);
+  edge.ariaValueMax = String(SIDEBAR.max);
+  edge.ariaValueNow = String(minimised ? SIDEBAR.rail : sidebarLayout.width);
+}
+
+function setSidebar(layout, { remember = true } = {}) {
+  sidebarLayout = layout;
+  renderSidebar();
+  if (!remember) return;
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(layout.width));
+    localStorage.setItem(SIDEBAR_MINIMISED_KEY, layout.minimised ? 'yes' : 'no');
+  } catch {
+    // Not remembered, then.
+  }
 }
 
 /** The names a ticket's project can be chosen from, as <option> elements. `always` is included even if unknown. */
@@ -1765,12 +1803,23 @@ async function refreshProjects() {
   if (text === projectsText) return;
   projectsText = text;
   projects = JSON.parse(text);
-  $('#project-box').hidden = !hasProjects() && !harnessConfigured;
-  const select = $('#project');
-  const listed = projects.projects.filter((project) => project.name !== '' || project.tickets > 0 || projects.current === '');
-  if (!listed.some((project) => project.name === projects.current)) listed.push({ name: projects.current, exists: true, tickets: 0, open: 0 });
-  select.replaceChildren(...listed.map((project) => el('option', { value: project.name, textContent: projectLabel(project) })));
-  select.value = projects.current;
+  $('#sidebar').hidden = !hasProjects() && !harnessConfigured;
+  // The project list at the left: one button per project. Minimised, only the initials are left of each.
+  $('#projects').replaceChildren(
+    ...projectEntries(projects).map((entry) =>
+      el(
+        'li',
+        {},
+        el(
+          'button',
+          { type: 'button', className: `project${entry.current ? ' current' : ''}${entry.missing ? ' missing' : ''}`, title: entry.title, ariaLabel: entry.title, ariaCurrent: entry.current ? 'true' : 'false', onclick: () => entry.current || switchProject(entry.name) },
+          el('span', { className: `avatar hue-${entry.hue}`, textContent: entry.initials }),
+          el('span', { className: 'project-name sidebar-label', textContent: entry.label }),
+          el('span', { className: 'project-count sidebar-label', textContent: entry.missing ? 'folder missing' : String(entry.open) }),
+        ),
+      ),
+    ),
+  );
   // Follow-up tickets the agent proposed for the project on screen (for all, where there are no projects).
   const suggested = projects.projects.filter((project) => !hasProjects() || project.name === projects.current).reduce((sum, project) => sum + project.suggestions, 0);
   // Lessons an agent proposed for the project on screen wait for a decision: the button says how many.
@@ -2025,7 +2074,7 @@ async function showSuggestions() {
       } catch (err) {
         toast(err.message, 'error');
       }
-      projectsText = ''; // the count in the top bar has changed
+      projectsText = ''; // the count on the button has changed
       await refresh();
       showSuggestions();
     });
@@ -2204,7 +2253,34 @@ $('#pipeline-form').addEventListener('submit', async (event) => {
   if (await savePipeline(pipelineDraft)) toast('Pipeline saved. It applies from the next step that starts.');
 });
 $('#settings-close').addEventListener('click', () => settingsDialog.close());
-$('#project').addEventListener('change', (event) => switchProject(event.target.value));
+$('#sidebar-toggle').addEventListener('click', () => setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }));
+// The right edge of the project list is dragged to resize it. While the pointer is held, the edge follows it;
+// what it is left at is remembered when the pointer is let go.
+$('#sidebar-resize').addEventListener('pointerdown', (event) => {
+  const edge = event.currentTarget;
+  edge.setPointerCapture(event.pointerId);
+  document.body.classList.add('resizing-sidebar');
+  const left = $('#sidebar').getBoundingClientRect().left;
+  const follow = (move) => setSidebar(draggedLayout(move.clientX - left, sidebarLayout), { remember: false });
+  const done = () => {
+    edge.removeEventListener('pointermove', follow);
+    document.body.classList.remove('resizing-sidebar');
+    setSidebar(sidebarLayout);
+  };
+  edge.addEventListener('pointermove', follow);
+  edge.addEventListener('pointerup', done, { once: true });
+  edge.addEventListener('pointercancel', done, { once: true });
+  event.preventDefault();
+});
+$('#sidebar-resize').addEventListener('keydown', (event) => {
+  const next = keyedLayout(event.key, sidebarLayout);
+  if (next === sidebarLayout) return;
+  event.preventDefault();
+  setSidebar(next);
+});
+$('#sidebar-resize').addEventListener('dblclick', () => setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }));
+narrowScreen.addEventListener('change', renderSidebar);
+renderSidebar();
 $('#new-project').addEventListener('click', () => {
   $('#project-form').reset();
   $('#project-error').hidden = true;

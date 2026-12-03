@@ -62,7 +62,6 @@ body {
 body {
   margin: 0;
   display: flex;
-  flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -190,25 +189,143 @@ textarea {
 
 /* --- Project switcher (top bar) ---------------------------------------------- */
 
-.project-box {
+/* Everything but the project list: the top bar, the filters and the board, one under the other. */
+.page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The project list at the left. Its width is set by app.js (--sidebar-width): dragged, or the narrow rail when minimised. */
+.sidebar {
+  position: relative;
+  flex: none;
+  width: var(--sidebar-width, 220px);
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+.sidebar-head,
+.sidebar-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  padding: 10px 12px;
 }
-
-.project-box label {
+.sidebar-head h2 {
   margin: 0;
-  font-size: 13px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
-
-.project-box select {
-  width: auto;
-  max-width: 260px;
-  padding: 3px 6px;
+.sidebar-foot {
+  border-top: 1px solid var(--border);
+}
+.sidebar-foot button {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.projects {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 8px 8px;
+  list-style: none;
+  overflow-y: auto;
+}
+.project {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.project:hover {
+  background: var(--column);
+}
+.project.current {
+  background: var(--column);
+  box-shadow: inset 3px 0 0 var(--accent);
   font-weight: 600;
 }
+.project .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.project.missing .avatar {
+  opacity: 0.45;
+}
+.project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* Minimised: a rail with the initials of each project and nothing else. */
+.sidebar.minimised .sidebar-label {
+  display: none;
+}
+.sidebar.minimised .sidebar-head,
+.sidebar.minimised .sidebar-foot {
+  justify-content: center;
+  padding: 10px 6px;
+}
+.sidebar.minimised .projects {
+  padding: 0 6px 8px;
+}
+.sidebar.minimised .project {
+  justify-content: center;
+  padding: 6px 0;
+}
+.sidebar.minimised .sidebar-foot button {
+  padding: 6px 0;
+}
+/* The edge that is dragged to resize the list. */
+.sidebar-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sidebar-resize:hover,
+.sidebar-resize:focus-visible,
+body.resizing-sidebar .sidebar-resize {
+  background: var(--accent);
+  opacity: 0.35;
+  outline: none;
+}
+body.resizing-sidebar {
+  cursor: col-resize;
+  user-select: none;
+}
 
-.project-box button {
+button {
   padding: 3px 10px;
 }
 
