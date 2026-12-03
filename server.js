@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import { STATUSES, openDb } from './db.js';
+import { readyProblems } from './public/ready.js';
 
 const ROOT = import.meta.dirname;
 const MAX_TITLE = 200;
@@ -362,6 +363,48 @@ export function importRows(csv) {
     throw new HttpError(422, `Nothing was imported. ${problems.length} line(s) need fixing:\n${shown.join('\n')}`);
   }
   return items;
+}
+
+// ---------------------------------------------------------------------------
+// Plans: a goal broken down into tickets
+// ---------------------------------------------------------------------------
+
+const MAX_GOAL = 20_000;
+const MAX_PLAN_TICKETS = 20;
+
+/**
+ * Checks the tickets an agent proposes for a goal and returns them in stored
+ * form: { title, description, acceptance_criteria, priority, depends_on }.
+ * `depends_on` lists the positions (from 1) of earlier tickets of the same
+ * list that have to be done first. Throws a 422 that says what is wrong.
+ */
+export function planTickets(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_PLAN_TICKETS) throw new HttpError(422, `tickets must be a list of 1 to ${MAX_PLAN_TICKETS} tickets`);
+  return list.map((ticket, index) => {
+    const where = `ticket ${index + 1}`;
+    if (!ticket || typeof ticket !== 'object' || Array.isArray(ticket)) throw new HttpError(422, `${where} must be an object with a title`);
+    const title = requiredText(ticket.title, `${where}: title`, MAX_TITLE).replace(/\s+/g, ' ');
+    const priority = ticket.priority ?? 3;
+    if (!Number.isInteger(priority) || priority < 0 || priority > 99) throw new HttpError(422, `${where}: priority must be a whole number, 1 for the most urgent`);
+    const needs = ticket.depends_on ?? [];
+    if (!Array.isArray(needs) || needs.some((position) => !Number.isInteger(position) || position < 1 || position > index)) {
+      throw new HttpError(422, `${where}: depends_on must list positions of tickets before it in the list (1 to ${index})`);
+    }
+    return {
+      title,
+      description: optionalText(ticket.description, `${where}: description`)?.trim() ?? '',
+      acceptance_criteria: optionalText(ticket.acceptance_criteria, `${where}: acceptance_criteria`)?.trim() ?? '',
+      priority,
+      depends_on: [...new Set(needs)].sort((a, b) => a - b),
+    };
+  });
+}
+
+/** `tickets` without those at the positions (from 1) in `skip`; what depended on a ticket that is left out no longer does. */
+export function withoutTickets(tickets, skip) {
+  const kept = tickets.map((ticket, index) => (skip.includes(index + 1) ? null : ticket));
+  const position = (old) => kept.slice(0, old).filter(Boolean).length; // where the ticket at an old position is in the new list
+  return kept.filter(Boolean).map((ticket) => ({ ...ticket, depends_on: ticket.depends_on.filter((old) => kept[old - 1]).map(position) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -775,6 +818,7 @@ const HARNESS_DEFAULTS = {
   budget_ticket_tokens: 0,
   budget_day_usd: 0,
   budget_day_tokens: 0,
+  require_ready: false, // whether the harness leaves To Do tickets alone that say too little (see readyProblems)
   retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
   notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
   notify_events: NOTIFY_EVENTS, // which events are worth a message
@@ -831,6 +875,10 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
       throw new HttpError(422, `max_parallel must be a whole number from 1 to ${slots}: this installation runs at most ${slots} harness container${slots === 1 ? '' : 's'} at a time (HARNESS_MAX_PARALLEL in .env)`);
     }
     next.max_parallel = body.max_parallel;
+  }
+  if (body.require_ready !== undefined) {
+    if (typeof body.require_ready !== 'boolean') throw new HttpError(422, 'require_ready must be true or false');
+    next.require_ready = body.require_ready;
   }
   if (body.retry_limit !== undefined) {
     if (!Number.isInteger(body.retry_limit) || body.retry_limit < 0 || body.retry_limit > MAX_RETRY_LIMIT) throw new HttpError(422, `retry_limit must be a whole number from 0 (never try again by itself) to ${MAX_RETRY_LIMIT}`);
@@ -946,6 +994,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   let breakerSeen = 0; // the newest failed run the human has answered by pressing Start (see breaker)
   let notifyError = null; // why the last notification could not be sent
   let saidStopped = false; // whether the human has been told that the harness is held
+  let primed = false; // whether the containers left over from before this process started have been looked at
 
   // --- The harness containers ("slots") ---------------------------------------
 
@@ -986,8 +1035,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // --- The work ---------------------------------------------------------------
 
   const autoStart = () => db.getSetting('harness_auto_start') !== '0';
-  // A ticket that waits for another ticket to be Done is not taken.
-  const ready = (item) => item.blockers_open.length === 0;
+  // A ticket that waits for another ticket to be Done is not taken. Nor, if the human wants it so, is one that
+  // says too little to be done well.
+  const thin = (item) => loadConfig().require_ready && readyProblems(item).length > 0;
+  const ready = (item) => item.blockers_open.length === 0 && !thin(item);
   // How many To Do tickets could be taken now.
   const waiting = () => db.listItems({ status: 'To Do' }).filter(ready).length;
   // The tickets the harness is in the middle of: In Progress and claimed by the
@@ -1024,6 +1075,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // changed, that run achieved nothing and must not be repeated blindly.
   // The newest comment is part of it, so that a ticket whose question the human has answered counts as new work.
   const workKey = (item) => (item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`);
+  // The slots a new container can be started in: nothing is running there, and what ran there has been recorded.
+  function freeSlots({ manual = false } = {}) {
+    const recording = new Set([...db.openRuns().map((run) => run.slot), ...db.runningPlans().map((plan) => plan.slot)]);
+    return slots().filter((slot) => !active(slot) && !recording.has(slot.slot) && (manual || now() - (lastStart.get(slot.slot) ?? -Infinity) >= AUTO_START_GAP_MS));
+  }
   /**
    * Which ticket to start in which slot: the work at the front of the queue,
    * for as many containers as may still be started, each in a slot that is
@@ -1031,8 +1087,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
    * last start in it.
    */
   function assignments({ manual = false } = {}) {
-    const recording = new Set(db.openRuns().map((run) => run.slot));
-    const free = slots().filter((slot) => !active(slot) && !recording.has(slot.slot) && (manual || now() - (lastStart.get(slot.slot) ?? -Infinity) >= AUTO_START_GAP_MS));
+    const free = freeSlots({ manual });
     const capacity = Math.max(0, maxParallel() - slots().filter(active).length);
     return queue()
       .slice(0, Math.min(capacity, free.length))
@@ -1248,6 +1303,16 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       pipeline: pipelineView(),
       questions: questions(),
       holds: holds(),
+      // The To Do tickets the harness leaves alone because they say too little (only with the setting require_ready).
+      unready: db
+        .listItems({ status: 'To Do' })
+        .filter(thin)
+        .map((item) => ({ id: item.id, title: item.title, project: item.project })),
+      // The goals that are waiting to be, or are being, broken down into tickets.
+      planning: db
+        .listPlans()
+        .filter((plan) => ['pending', 'running'].includes(plan.status))
+        .map((plan) => ({ id: plan.id, project: plan.project, status: plan.status })),
       // The tickets that wait for the human's review, in all projects.
       reviews: db.listItems({ status: 'Review' }).map((item) => ({ id: item.id, title: item.title, project: item.project })),
       // The tickets whose step failed in a passing way and is tried again by itself, with when.
@@ -1272,6 +1337,30 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
     // A slot that no longer shows a failed run has nothing left to acknowledge.
     for (const slot of slots()) if (!failed(slot)) acknowledged.delete(slot.slot);
+    if (reachable() && !primed) {
+      primed = true;
+      settled();
+    }
+  }
+
+  /**
+   * Once, after this process has started: a harness container that failed
+   * before the restart is no reason to hold everything if its failure was
+   * dealt with back then, which the records show: the run it did is recorded
+   * as failed with the same exit code, and its ticket is not waiting to be
+   * continued (it is on hold, has a retry scheduled, or has left the harness).
+   * Anything else is held as usual: a container without such a record, one
+   * that was stopped or killed, and a configuration problem.
+   */
+  function settled() {
+    for (const slot of slots()) {
+      if (!failed(slot) || slot.stopped || ![1, TRANSIENT_EXIT].includes(slot.exit_code)) continue;
+      const run = db.lastRunInSlot(slot.slot);
+      if (!run || run.ended_at === null || run.outcome !== 'failed' || run.exit_code !== slot.exit_code) continue;
+      const item = db.getItem(run.item_id);
+      const waiting = item && item.status === 'In Progress' && item.claimed_by === last.agent && !item.hold_reason && item.retries === 0;
+      if (!waiting) acknowledged.set(slot.slot, signature(slot));
+    }
   }
 
   /** Notes that a harness container was started for `item` in `slot`: one row per run, completed by recordRuns. */
@@ -1363,6 +1452,55 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
+  /**
+   * Starts a harness container that writes the tickets for a plan: it reads
+   * the plan's project and hands in a proposal (see HARNESS_PLAN in
+   * harness.py). A start the launcher refuses fails the plan, with the reason.
+   */
+  async function launchPlan(plan, slot) {
+    const config = configFor(plan.project);
+    lastStart.set(slot, now());
+    acknowledged.delete(slot);
+    try {
+      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), HARNESS_PLAN: String(plan.id) };
+      last = await launcher.start({ agentToken: token, repo: plan.project || undefined, env, slot });
+      db.startPlan(plan.id, slot, new Date(now()).toISOString());
+    } catch (err) {
+      if (!err.refused) {
+        last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+        return;
+      }
+      db.startPlan(plan.id, slot, new Date(now()).toISOString());
+      db.finishPlan(plan.id, { error: `The planning run could not be started: ${err.message}` });
+    }
+  }
+
+  /**
+   * A plan whose container has ended without handing in a proposal has
+   * failed. (A container that hands one in ends the plan itself, through the
+   * agent API.) A planning run is never a reason to hold the harness, unless
+   * it ended on a configuration problem.
+   */
+  async function recordPlans() {
+    if (!reachable()) return;
+    for (const plan of db.runningPlans()) {
+      const slot = slots().find((entry) => entry.slot === plan.slot);
+      if (slot && active(slot)) continue;
+      let why = `The planning run could not be started${slot?.detail ? `: ${slot.detail}` : '.'}`;
+      if (slot?.state === 'exited') {
+        why = `The planning run ended without a result (exit code ${slot.exit_code}).`;
+        try {
+          const tail = (await launcher.logs(40, slot.slot)).trim().split('\n').slice(-10).join('\n');
+          if (tail) why += `\n\nThe last it printed:\n${tail}`;
+        } catch {
+          // The reason has to do without the output.
+        }
+      }
+      db.finishPlan(plan.id, { error: why.slice(0, 6000) });
+      if (slot && failed(slot) && slot.exit_code !== CONFIG_EXIT) acknowledged.set(slot.slot, signature(slot));
+    }
+  }
+
   /** Starts the harness for each of `planned` ({ item, slot }), until the launcher refuses or cannot be reached. */
   async function launchAll(planned, { remember }) {
     for (const { item, slot } of planned) {
@@ -1376,7 +1514,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (!launcher) return view();
     await refresh();
     await recordRuns();
+    await recordPlans();
     await checkLlm();
+    // A goal the human wants broken down into tickets comes first: they asked for it and are waiting. It takes a
+    // container like a ticket does, and is started whether or not auto-start is on.
+    const plan = db.nextPlan();
+    if (plan && reachable() && !held() && !dayBudget() && maxParallel() > slots().filter(active).length && freeSlots()[0]) {
+      await checkLlm({ force: true });
+      if (!llm?.problem) await launchPlan(plan, freeSlots()[0].slot);
+    }
     // Work to do: tickets in To Do (of any project), or the next pipeline step of a ticket the harness is on.
     // The human is told once when the harness holds everything for a reason other than their own Stop.
     const stuck = held() && !slots().some((slot) => holding(slot) && slot.stopped);
@@ -1499,6 +1645,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       budget_ticket_tokens: config.budget_ticket_tokens,
       budget_day_usd: config.budget_day_usd,
       budget_day_tokens: config.budget_day_tokens,
+      require_ready: config.require_ready,
       retry_limit: config.retry_limit,
       // The address itself is a credential (whoever has it can post there): only whether one is set is told.
       notify_url_set: Boolean(config.notify_url),
@@ -1910,6 +2057,58 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(204).end();
   });
 
+  // --- Plans: a goal broken down into tickets (human, no auth) ------------------
+
+  function existingPlan(req) {
+    const plan = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getPlan(Number(req.params.id)) : undefined;
+    if (!plan) throw new HttpError(404, `There is no plan ${String(req.params.id).slice(0, 20)}`);
+    return plan;
+  }
+
+  app.get('/api/plans', (req, res) => {
+    res.json(db.listPlans({ project: typeof req.query.project === 'string' ? req.query.project : undefined }));
+  });
+
+  app.post('/api/plans', async (req, res) => {
+    const body = bodyOf(req);
+    const goal = requiredText(body.goal, 'goal', MAX_GOAL);
+    const project = await projectFor(body);
+    // The agent that writes the tickets has to read the project, so there must be one.
+    if (project === '') throw new HttpError(422, 'A plan needs a project: choose the project the tickets are for.');
+    res.status(201).json(db.createPlan({ project, goal }));
+  });
+
+  app.get('/api/plans/:id', (req, res) => {
+    res.json(existingPlan(req));
+  });
+
+  // Turns the proposal into Backlog items. `skip` lists the positions (from 1) of proposed tickets to leave out.
+  app.post('/api/plans/:id/accept', (req, res) => {
+    const plan = existingPlan(req);
+    const skip = bodyOf(req).skip ?? [];
+    if (!Array.isArray(skip) || skip.some((position) => !Number.isInteger(position) || position < 1 || position > plan.tickets.length)) {
+      throw new HttpError(422, `skip must list positions of proposed tickets (1 to ${plan.tickets.length})`);
+    }
+    if (plan.status !== 'ready') throw new HttpError(409, `Plan ${plan.id} is ${plan.status}. Tickets can only be created from a plan that is ready.`);
+    const wanted = withoutTickets(plan.tickets, skip);
+    if (wanted.length === 0) throw new HttpError(422, 'Every proposed ticket is left out, so there is nothing to create. Discard the plan instead.');
+    const items = db.acceptPlan(plan.id, wanted);
+    if (!items) throw new HttpError(409, `Plan ${plan.id} is no longer ready.`);
+    res.status(201).json(items);
+  });
+
+  app.post('/api/plans/:id/retry', (req, res) => {
+    const plan = existingPlan(req);
+    if (!db.retryPlan(plan.id)) throw new HttpError(409, `Plan ${plan.id} is ${plan.status}. Only a plan that failed can be written again.`);
+    res.json(db.getPlan(plan.id));
+  });
+
+  app.delete('/api/plans/:id', (req, res) => {
+    const plan = existingPlan(req);
+    if (!db.discardPlan(plan.id)) throw new HttpError(409, `Plan ${plan.id} is ${plan.status} already.`);
+    res.status(204).end();
+  });
+
   // --- Harness control (human, no auth) ---------------------------------------
 
   app.get('/api/harness', (req, res) => {
@@ -2081,6 +2280,41 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     }
     // recorded: false if no harness run is under way for the item (an agent that was not started by BotTheBuilder).
     res.json({ recorded: db.noteRunUsage(item.id, usage) });
+  });
+
+  // A plan as the agent that writes its tickets needs it: the goal, and the tickets the project already has.
+  app.get('/api/agent/plans/:id', (req, res) => {
+    const plan = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getPlan(Number(req.params.id)) : undefined;
+    if (!plan) throw new HttpError(404, `There is no plan ${req.params.id.slice(0, 20)}`);
+    const existing = db
+      .listItems({ project: plan.project })
+      .filter((item) => item.status !== 'Done')
+      .slice(0, 100)
+      .map((item) => ({ id: item.id, title: item.title, status: item.status }));
+    res.json({ id: plan.id, project: plan.project, goal: plan.goal, status: plan.status, existing });
+  });
+
+  // The agent hands in its proposal, or says why there is none. Either way the plan stops being written.
+  app.post('/api/agent/plans/:id/result', (req, res) => {
+    const plan = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getPlan(Number(req.params.id)) : undefined;
+    if (!plan) throw new HttpError(404, `There is no plan ${req.params.id.slice(0, 20)}`);
+    const body = bodyOf(req);
+    const usage = body.usage && typeof body.usage === 'object' ? body.usage : {};
+    const whole = (value) => (Number.isInteger(value) && value >= 0 && value <= MAX_TOKENS ? value : null);
+    const used = { tokens_sent: whole(usage.tokens_sent), tokens_received: whole(usage.tokens_received), cost_usd: typeof usage.cost_usd === 'number' && usage.cost_usd >= 0 && usage.cost_usd <= MAX_BUDGET_USD ? usage.cost_usd : null };
+    let outcome;
+    if (body.error !== undefined) outcome = { error: requiredText(body.error, 'error', 20_000) };
+    else {
+      try {
+        outcome = { tickets: planTickets(body.tickets) };
+      } catch (err) {
+        if (!(err instanceof HttpError)) throw err;
+        // A proposal that cannot be used is the plan's failure, said in the plan, not an error for the agent to deal with.
+        outcome = { error: `The agent's proposal could not be used: ${err.message}.` };
+      }
+    }
+    if (!db.finishPlan(plan.id, { ...outcome, usage: used })) throw new HttpError(409, `Plan ${plan.id} is ${plan.status}: it is not being written, so no result is taken for it.`);
+    res.json(db.getPlan(plan.id));
   });
 
   app.get('/api/agent/pipeline', (req, res) => {

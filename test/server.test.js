@@ -11,8 +11,9 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
+import { readyProblems } from '../public/ready.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -841,7 +842,7 @@ test('a failed step sets its ticket aside while the others go on; provider troub
     if (notifierFails) throw new Error('HTTP 500');
     sent.push({ url, ...payload });
   };
-  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock, notifier });
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock, notifier });
   const next = (seconds = 60) => {
     clock += seconds * 1000;
     return harness.tick();
@@ -942,6 +943,7 @@ test('a failed step sets its ticket aside while the others go on; provider troub
   view = (await human('POST', '/api/harness/start')).data;
   assert.deepEqual([view.held, view.held_reason, started().at(-1)], [false, null, e]);
 
+
   // A stop by the human holds everything too, but is nothing to notify them about.
   await human('POST', '/api/harness/stop');
   view = await next();
@@ -966,6 +968,164 @@ test('a failed step sets its ticket aside while the others go on; provider troub
   exits(3);
   await next();
   assert.equal((await item(e)).hold_reason, 'The model provider kept failing: its step 1 (Plan) was tried 1 times.');
+
+  // If the server is restarted, what it remembers is gone, but the records are not: a container whose failure
+  // was dealt with (its ticket is on hold) is no reason to hold everything again.
+  const failedBefore = { state: 'exited', exit_code: 3, started_at: '2026-12-03T09:00:00Z', finished_at: '2026-12-03T09:01:00Z' };
+  const leftover = Object.assign(fakeLauncher(failedBefore), { starts: [] });
+  const restarted = createHarnessControl({ db, token: TOKEN, launcher: leftover, now: () => clock });
+  assert.equal((await restarted.tick()).held, false, 'the last run in that container failed, and its ticket was set aside for it');
+  // One that was killed or stopped, or that has no such record, still is.
+  const killed = createHarnessControl({ db, token: TOKEN, launcher: fakeLauncher({ ...failedBefore, exit_code: 137 }), now: () => clock });
+  assert.equal((await killed.tick()).held, true);
+});
+
+test('a goal is broken down into proposed tickets by an agent; the human turns the proposal into Backlog items', async (t) => {
+  // The proposal an agent hands in is checked like anything else from outside.
+  const two = [{ title: '  Add   the model ', description: ' d ', acceptance_criteria: '- a', priority: 1 }, { title: 'Use it', depends_on: [1, 1] }];
+  assert.deepEqual(planTickets(two), [
+    { title: 'Add the model', description: 'd', acceptance_criteria: '- a', priority: 1, depends_on: [] },
+    { title: 'Use it', description: '', acceptance_criteria: '', priority: 3, depends_on: [1] },
+  ]);
+  for (const [bad, message] of [
+    [[], /1 to 20 tickets/],
+    ['tickets', /1 to 20 tickets/],
+    [Array.from({ length: 21 }, () => ({ title: 'x' })), /1 to 20 tickets/],
+    [[{ description: 'no title' }], /ticket 1: title is required/],
+    [[{ title: 'x', priority: 'high' }], /ticket 1: priority/],
+    [[{ title: 'x' }, { title: 'y', depends_on: [2] }], /ticket 2: depends_on must list positions of tickets before it/],
+    [[{ title: 'x' }, { title: 'y', depends_on: [3] }], /ticket 2: depends_on/],
+    [['x'], /ticket 1 must be an object/],
+  ]) {
+    assert.throws(() => planTickets(bad), (err) => err.status === 422 && message.test(err.message), JSON.stringify(bad).slice(0, 60));
+  }
+  // Leaving tickets out keeps the rest in order and re-points what depended on later positions.
+  const chain = planTickets([{ title: 'A' }, { title: 'B', depends_on: [1] }, { title: 'C', depends_on: [1, 2] }, { title: 'D', depends_on: [3] }]);
+  assert.deepEqual(withoutTickets(chain, [2]).map((ticket) => [ticket.title, ticket.depends_on]), [['A', []], ['C', [1]], ['D', [2]]]);
+  assert.deepEqual(withoutTickets(chain, [1, 3]).map((ticket) => [ticket.title, ticket.depends_on]), [['B', []], ['D', []]]);
+
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-03T10:00:00Z');
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  const exits = (exit_code = 0) => {
+    launcher.state = { state: 'exited', exit_code };
+  };
+
+  // A plan is a goal for a project.
+  assert.equal((await human('POST', '/api/plans', { goal: '  ' })).status, 422);
+  const orphan = await human('POST', '/api/plans', { goal: 'Export as CSV' });
+  assert.deepEqual([orphan.status, orphan.data.error], [422, 'A plan needs a project: choose the project the tickets are for.']);
+  assert.equal((await human('POST', '/api/plans', { goal: 'x', project: 'nowhere' })).status, 422);
+  const created = await human('POST', '/api/plans', { goal: 'Let people export the board as CSV.', project: 'alpha' });
+  assert.deepEqual([created.status, created.data.status, created.data.project, created.data.tickets], [201, 'pending', 'alpha', []]);
+  const plan = created.data.id;
+  const existing = (await human('POST', '/api/items', { title: 'Already there', project: 'alpha' })).data.id;
+
+  // The harness is started for it, in that project's folder, also with auto-start off, and ahead of tickets.
+  await human('POST', '/api/harness/auto-start', { enabled: false });
+  await human('POST', '/api/items', { title: 'A ticket of beta', project: 'beta' }).then(({ data }) => human('POST', `/api/items/${data.id}/move`, { status: 'To Do' }));
+  let view = await next();
+  assert.deepEqual([launcher.starts.length, launcher.starts[0].repo, launcher.starts[0].env.HARNESS_PLAN, launcher.starts[0].env.HARNESS_TICKET], [1, 'alpha', String(plan), undefined]);
+  assert.deepEqual([view.state, view.planning], ['running', [{ id: plan, project: 'alpha', status: 'running' }]]);
+  assert.equal((await human('GET', `/api/plans/${plan}`)).data.status, 'running');
+  await next();
+  assert.equal(launcher.starts.length, 1, 'one container per plan');
+
+  // The agent reads the goal and what the project has already, and hands in its proposal.
+  assert.equal((await human('GET', `/api/agent/plans/${plan}`)).status, 401);
+  assert.deepEqual((await agent('GET', `/plans/${plan}`)).data, { id: plan, project: 'alpha', goal: 'Let people export the board as CSV.', status: 'running', existing: [{ id: existing, title: 'Already there', status: 'Backlog' }] });
+  assert.equal((await agent('GET', '/plans/999')).status, 404);
+  const proposal = [
+    { title: 'Add export.js', description: 'toCsv(items).', acceptance_criteria: '- it exists', priority: 2 },
+    { title: 'Add an Export button', depends_on: [1] },
+    { title: 'Document the export', depends_on: [1, 2] },
+  ];
+  const handed = await agent('POST', `/plans/${plan}/result`, { tickets: proposal, usage: { tokens_sent: 9000, tokens_received: 800, cost_usd: 0.12 } });
+  assert.deepEqual([handed.status, handed.data.status, handed.data.tickets.length, handed.data.tokens_sent, handed.data.cost_usd], [200, 'ready', 3, 9000, 0.12]);
+  assert.equal((await agent('POST', `/plans/${plan}/result`, { tickets: proposal })).status, 409, 'once');
+  exits();
+  view = await next();
+  assert.deepEqual([view.planning, view.held], [[], false]);
+  assert.deepEqual((await human('GET', '/api/plans?project=alpha')).data.map((entry) => [entry.id, entry.status]), [[plan, 'ready']]);
+  assert.deepEqual((await human('GET', '/api/plans?project=beta')).data, []);
+  assert.equal((await human('GET', `/api/items?project=alpha`)).data.length, 1, 'a proposal is not tickets yet: only the human creates those');
+
+  // The human leaves one out and accepts the rest: Backlog items of the project, linked as proposed.
+  for (const skip of [[0], [4], 'all', [1.5]]) assert.equal((await human('POST', `/api/plans/${plan}/accept`, { skip })).status, 422, JSON.stringify(skip));
+  assert.equal((await human('POST', `/api/plans/${plan}/accept`, { skip: [1, 2, 3] })).status, 422);
+  const accepted = await human('POST', `/api/plans/${plan}/accept`, { skip: [2] });
+  assert.equal(accepted.status, 201);
+  const [first, third] = accepted.data;
+  assert.deepEqual(accepted.data.map((entry) => [entry.title, entry.status, entry.project, entry.priority, entry.blocked_by]), [
+    ['Add export.js', 'Backlog', 'alpha', 2, []],
+    ['Document the export', 'Backlog', 'alpha', 3, [first.id]],
+  ]);
+  assert.equal(first.description, 'toCsv(items).\n\n(From the plan for: Let people export the board as CSV.)');
+  assert.equal(third.acceptance_criteria, '');
+  assert.equal((await human('POST', `/api/plans/${plan}/accept`)).status, 409, 'a plan is accepted once');
+  assert.deepEqual((await human('GET', '/api/plans')).data, [], 'and is then out of the list');
+
+  // A planning run that ends without handing anything in fails the plan, without holding the harness.
+  const second = (await human('POST', '/api/plans', { goal: 'Another goal', project: 'beta' })).data.id;
+  await next();
+  assert.equal(launcher.starts.at(-1).env.HARNESS_PLAN, String(second));
+  exits(1);
+  view = await next();
+  let failedPlan = (await human('GET', `/api/plans/${second}`)).data;
+  assert.deepEqual([failedPlan.status, view.held], ['failed', false]);
+  assert.match(failedPlan.error, /^The planning run ended without a result \(exit code 1\)\.\n\nThe last it printed:\nlast 40 lines/);
+  // It can be written again, or discarded; so can one whose agent says it cannot do it.
+  assert.equal((await human('POST', `/api/plans/${plan}/retry`)).status, 409);
+  assert.equal((await human('POST', `/api/plans/${second}/retry`)).data.status, 'pending');
+  await next();
+  assert.equal(launcher.starts.at(-1).env.HARNESS_PLAN, String(second));
+  const gaveUp = await agent('POST', `/plans/${second}/result`, { error: 'The model wrote no JSON.' });
+  assert.deepEqual([gaveUp.data.status, gaveUp.data.error], ['failed', 'The model wrote no JSON.']);
+  assert.equal((await human('DELETE', `/api/plans/${second}`)).status, 204);
+  assert.equal((await human('DELETE', `/api/plans/${second}`)).status, 409);
+  assert.equal((await human('GET', '/api/plans/abc')).status, 404);
+  // A start the launcher refuses (the project's folder is gone) fails the plan with the reason.
+  exits();
+  const third2 = (await human('POST', '/api/plans', { goal: 'Third goal', project: 'beta' })).data.id;
+  launcher.refuse = '"beta" is not a git repository directly inside the projects folder.';
+  await next();
+  failedPlan = (await human('GET', `/api/plans/${third2}`)).data;
+  assert.deepEqual([failedPlan.status, failedPlan.error], ['failed', 'The planning run could not be started: "beta" is not a git repository directly inside the projects folder.']);
+});
+
+test('a ticket that says too little is marked, and the harness leaves such tickets alone if the human wants that', async (t) => {
+  assert.deepEqual(readyProblems({ description: 'Export the whole board as a CSV file from the top bar.', acceptance_criteria: '- a file is downloaded' }), []);
+  assert.deepEqual(readyProblems({ description: 'do it', acceptance_criteria: ' ' }), ['the description says little or nothing', 'there are no acceptance criteria']);
+  assert.deepEqual(readyProblems({ title: 'only a title' }), ['the description says little or nothing', 'there are no acceptance criteria']);
+  assert.deepEqual(readyProblems({ description: 'x'.repeat(30), acceptance_criteria: '' }), ['there are no acceptance criteria']);
+
+  const launcher = fakeLauncher();
+  let clock = 1_000_000;
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  assert.equal((await human('PATCH', '/api/harness/config', { require_ready: 'yes' })).status, 422);
+  assert.equal((await human('PATCH', '/api/harness/config', { require_ready: true })).data.require_ready, true);
+  const thin = await itemIn('To Do', { title: 'Fix it' });
+  let view = await next();
+  assert.deepEqual([launcher.starts.length, view.todo, view.unready, view.state], [0, 0, [{ id: thin, title: 'Fix it', project: '' }], 'idle'], 'it stays in To Do, and that is not an error');
+  // Once the human has filled it in, it is taken.
+  await human('PATCH', `/api/items/${thin}`, { description: 'The export button does nothing when the board is empty.', acceptance_criteria: '- an empty board exports a header row' });
+  view = await next();
+  assert.deepEqual([launcher.starts.length, view.unready], [1, []]);
+  // Without the setting, every ticket is taken as before.
+  const other = await itemIn('To Do', { title: 'Another thin one' });
+  await human('PATCH', '/api/harness/config', { require_ready: false });
+  await human('POST', `/api/items/${thin}/move`, { status: 'Done' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await next();
+  assert.equal(launcher.starts.at(-1).env.HARNESS_TICKET, String(other));
 });
 
 test('images and videos can be attached to a ticket; what a file is, is decided by its content', async (t) => {
@@ -2957,6 +3117,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
     budget_ticket_tokens: 0,
     budget_day_usd: 0,
     budget_day_tokens: 0,
+    require_ready: false,
     retry_limit: 2,
     notify_url_set: false,
     notify_events: ['question', 'review', 'hold', 'stopped'],
@@ -4679,7 +4840,7 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
       console.log('litellm.RateLimitError: AnthropicException - {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit."}}');
       process.exit(0);
     }
-    appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\nAider reviewed it. No findings.\\n\\n> Tokens: 10 sent, 10 received.\\n');
+    appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\n' + (process.env.STUB_ANSWER ?? 'Aider reviewed it. No findings.') + '\\n\\n> Tokens: 10 sent, 10 received.\\n');
     // What Aider prints after each reply of the model; the session cost is a running total.
     console.log('Tokens: 4.2k sent, 1.1k cache hit, 350 received. Cost: $0.02 message, $0.02 session.');
     console.log('Tokens: 12k sent, 1,234 received. Cost: $0.03 message, $0.05 session.');
@@ -4788,6 +4949,47 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.equal(run.code, 3, run.stdout);
   assert.match(run.stdout, /FAILED, BUT IT MAY PASS: Aider finished without committing any change\. This looks like trouble at the model provider \("RateLimitError"\)/);
   assert.equal((await item(third)).status, 'In Progress');
+
+  // Started for a plan instead of a ticket, it has the model break the goal down and hands the proposal in.
+  const planFor = (goal) => {
+    const plan = db.createPlan({ project: '', goal });
+    db.startPlan(plan.id, 0, new Date().toISOString());
+    return plan.id;
+  };
+  const proposal = [
+    { title: 'Add the export module', description: 'Create export.js with toCsv().', acceptance_criteria: '- toCsv exists', priority: 2, depends_on: [] },
+    { title: 'Add an Export button', description: 'Call toCsv() from the toolbar.', acceptance_criteria: '- the button downloads a file', depends_on: [1] },
+  ];
+  let plan = planFor('Let people export the board as CSV.');
+  const before = git('rev-parse', 'main');
+  run = await runHarness({ HARNESS_PLAN: String(plan), HARNESS_TICKET: '', STUB_ANSWER: 'I looked at the code. Two tickets will do.\n\n```json\n' + JSON.stringify(proposal, null, 2) + '\n```' });
+  assert.equal(run.code, 0, run.stdout);
+  call = calls().at(-1);
+  assert.equal(flag(call.args, '--chat-mode'), 'ask', 'planning changes nothing');
+  assert.match(call.prompt, /# The goal\nLet people export the board as CSV\.\n\n# Tickets the project already has \(do not propose what they cover\)\n- #\d+ /);
+  assert.match(call.prompt, /End your answer with the tickets as one JSON array in a ```json block/);
+  let written = db.getPlan(plan);
+  assert.deepEqual([written.status, written.error, written.tokens_sent], ['ready', null, 16200 + 1100]);
+  assert.deepEqual(written.tickets, [{ ...proposal[0] }, { ...proposal[1], priority: 3 }]);
+  assert.match(run.stdout, /plan \d+: proposed 2 ticket\(s\)/);
+  assert.equal(git('rev-parse', 'main'), before, 'and nothing is pushed');
+  // An answer without the tickets fails the plan, in words the human can read; so does a proposal that makes no sense.
+  plan = planFor('Something vague.');
+  run = await runHarness({ HARNESS_PLAN: String(plan), HARNESS_TICKET: '', STUB_ANSWER: 'I am not sure what you want.' });
+  assert.equal(run.code, 0, run.stdout);
+  written = db.getPlan(plan);
+  assert.equal(written.status, 'failed');
+  assert.match(written.error, /^The model did not end its answer with the tickets as a JSON list\. The end of what it wrote:\n\nI am not sure what you want\./);
+  plan = planFor('Circular.');
+  run = await runHarness({ HARNESS_PLAN: String(plan), HARNESS_TICKET: '', STUB_ANSWER: '[{"title": "A", "depends_on": [2]}, {"title": "B"}]' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual([db.getPlan(plan).status, db.getPlan(plan).error], ['failed', "The agent's proposal could not be used: ticket 1: depends_on must list positions of tickets before it in the list (1 to 0)."]);
+  // A plan the human discarded meanwhile is left alone.
+  plan = planFor('Changed my mind.');
+  db.discardPlan(plan);
+  run = await runHarness({ HARNESS_PLAN: String(plan), HARNESS_TICKET: '' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /plan \d+ is not waiting to be written any more \(it is discarded\)/);
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {

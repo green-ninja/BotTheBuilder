@@ -204,6 +204,38 @@ release it.
 
 To take a ticket back before the agent starts, drag it from To Do to Backlog.
 
+A card in Backlog or To Do that carries the badge **needs detail** has next to
+no description, or no acceptance criteria. The agent would have to guess.
+Hover over the badge to see which it is. If you would rather not have such
+tickets worked on at all, tick "Only take tickets from To Do that say
+enough" in the harness **Settings**: they then wait in To Do until you have
+filled them in, and the yellow line under the top bar names them.
+
+## Planning tickets from a goal
+
+You do not have to write every ticket yourself. Press **Plan tickets** in the
+top bar (it is there when a project is chosen and the harness is set up),
+describe what you want, and press **Propose tickets**.
+
+- The agent starts within a few seconds, reads the project, and writes the
+  tickets it would need: at most twelve, each with a description, acceptance
+  criteria, a priority, and the tickets that must be done before it. It
+  changes nothing in the project. With a slow model this takes a few
+  minutes; you can close the dialog and come back.
+- The proposal then appears in the dialog. Read it. Untick what you do not
+  want, and press **Create the ticked tickets**.
+- The tickets land in **Backlog**, in the proposed order, with "Blocked by"
+  filled in where one builds on another. They are ordinary tickets from then
+  on: edit them, reorder them, and drag them to To Do when you are happy.
+- If nothing usable came of it, the dialog says why. **Try again** repeats
+  it; **Discard** drops it. Writing the goal more concretely usually helps
+  more than trying again.
+- A proposal you do not decide on stays in the dialog until you do.
+
+A good goal says what should be possible afterwards and anything that must
+not change. It does not need to say how: finding the files is the agent's
+part.
+
 ## Which item the agent takes next
 
 The agent always takes the To Do card with the lowest priority number. Among

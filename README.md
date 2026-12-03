@@ -38,6 +38,9 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 - The agent can suggest follow-up tickets for work it notices outside its
   ticket. Suggestions wait in a list; you add one to the Backlog or discard
   it. The agent never creates tickets itself.
+- You can give the agent a goal instead of tickets: it reads the project and
+  proposes the tickets for it, in order, with what each needs done first. You
+  untick what you do not want and add the rest to the Backlog.
 - Images and videos can be attached to a ticket: a screenshot of the bug, a
   mock-up of what you want. A model that accepts images is shown the images.
 - Tickets can be archived: hidden from the board and from the agent, but never
@@ -351,6 +354,38 @@ received from it, and what that cost.
 - Budgets are checked between runs, when the numbers are in. A run that is
   under way is never cut off, so a budget can be overshot by one step.
 
+### From a goal to tickets
+
+Writing good tickets is most of the work of using an agent. **Plan tickets**
+in the top bar does the first draft:
+
+1. Describe the goal in your own words: a feature, a specification, a list of
+   wishes.
+2. BotTheBuilder starts a harness container in the project's folder, ahead of
+   waiting tickets and also with Auto-start off. The coding tool from the
+   settings reads the repository and writes up to 12 tickets, each with a
+   description that names the files concerned, acceptance criteria, a
+   priority, and which of the other tickets have to be done first. It changes
+   nothing.
+3. The proposal appears in the same dialog. Untick the tickets you do not
+   want and press **Create the ticked tickets**: they become Backlog items of
+   the project, and "Blocked by" is filled in from the proposed order, so the
+   agent later takes them in a sensible sequence (and, with several tickets
+   at a time, only works side by side on tickets that do not build on each
+   other).
+
+Nothing is a ticket until you create it, and Backlog is where they land: you
+still read, edit and release them. If no usable proposal comes of a goal (the
+model wrote no list, the run failed), the dialog says why and offers to try
+again.
+
+**Tickets that say too little.** An agent knows nothing but the ticket. A
+card in Backlog or To Do gets a "needs detail" badge when its description is
+shorter than a sentence or it has no acceptance criteria. With the setting
+"Only take tickets from To Do that say enough", the harness leaves such
+tickets in To Do until you have filled them in, and the yellow line names
+them.
+
 ### Running unattended
 
 The harness is meant to be left alone, overnight for example. What it does
@@ -515,6 +550,7 @@ database and apply from the next ticket.
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Only take tickets that say enough | The harness leaves To Do tickets alone that have next to no description or no acceptance criteria. Off by default |
 | Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
 | Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
 | Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |

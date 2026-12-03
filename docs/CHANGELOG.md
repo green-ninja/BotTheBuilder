@@ -3,6 +3,60 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) From a goal to tickets, and tickets that say too little
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Fifth of the suggestions.
+
+What changed:
+
+- New table `plans`. A plan is a goal for a project; an agent proposes the
+  tickets for it, and the human turns the proposal into Backlog items.
+- New human endpoints: `GET` and `POST /api/plans`, `GET` and
+  `DELETE /api/plans/{id}`, `POST /api/plans/{id}/accept` (with `skip`) and
+  `POST /api/plans/{id}/retry`. New agent endpoints:
+  `GET /api/agent/plans/{id}` and `POST /api/agent/plans/{id}/result`.
+- The supervisor starts a harness container for a waiting plan, ahead of
+  tickets and also with auto-start off, with `HARNESS_PLAN` set. `harness.py`
+  then has the coding tool read the project and write up to 12 tickets as a
+  JSON list, and hands the proposal in. A run that hands nothing in fails the
+  plan; it never holds the harness.
+- Accepting creates the items in one transaction; a proposed ticket's
+  `depends_on` becomes the item's `blocked_by`. The agent still cannot
+  create items.
+- New file `public/ready.js` (`readyProblems`): a ticket lacks detail if its
+  description is shorter than 30 characters or it has no acceptance
+  criteria. The board marks such cards in Backlog and To Do with "needs
+  detail". New harness setting `require_ready` (off by default): the harness
+  then leaves such tickets in To Do. `GET /api/harness` has `unready` and
+  `planning`.
+- UI: "Plan tickets" in the top bar with a dialog for the goal, the proposal
+  and its decision; the badge; the setting; the yellow line names tickets
+  that are not taken.
+- API version is now 1.29.0.
+
+What a planning run used is kept on the plan and is not counted against the
+budgets.
+
+Also fixed, from the previous change: after a restart of the server, the
+container of a ticket that had been put on hold held the whole harness again
+until Start was pressed. The supervisor now works out from the recorded runs
+which failed containers were dealt with (`settled`, `db.lastRunInSlot`).
+
+Files touched:
+
+- `db.js` (table `plans`, `createPlan`, `getPlan`, `listPlans`, `nextPlan`,
+  `runningPlans`, `startPlan`, `finishPlan`, `retryPlan`, `discardPlan`,
+  `acceptPlan`), `server.js` (`planTickets`, `withoutTickets`, `launchPlan`,
+  `recordPlans`, `freeSlots`, `tick`, `ready`, `view`, `mergeHarnessConfig`,
+  the eight routes), `harness.py` (`PLAN`, `plan_prompt`, `parse_tickets`,
+  `make_plan`, `main`)
+- `public/ready.js` (new), `public/index.html`, `public/app.js`
+  (`showPlans`, `proposedTicket`, `submitPlan`, `card`, `harnessNotice`)
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Running unattended: holds, retries and notifications
 
 Requested directly by the human ("Implement all of the suggestions one by

@@ -278,6 +278,32 @@ When that happens:
 The human may unarchive the item later. It then reappears as it was (still
 `In Progress` and claimed by you), and you will find it in step 0 of the loop.
 
+## Writing tickets for a goal (only if you were started for it)
+
+The human can ask for a goal to be broken down into tickets. The built-in
+harness is then started with the id of a plan instead of a ticket. If that is
+you:
+
+1. `GET /api/agent/plans/<id>` gives you the `goal`, the `project`, the plan's
+   `status` and `existing`, the tickets the project already has. Go on only
+   while the status is `running`.
+2. Read the project. Change nothing.
+3. Hand in your proposal with `POST /api/agent/plans/<id>/result`:
+
+   ```sh
+   curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+     -d '{"tickets": [{"title": "Add export.js with toCsv()", "description": "...", "acceptance_criteria": "- ...", "priority": 3, "depends_on": []},
+                      {"title": "Add an Export button", "description": "...", "acceptance_criteria": "- ...", "priority": 3, "depends_on": [1]}]}' \
+     "$BOARD/api/agent/plans/3/result"
+   ```
+
+   At most 20 tickets. `depends_on` lists the positions (1 is the first) of
+   earlier tickets in your list that have to be done first. If you cannot
+   make a proposal, send `{"error": "why"}` instead.
+
+This does not create tickets. The human reads your proposal and creates the
+ones they want; you still may not create items.
+
 ## Reporting what your work used (optional)
 
 If you know how many tokens your model was sent and returned while you worked

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.28.0",
+    "version": "1.29.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.28.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.29.0" }, "paths": {} } } }
           }
         }
       }
@@ -559,6 +559,65 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "422": { "$ref": "#/components/responses/Invalid" }
         }
+      }
+    },
+    "/api/plans": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "Plans that are not decided yet",
+        "description": "A plan is a goal the human wants broken down into tickets. An agent reads the project and proposes the tickets; nothing becomes a ticket until the human accepts the proposal. This lists the plans that are waiting for an agent (`pending`), being written (`running`), proposed (`ready`) or failed (`failed`), oldest first. Accepted and discarded plans are left out.",
+        "parameters": [{ "name": "project", "in": "query", "required": false, "description": "Only the plans of this project.", "schema": { "type": "string" }, "example": "my-project" }],
+        "responses": { "200": { "description": "The plans", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Plan" } } } } } }
+      },
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Have a goal broken down into tickets",
+        "description": "Creates a plan for a project. BotTheBuilder then starts a harness container for it (ahead of tickets, and also with auto-start off) in which the coding tool of the harness settings reads the project and writes a proposal. Poll GET /api/plans/{id} until its status is `ready` or `failed`. Needs the harness, and a project: the agent has to read the repository.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["goal"], "properties": { "goal": { "type": "string", "maxLength": 20000, "description": "What is wanted, in the human's words: a feature, a specification, a list of wishes" }, "project": { "type": "string", "description": "The project the tickets are for. Default: the current project" } } }, "example": { "goal": "Let people export the board as CSV, from a button in the top bar.", "project": "my-project" } } } },
+        "responses": {
+          "201": { "description": "The plan, waiting for an agent", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Plan" } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/plans/{id}": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "One plan with its proposal",
+        "description": "The plan with its status and, once it is ready, the proposed tickets in `tickets`; if it failed, `error` says why.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": { "200": { "description": "The plan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Plan" } } } }, "404": { "$ref": "#/components/responses/NotFound" } }
+      },
+      "delete": {
+        "tags": ["Items (human)"],
+        "summary": "Discard a plan",
+        "description": "The human does not want the plan, at whatever stage it is. A proposal an agent hands in afterwards is not taken.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": { "204": { "description": "Discarded" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "description": "It was accepted or discarded already", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Plan 3 is accepted already." } } } } }
+      }
+    },
+    "/api/plans/{id}/accept": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Turn a proposal into tickets",
+        "description": "Creates one Backlog item in the plan's project for every proposed ticket, in the proposed order, all or none. An item whose ticket `depends_on` others is `blocked_by` the items those became, so the agent takes them in the right order. `skip` leaves proposed tickets out; what depended on them no longer does. The plan is then `accepted` and leaves the list.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "skip": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Positions (1 = the first) of proposed tickets not to create" } } }, "example": { "skip": [2] } } } },
+        "responses": {
+          "201": { "description": "The items that were created", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The plan is not ready", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Plan 3 is running. Tickets can only be created from a plan that is ready." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
+    "/api/plans/{id}/retry": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Have a failed plan written again",
+        "description": "Puts a failed plan back in line, so that a harness container is started for it again. No request body.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "responses": { "200": { "description": "The plan, waiting for an agent again", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Plan" } } } }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "description": "The plan has not failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Plan 3 is ready. Only a plan that failed can be written again." } } } } }
       }
     },
     "/api/suggestions": {
@@ -1191,6 +1250,37 @@
         }
       }
     },
+    "/api/agent/plans/{id}": {
+      "get": {
+        "tags": ["Agent"],
+        "summary": "A plan to write tickets for",
+        "description": "What an agent needs to break a goal down into tickets: the goal, the project, the plan's status (write a proposal only while it is `running`) and the tickets the project has already that are not Done, so that they are not proposed again. The built-in harness is started with HARNESS_PLAN set to the plan's id.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "security": [{ "agentToken": [] }],
+        "responses": {
+          "200": { "description": "The plan as the agent sees it", "content": { "application/json": { "schema": { "type": "object", "properties": { "id": { "type": "integer" }, "project": { "type": "string" }, "goal": { "type": "string" }, "status": { "type": "string" }, "existing": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "status": { "type": "string" } } } } } }, "example": { "id": 3, "project": "my-project", "goal": "Let people export the board as CSV.", "status": "running", "existing": [{ "id": 12, "title": "Add a top bar", "status": "Review" }] } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/agent/plans/{id}/result": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Hand in the proposal for a plan",
+        "description": "Ends the writing of a plan: with `tickets` it becomes `ready` for the human, with `error` it is `failed`. Tickets that cannot be used (no title, a `depends_on` that names a later ticket, more than 20) also fail the plan, with the reason in its `error`; the answer is still 200, with the plan. This creates no items: only the human does, by accepting the proposal.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "description": "Id of the plan", "schema": { "type": "integer", "minimum": 1 }, "example": 3 }],
+        "security": [{ "agentToken": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "tickets": { "type": "array", "maxItems": 20, "items": { "$ref": "#/components/schemas/ProposedTicket" } }, "error": { "type": "string", "description": "Instead of tickets: why there is no proposal" }, "usage": { "type": "object", "description": "What the run used: tokens_sent, tokens_received, cost_usd", "properties": { "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } } }, "example": { "tickets": [{ "title": "Add export.js with toCsv()", "description": "Create export.js ...", "acceptance_criteria": "- toCsv(items) returns CSV text", "priority": 3, "depends_on": [] }, { "title": "Add an Export button to the top bar", "description": "...", "acceptance_criteria": "- the button downloads board.csv", "priority": 3, "depends_on": [1] }] } } } },
+        "responses": {
+          "200": { "description": "The plan, now ready or failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Plan" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The plan is not being written (the human discarded it, or a result was handed in already)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Plan 3 is discarded: it is not being written, so no result is taken for it." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
     "/api/agent/pipeline": {
       "get": {
         "tags": ["Agent"],
@@ -1517,6 +1607,9 @@
           "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name, returns (how often it was sent back a step) and slot (the harness container at work on it, null between two steps); null if none. With several tickets at a time this is one of them, see `workers`", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" }, "slot": { "type": ["integer", "null"] } } },
           "workers": { "type": "array", "description": "Every ticket the harness is in the middle of, each with the same fields as `working`. More than one only if `max_parallel` is above 1", "items": { "type": "object" } },
           "max_parallel": { "type": "integer", "description": "How many tickets the harness works on at the same time (the setting; default 1)" },
+          "planning": { "type": "array", "description": "The plans that are waiting for, or being written by, a harness container: id, project and status", "items": { "type": "object" } },
+          "unready": { "type": "array", "description": "With the setting require_ready: the To Do items the harness does not take because they say too little (id, title, project)", "items": { "type": "object" } },
+          "reviews": { "type": "array", "description": "The items in Review, in all projects (id, title, project)", "items": { "type": "object" } },
           "holds": { "type": "array", "description": "The In Progress items that are on hold, in all projects: id, title, project, kind and reason. They are not worked on until resumed", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string" }, "reason": { "type": "string" } } } },
           "budget": { "type": "object", "description": "The budgets of the settings (0 = no limit) and what the harness runs of the last 24 hours have used", "properties": { "ticket_usd": { "type": "number" }, "ticket_tokens": { "type": "integer" }, "day_usd": { "type": "number" }, "day_tokens": { "type": "integer" }, "day_spent": { "type": "object", "properties": { "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } } },
           "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps that apply to the current project (its own pipeline if it has one, else the shared one), in order" },
@@ -1592,6 +1685,7 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "How often a step is tried again by itself when it failed because the model provider had trouble (rate limit, overload, no connection). The waits are 1, 5, 15, 30 and 60 minutes. After that many tries the ticket is put on hold. Default 2; 0: never" },
           "notify_url_set": { "type": "boolean", "description": "Whether a notification address is stored. The address itself is never returned: whoever has it can post there" },
           "notify_events": { "type": "array", "items": { "type": "string", "enum": ["question", "review", "hold", "stopped"] }, "description": "What a notification is sent for. question: an agent asks the human a question. review: a ticket was submitted for review. hold: a ticket was put on hold. stopped: the harness holds everything (not after a stop by the human). Default: all four" },
@@ -1655,6 +1749,38 @@
           "mime": { "type": "string", "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/quicktime", "video/webm"], "description": "The type found in the file's content" },
           "size": { "type": "integer", "description": "Bytes" },
           "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ProposedTicket": {
+        "type": "object",
+        "description": "A ticket an agent proposes for a plan.",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "maxLength": 200 },
+          "description": { "type": "string" },
+          "acceptance_criteria": { "type": "string" },
+          "priority": { "type": "integer", "minimum": 0, "description": "Lower is more urgent. Default 3" },
+          "depends_on": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Positions (1 = the first) of tickets earlier in the same list that have to be done before this one" }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "description": "A goal to be broken down into tickets, and the proposal an agent made for it.",
+        "required": ["id", "project", "goal", "status", "tickets", "error", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "project": { "type": "string" },
+          "goal": { "type": "string" },
+          "status": { "type": "string", "enum": ["pending", "running", "ready", "failed", "accepted", "discarded"], "description": "pending: waiting for a harness container. running: an agent is writing the proposal. ready: `tickets` holds the proposal. failed: `error` says why there is none. accepted: the human created the tickets. discarded: the human did not want it" },
+          "tickets": { "type": "array", "items": { "$ref": "#/components/schemas/ProposedTicket" }, "description": "The proposal; empty until the plan is ready" },
+          "error": { "type": ["string", "null"] },
+          "slot": { "type": ["integer", "null"], "description": "The harness container that is or was at work on it" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "started_at": { "type": ["string", "null"], "format": "date-time" },
+          "ended_at": { "type": ["string", "null"], "format": "date-time" },
+          "tokens_sent": { "type": ["integer", "null"], "description": "What the planning run used, if it said. It is not counted against the budgets" },
+          "tokens_received": { "type": ["integer", "null"] },
+          "cost_usd": { "type": ["number", "null"] }
         }
       },
       "Suggestion": {
@@ -1786,6 +1912,7 @@
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
           "budget_day_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens. 0: no limit" },
+          "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "See the same field in the answer" },
           "notify_url": { "type": ["string", "null"], "description": "Where notifications are sent: an http or https address that takes a JSON POST (see POST /api/harness/notify-test for the body). Empty or null: none. Write-only" },
           "notify_events": { "type": "array", "items": { "type": "string", "enum": ["question", "review", "hold", "stopped"] }, "description": "Which events to send" },

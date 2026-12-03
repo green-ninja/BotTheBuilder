@@ -57,7 +57,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `runs.tokens_sent`, `runs.tokens_received` and `runs.cost_usd`, and
 `items.hold_kind`, `items.hold_reason`, `items.round_run` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
-(1.28).
+(1.28). The table `plans` (1.29) is new and is created like any table of a
+new database.
 
 ### `items`
 
@@ -174,6 +175,22 @@ that the same title is not proposed again.
 | `author` | TEXT | the agent's name |
 | `status` | TEXT | `pending`, `accepted` or `discarded` |
 | `created_at` | TEXT | NOT NULL |
+
+### `plans`
+
+One row per goal the human asked to have broken down into tickets.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | INTEGER | primary key |
+| `project` | TEXT | the project the tickets are for |
+| `goal` | TEXT | the human's words |
+| `status` | TEXT | `pending` (waits for a container), `running` (an agent is writing), `ready` (proposal in `tickets`), `failed` (`error` says why), `accepted`, `discarded` |
+| `tickets` | TEXT | the proposal: a JSON list of `{title, description, acceptance_criteria, priority, depends_on}` |
+| `error` | TEXT | why there is no proposal |
+| `slot` | INTEGER | the harness container that is or was at work on it |
+| `created_at`, `started_at`, `ended_at` | TEXT | |
+| `tokens_sent`, `tokens_received`, `cost_usd` | INTEGER, INTEGER, REAL | what the planning run used, if it said |
 
 ### `settings`
 
@@ -402,6 +419,15 @@ the supervisor acts on it in `settle`, once the run is recorded:
   `held_reason`, whatever was settled, until Start (`breakerSeen` remembers
   the newest run the human has answered). Failures that may pass are not
   counted: they wait instead.
+- After a restart of the server, which containers have been dealt with is
+  no longer in memory. `settled` (once, at the first look at the launcher)
+  works it out from the records: a container that ended with exit code 1 or
+  3 does not hold anything if the newest run in its slot is recorded as
+  failed with that exit code and its ticket is not waiting to be continued
+  (it is on hold, has a retry scheduled, or is no longer the harness's). A
+  container without such a record, one that was stopped or killed, and a
+  configuration problem hold as before. What Start had answered about a row
+  of failures is forgotten too, so the breaker may ask again.
 - Resume (`POST /api/items/:id/resume`) clears the hold and the retry count,
   and has the supervisor forget what it last started the item for
   (`forget`), so that the next start is not mistaken for a repetition.
@@ -420,6 +446,53 @@ the supervisor acts on it in `settle`, once the run is recorded:
   entries in `questions`, `reviews` and `holds`, and `held` becoming true),
   with the browser's Notification API, if the human switched them on in that
   browser (`localStorage`). The server is not involved.
+
+### Plans: from a goal to tickets
+
+- `POST /api/plans {goal, project}` stores a plan as `pending`. In `tick`,
+  ahead of the tickets and whether or not auto-start is on, the supervisor
+  takes the oldest pending plan (`db.nextPlan`) and, if nothing holds the
+  harness, the daily budget is not used up and a slot is free within
+  `max_parallel`, starts a container for it (`launchPlan`): the plan's
+  project as the repository, the usual settings, and `HARNESS_PLAN=<id>`
+  instead of `HARNESS_TICKET`. The plan becomes `running` with that slot
+  (`db.startPlan`), which also keeps the slot from being given away
+  (`freeSlots`).
+- In the container, `make_plan` in `harness.py` reads the plan
+  (`GET /api/agent/plans/:id`: goal, project, status and the project's
+  tickets that are not Done), checks out the base branch, and runs the coding
+  tool of the settings as for an `analyse` step with `plan_prompt`: break the
+  goal down into at most 12 tickets and end the answer with them as a JSON
+  array. `parse_tickets` takes the last such array from the answer. It hands
+  in `{tickets}` or `{error}` with `POST /api/agent/plans/:id/result`, plus
+  what the run used, and exits with code 0 either way.
+- The result route validates the proposal (`planTickets`: 1 to 20 tickets, a
+  title each, `depends_on` naming only earlier positions) and ends the plan
+  as `ready` or `failed` (`db.finishPlan`, one conditional UPDATE on
+  `status = 'running'`, so a discarded plan takes no result). A proposal that
+  does not validate fails the plan with the reason; the agent still gets 200.
+- A container that ends without handing anything in fails the plan
+  (`recordPlans`: the exit code and its last lines become the `error`). Such
+  a run never holds the harness, unless it ended on a configuration problem.
+  A start the launcher refuses fails the plan too.
+- `POST /api/plans/:id/accept {skip}` is the only way a proposal becomes
+  items: `withoutTickets` drops the positions in `skip` and re-points the
+  dependencies of the rest, and `db.acceptPlan` creates the Backlog items in
+  one transaction, turning `depends_on` into `blocked_by`. `POST
+  .../retry` puts a failed plan back in line; `DELETE` discards one.
+- What a planning run used is kept on the plan, not in `runs`, and is not
+  counted against the budgets.
+
+### Tickets that say too little
+
+`readyProblems(item)` in `public/ready.js` (no DOM; imported by the page and
+by `server.js`) lists what a ticket lacks: a description of at least 30
+characters, and acceptance criteria. The board shows a "needs detail" badge
+for Backlog and To Do cards that lack either. With the setting
+`require_ready`, the supervisor does not take such a ticket from To Do
+(`ready` in `createHarnessControl`) and lists it under `unready` in the
+harness status. The agent API is not affected: an agent of the human's own
+can still claim such a ticket.
 
 ### Suggestions for follow-up tickets
 
@@ -1362,6 +1435,10 @@ README.
 | A ticket over budget is put on hold, not failed or stopped | Other tickets have nothing to do with it and go on. The ticket keeps its step, its branch and its comments, and one press of Resume continues it with the same allowance again. |
 | The budget of a ticket is per round | A rejection is the human asking for more work, with new guidance. Counting the earlier round against it would put the ticket on hold after its first step. |
 | "Per day" means any 24 hours | It needs no time zone and has no midnight at which a paused queue suddenly starts. |
+| An agent proposes tickets; only the human creates them | Breaking a goal down is work a model does well and a human does slowly, but what gets built is the human's decision. So the proposal is stored on the plan, shown for review, and turned into Backlog items only by an explicit accept. "Only the human creates items" still holds, and the items start in Backlog like any other. |
+| A plan is written by a harness container, like a step | Proposing tickets that fit means reading the repository, which only the harness can. Reusing the container, the coding tool and the launcher's rules means there is no second way for a model to get at a project. |
+| The proposed order becomes `blocked_by` | The agent takes tickets by priority, not in the order a human reads them, and with several at a time it would start two that build on each other. The dependency the planner names is exactly what `blocked_by` exists for. |
+| Readiness is a rule without a model, and enforcing it is optional | "Is there a description and something to check against" is cheap, predictable and right often enough to be a badge. Whether a ticket is truly clear is what the plan step and its questions are for. Refusing thin tickets outright would annoy on small, obvious jobs, so that is a setting. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

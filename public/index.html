@@ -30,6 +30,7 @@
       <a href="/docs">API docs</a>
       <button type="button" id="filters-toggle" aria-controls="filters" aria-expanded="true">Filters</button>
       <button type="button" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden>Suggestions</button>
+      <button type="button" id="plans-open" title="Describe a goal and have the agent propose the tickets for it" hidden>Plan tickets</button>
       <button type="button" id="import-items">Import CSV</button>
       <button type="button" id="new-item" class="primary">New item</button>
     </nav>
@@ -313,6 +314,7 @@
         </select>
       </label>
       <p id="settings-images-status" class="hint"></p>
+      <label class="check"><input type="checkbox" name="require_ready"> Only take tickets from To Do that say enough: a description of a sentence or more, and acceptance criteria. Others stay in To Do with a "needs detail" badge.</label>
       <label class="check"><input type="checkbox" name="merge_on_done"> When I move a ticket to Done, merge its branch into the main branch, so the files appear in the project folder</label>
       <div class="actions">
         <button type="submit" class="primary">Save settings</button>
@@ -457,6 +459,25 @@
       computer costs nothing here.</p>
     <div class="actions">
       <button type="button" id="stats-close" class="primary">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="plans-dialog">
+    <h2>Plan tickets from a goal</h2>
+    <p class="hint">Describe what you want. The agent reads the project and proposes the tickets for it, with what
+      each one needs done first. Nothing becomes a ticket until you say so.</p>
+    <form id="plan-form">
+      <label>The goal
+        <textarea name="goal" rows="5" required maxlength="20000" placeholder="For example: let people export the board as CSV, from a button in the top bar. Include archived tickets only if a box is ticked."></textarea>
+      </label>
+      <p id="plan-error" class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="submit" class="primary">Propose tickets</button>
+      </div>
+    </form>
+    <ul id="plans-list" class="suggestions"></ul>
+    <div class="actions">
+      <button type="button" id="plans-close">Close</button>
     </div>
   </dialog>
 

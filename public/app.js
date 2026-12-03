@@ -3,6 +3,7 @@
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
+import { readyProblems } from './ready.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
@@ -157,6 +158,11 @@ function card(item, isNext) {
   }
   if (item.attachment_count > 0) {
     meta.append(el('span', { className: 'badge files', textContent: `${item.attachment_count} file${item.attachment_count === 1 ? '' : 's'}`, title: 'Images or videos are attached to this ticket' }));
+  }
+  // A ticket that is still to be worked on and says too little for an agent to do it well.
+  const lacking = ['Backlog', 'To Do'].includes(item.status) ? readyProblems(item) : [];
+  if (lacking.length > 0) {
+    meta.append(el('span', { className: 'badge blocked', textContent: 'needs detail', title: `An agent knows nothing but the ticket, and here ${lacking.join(', and ')}. Open the ticket and fill it in.` }));
   }
   if (item.hold_reason) {
     meta.append(el('span', { className: 'badge question', textContent: 'on hold', title: `The harness has set this ticket aside. ${item.hold_reason} Open the ticket and press Resume to let it go on.` }));
@@ -926,7 +932,13 @@ function harnessNotice(harness) {
     held.length === 0
       ? ''
       : `${held.length === 1 ? 'A ticket is' : `${held.length} tickets are`} on hold: ${held.map((ticket) => `#${ticket.id}${ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : ''}`).join(', ')}. ${held.length === 1 ? held[0].reason : ''} Open ${held.length === 1 ? 'it' : 'each'} and press Resume to let it go on.`;
-  return [harnessTrouble(harness), questions, holds, harness.notify_error ?? ''].filter(Boolean).join(' ');
+  // And tickets the harness leaves in To Do because they say too little (a setting).
+  const thin = harness.unready ?? [];
+  const unready =
+    thin.length === 0
+      ? ''
+      : `${thin.length === 1 ? 'A ticket in To Do is' : `${thin.length} tickets in To Do are`} not taken because ${thin.length === 1 ? 'it says' : 'they say'} too little: ${thin.map((ticket) => `#${ticket.id}`).join(', ')}. Add a description and acceptance criteria, or switch the check off in Settings.`;
+  return [harnessTrouble(harness), questions, holds, unready, harness.notify_error ?? ''].filter(Boolean).join(' ');
 }
 
 function harnessTrouble(harness) {
@@ -1313,6 +1325,7 @@ function renderSettings(config, { full }) {
     : 'No projects folder is available to the launcher, so tickets have no folder to be worked on in. See the README.';
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
+  if (full) settingsForm.elements.require_ready.checked = config.require_ready;
   if (full) settingsForm.elements.max_parallel.value = config.max_parallel;
   settingsForm.elements.max_parallel.max = config.max_parallel_limit;
   $('#settings-parallel-hint').textContent =
@@ -1528,6 +1541,8 @@ async function refreshProjects() {
   select.value = projects.current;
   // Follow-up tickets the agent proposed for the project on screen (for all, where there are no projects).
   const suggested = projects.projects.filter((project) => !hasProjects() || project.name === projects.current).reduce((sum, project) => sum + project.suggestions, 0);
+  // Planning needs a project to read, and the harness to do it.
+  $('#plans-open').hidden = !harnessConfigured || projects.current === '';
   $('#suggestions-open').hidden = suggested === 0;
   $('#suggestions-open').textContent = `Suggestions (${suggested})`;
   // The project field of the open ticket offers the same names.
@@ -1540,6 +1555,102 @@ async function refreshProjects() {
 // --- Suggested follow-up tickets -----------------------------------------------
 
 /** Lists the agent's suggestions for the project on screen, each with "Add to Backlog" and "Discard". */
+// --- Plans: a goal broken down into tickets -------------------------------------
+
+const PLAN_STATUS = {
+  pending: 'Waiting for the agent to start…',
+  running: 'The agent is reading the project and writing the tickets…',
+  failed: 'No proposal came of it.',
+};
+
+/** One proposed ticket of a plan, with a box to leave it out. */
+function proposedTicket(ticket, position) {
+  const needs = ticket.depends_on.length ? ` · after ${ticket.depends_on.map((other) => `ticket ${other}`).join(', ')}` : '';
+  return el(
+    'li',
+    {},
+    el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: true, value: String(position) }), el('strong', { textContent: ` ${position}. ${ticket.title}` })),
+    el('p', { className: 'hint', textContent: `Priority ${ticket.priority}${needs}` }),
+    el('p', { className: 'text', textContent: ticket.description || '(no description)' }),
+    el('p', { className: 'text', textContent: ticket.acceptance_criteria ? `Acceptance criteria:\n${ticket.acceptance_criteria}` : '(no acceptance criteria)' }),
+  );
+}
+
+/** Shows the plans of the current project: what is being written, what was proposed, what failed. */
+async function showPlans() {
+  const dialog = $('#plans-dialog');
+  let plans;
+  try {
+    plans = await api('GET', `/api/plans?project=${encodeURIComponent(projects.current)}`);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const act = (text, action, primary = false) => {
+    const button = el('button', { type: 'button', textContent: text, className: primary ? 'primary' : '' });
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await action();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      boardText = '';
+      await refresh();
+      showPlans();
+    });
+    return button;
+  };
+  $('#plans-list').replaceChildren(
+    ...plans.map((plan) => {
+      const tickets = el('ol', { className: 'suggestions' }, ...plan.tickets.map((ticket, index) => proposedTicket(ticket, index + 1)));
+      const buttons = [];
+      if (plan.status === 'ready') {
+        buttons.push(
+          act(
+            'Create the ticked tickets',
+            async () => {
+              const skip = [...tickets.querySelectorAll('input[type=checkbox]')].filter((box) => !box.checked).map((box) => Number(box.value));
+              const created = await api('POST', `/api/plans/${plan.id}/accept`, { skip });
+              toast(`Created ${created.length} ticket${created.length === 1 ? '' : 's'} in Backlog, linked in the order they need.`);
+            },
+            true,
+          ),
+        );
+      }
+      if (plan.status === 'failed') buttons.push(act('Try again', () => api('POST', `/api/plans/${plan.id}/retry`)));
+      buttons.push(act(plan.status === 'ready' || plan.status === 'failed' ? 'Discard' : 'Cancel', () => api('DELETE', `/api/plans/${plan.id}`)));
+      return el(
+        'li',
+        {},
+        el('strong', { textContent: plan.goal.length > 300 ? `${plan.goal.slice(0, 297)}…` : plan.goal }),
+        el('p', { className: plan.status === 'failed' ? 'form-error' : 'hint', textContent: plan.status === 'ready' ? `${plan.tickets.length} ticket${plan.tickets.length === 1 ? '' : 's'} proposed. Untick what you do not want.` : PLAN_STATUS[plan.status] }),
+        ...(plan.status === 'failed' ? [el('p', { className: 'text', textContent: plan.error ?? '' })] : []),
+        ...(plan.status === 'ready' ? [tickets] : []),
+        el('div', { className: 'actions' }, ...buttons),
+      );
+    }),
+  );
+  if (!dialog.open) dialog.showModal();
+  // While a proposal is being written, look again every few seconds.
+  if (plans.some((plan) => ['pending', 'running'].includes(plan.status))) setTimeout(() => dialog.open && showPlans(), 4000);
+  return undefined;
+}
+
+async function submitPlan(event) {
+  event.preventDefault();
+  const form = $('#plan-form');
+  const error = $('#plan-error');
+  error.hidden = true;
+  try {
+    await api('POST', '/api/plans', { goal: form.elements.goal.value, project: projects.current });
+    form.reset();
+    showPlans();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
 async function showSuggestions() {
   const dialog = $('#suggestions-dialog');
   const list = $('#suggestions-list');
@@ -1773,6 +1884,7 @@ settingsForm.addEventListener('submit', async (event) => {
       read_files: fields.read_files.value,
       aider_args: fields.aider_args.value,
       merge_on_done: fields.merge_on_done.checked,
+      require_ready: fields.require_ready.checked,
       images: fields.images.value,
     },
     { full: true },
@@ -1806,6 +1918,9 @@ panel.addEventListener('drop', (event) => {
   addFiles(files);
 });
 $('#suggestions-open').addEventListener('click', showSuggestions);
+$('#plans-open').addEventListener('click', showPlans);
+$('#plans-close').addEventListener('click', () => $('#plans-dialog').close());
+$('#plan-form').addEventListener('submit', submitPlan);
 $('#suggestions-close').addEventListener('click', () => $('#suggestions-dialog').close());
 $('#changes-load').addEventListener('click', loadChanges);
 $('#changes-view').addEventListener('click', showDiff);

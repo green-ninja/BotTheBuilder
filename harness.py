@@ -72,6 +72,10 @@ DIFF_CHARS = int(os.environ.get("HARNESS_DIFF_CHARS", "20000"))  # how much of t
 MAX_OUTPUT_CHARS = int(os.environ.get("HARNESS_MAX_OUTPUT_CHARS", "600000"))  # a step that prints more than this is stopped; 0 = no limit
 SERVER_SAMPLING = os.environ.get("HARNESS_SERVER_SAMPLING") == "1"  # leave temperature to the model server
 TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was started for; empty = take the next one
+# Set instead of HARNESS_TICKET when this container is not to work on a ticket but to write tickets: the plan
+# (a goal the human wants broken down) whose proposal it is to hand in.
+PLAN = os.environ.get("HARNESS_PLAN", "")
+MAX_PLAN_TICKETS = 12
 # The coding tool a model step is done with, unless the step names its own:
 # "aider" (the model proposes changes, Aider applies them), "claude" (Claude
 # Code, which reads files and runs commands on its own until it is done) or
@@ -1113,6 +1117,121 @@ def submit_for_review(item, steps):
         raise TicketFailed("Submitting ticket #%d for review failed (HTTP %s): %s" % (item_id, status, (body or {}).get("error")))
 
 
+# --- Planning: a goal broken down into tickets -------------------------------
+
+
+def plan_prompt(plan, tool):
+    """What the model is asked when it is to break a goal down into tickets."""
+    agentic = tool != "aider"
+    lines = [
+        "You are planning work on this software project. The human has a goal and wants it broken down into tickets",
+        "for a coding agent. The agent will do the tickets one at a time, each in a fresh session in which it knows",
+        "only that one ticket and the repository as it is then.",
+        "",
+        "# The goal",
+        plan["goal"],
+    ]
+    existing = plan.get("existing") or []
+    if existing:
+        lines += ["", "# Tickets the project already has (do not propose what they cover)"]
+        lines += ["- #%d %s (%s)" % (entry["id"], entry["title"], entry["status"]) for entry in existing]
+    lines += ["", "# What to do"]
+    if agentic:
+        lines += ["You are in a fresh clone of the repository (the current directory). Look around first: read the files that matter for the goal."]
+    else:
+        lines += ["Base the tickets on the repository as you are shown it. If you need to see a file, name it and it is added."]
+    lines += [
+        "Then write the tickets: as few as do the job, and at most %d." % MAX_PLAN_TICKETS,
+        "- Each ticket is one piece of work that can be done, tested and reviewed on its own.",
+        "- Put them in the order they should be done. Where a ticket needs another one finished first, say so in depends_on.",
+        "- title: what to do, as an instruction, in at most 80 characters.",
+        "- description: what to change and why, naming the real files and functions concerned. Someone who has never",
+        "  seen the goal must be able to do the ticket from its description alone.",
+        '- acceptance_criteria: a few statements that can be checked, one per line, each starting with "- ".',
+        "- priority: 1 (most urgent) to 5. Use 3 unless there is a reason.",
+        "Do not change any file, and do not start on the work itself.",
+        "",
+        "# How to answer",
+        "End your answer with the tickets as one JSON array in a ```json block, and write nothing after it:",
+        "",
+        "```json",
+        "[",
+        '  {"title": "...", "description": "...", "acceptance_criteria": "- ...\\n- ...", "priority": 3, "depends_on": []},',
+        '  {"title": "...", "description": "...", "acceptance_criteria": "- ...", "priority": 3, "depends_on": [1]}',
+        "]",
+        "```",
+        "",
+        "depends_on lists positions in your array (1 is the first ticket): the tickets that must be done before this one.",
+        "It can only name tickets that come earlier in the array.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def parse_tickets(answer):
+    """The tickets the model proposed: the JSON array of its answer. Raises ValueError if there is none."""
+    blocks = re.findall(r"```(?:json)?\s*(\[.*?\])\s*```", answer, flags=re.DOTALL)
+    candidates = blocks[::-1]
+    if "[" in answer and "]" in answer:
+        candidates.append(answer[answer.index("[") : answer.rindex("]") + 1])  # an array without the fence around it
+    for text in candidates:
+        try:
+            tickets = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(tickets, list) and tickets and all(isinstance(ticket, dict) for ticket in tickets):
+            return tickets
+    raise ValueError("no JSON array of tickets in the answer")
+
+
+def make_plan():
+    """Has the model break the plan's goal down into tickets and hands the proposal in.
+
+    Whatever happens, the outcome is reported, so that the plan does not stay
+    "being written": the tickets, or the reason why there are none.
+    """
+    status, plan = api("GET", "/plans/%s" % PLAN)
+    if status != 200:
+        raise ConfigError("Plan %s cannot be read (HTTP %s)." % (PLAN, status))
+    if plan["status"] != "running":
+        log("plan %s is not waiting to be written any more (it is %s)" % (PLAN, plan["status"]))
+        return
+    git("checkout", "--quiet", "--detach", "origin/" + BASE_BRANCH)
+    tool = TOOL if TOOL in TOOL_NAMES else "aider"
+    prompt = plan_prompt(plan, tool)
+    log("plan %s: writing tickets for the goal with %s" % (PLAN, TOOL_NAMES[tool]))
+    result = {}
+    try:
+        if tool == "aider":
+            code, output, stopped, answer = run_aider(prompt, "analyse")
+        elif tool == "claude":
+            code, output, stopped, answer = run_claude(prompt, "analyse")
+        else:
+            code, output, stopped, answer = run_custom(prompt, "analyse")
+        if stopped:
+            result["error"] = stopped
+        elif code != 0:
+            result["error"] = "%s exited with code %d.\n\nLast output:\n%s" % (TOOL_NAMES[tool], code, output[-2000:])
+        else:
+            try:
+                result["tickets"] = parse_tickets(answer)[:MAX_PLAN_TICKETS]
+            except ValueError:
+                shown = answer[-2000:] or output[-2000:] or "(nothing)"
+                result["error"] = "The model did not end its answer with the tickets as a JSON list. The end of what it wrote:\n\n%s" % shown
+    except TicketFailed as error:
+        result["error"] = str(error)
+    if USAGE["tokens_sent"] or USAGE["tokens_received"] or USAGE["cost_usd"] is not None:
+        result["usage"] = USAGE
+    status, body = api("POST", "/plans/%s/result" % PLAN, result)
+    if status == 409:
+        log("plan %s: the result was not taken: %s" % (PLAN, (body or {}).get("error")))
+    elif status != 200:
+        raise ConfigError("Handing in the result of plan %s failed (HTTP %s): %s" % (PLAN, status, (body or {}).get("error")))
+    elif body.get("status") == "ready":
+        log("plan %s: proposed %d ticket(s)" % (PLAN, len(body.get("tickets") or [])))
+    else:
+        log("plan %s failed: %s" % (PLAN, body.get("error")))
+
+
 def take_ticket():
     """Returns the one ticket this container will work on, or None if there is nothing to do."""
     if TICKET:
@@ -1160,6 +1279,9 @@ def main():
     if status != 200:
         raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
     prepare_clone()
+    if PLAN:
+        make_plan()
+        return
 
     item = take_ticket()
     if item is None:
