@@ -447,9 +447,34 @@ left over from one step can confuse the next. Each step reads the ticket, all
 its comments (which include the results of the earlier steps) and the code on
 the ticket's branch.
 
-**To change the pipeline,** press **Pipeline** in the Harness box.
+**To change the pipeline,** press **Pipeline** in the Harness box. The editor
+opens in place of the board; **← Board** takes you back.
 
-- **General instructions for every step** is the field at the top. What you
+It shows the pipeline as it runs. Every step is a block, from **Start** on
+the left to **Your review** on the right, and arrows show where a ticket
+goes. Each block carries the step's number and name, its kind, and what does
+it (the coding tool and model, or the command).
+
+- **To change a step,** click its block. Its settings appear to the right of
+  the blocks. What you type shows on the block at once.
+- **To add a step,** press the **+** in the gap where it should go. A new,
+  empty block appears, highlighted until it has a name and instructions.
+- **To move a step,** drag its block onto another gap. Or click it and use
+  **← Move left** and **Move right →** in its settings.
+- **To remove a step,** click it and press **Remove this step**.
+- **To see what applies to every step,** click **Start** (or the empty space
+  around the blocks).
+- **Nothing you do here reaches the harness until you press Save pipeline.**
+  A yellow "Changes not saved" label tells you there is something to save. If
+  you leave the editor, switch project or close the page with unsaved
+  changes, you are asked first.
+- Under the blocks, a list says what still has to be put right before the
+  pipeline can be saved (a step without a name, say) and warns about steps no
+  path leads to.
+
+What you find in the settings:
+
+- **General instructions for every step** is under **Start**. What you
   write there is given to the model in every Report and Code step, directly
   before that step's own instructions; the two together are what the step is
   told. Use it for what always applies: who the model should be ("a careful
@@ -502,9 +527,49 @@ the ticket's branch.
     on. If it fails, the ticket goes back to the last Code step before it,
     with the command's output, so that step can fix what is broken. A Test
     step must come somewhere after a Code step.
-- Use ↑ and ↓ to reorder steps, **Remove** to delete one, **Add step** for a
-  new one, then **Save pipeline**. You can have 1 to 12 steps.
+- You can have 1 to 12 steps.
 - **Reset to the default steps** brings back the six steps above.
+
+**Steps side by side.** Some checks do not depend on each other: a code
+review, a security review, your test suite. They can run at the same time.
+
+- Drag a block onto another block (not onto a gap), or press **+ beside**
+  under a block. The two now stand in one framed column.
+- Or click a step and choose under **Its place**, "This step runs": "Side by
+  side with ...". "By itself" takes it out again.
+- All steps of a column work on the same code at the same time, each in a
+  harness container of its own. The ticket moves on when **all** of them are
+  done. Its card says so: "steps 3–4/6: Review + Tests (1 of 2 done)".
+- Only steps that do not change the code can stand side by side: Report,
+  Test and Screenshot. A Code step always runs by itself, because two steps
+  cannot change the code at the same time. If you turn a step that stands
+  beside others into a Code step, it is given a column of its own.
+- Each needs a harness container. "Tickets worked on at the same time" in
+  Settings is the limit for all containers together: while it is 1, steps
+  side by side are done one after the other, and the editor reminds you.
+
+**Where a ticket goes next.** Click a step and look under **Where the ticket
+goes from here**. There are two ways out of a column:
+
+| Way out | To begin with | What you can choose |
+| --- | --- | --- |
+| **When satisfied** | The next column (after the last one: your review). | A later column, to skip what lies between, or "hand the ticket over for your review" to skip all that follows. |
+| **When not satisfied** | Back to an earlier column, chosen by a rule: a Test or Screenshot step, and steps side by side, go back to the Code step before them; a single Report or Code step goes back to the Report or Code step before it. | Any other column. An earlier one sends the ticket back; a later one lets it go on. |
+
+- "Not satisfied" means: the model ends its answer with "not satisfied", a
+  Test step's command fails, or a Screenshot step's app does not start.
+- A typical use: after the review, choose "When satisfied: skip ahead to
+  Quality assurance" and "When not satisfied: on to Fix the review findings".
+  A clean review then skips the fix step altogether.
+- With steps side by side, the two ways out belong to the whole column. If
+  one or more of the steps are not satisfied, the ticket takes the "not
+  satisfied" way **once**, after all of them have finished, and the next step
+  is given what each of them found.
+- Going **back** counts as a send-back, of which a ticket has a limited
+  number (see below). Going **on** to a later step does not.
+- The arrows show all this: solid for "satisfied", dashed red for "not
+  satisfied". Faint arrows are what happens anyway; strong ones are what you
+  chose. Rest the pointer on an arrow to read where it leads.
 - **How often a ticket may be sent back a step** is the limit for the loops
   described below.
 - For the simplest behaviour, keep a single Code step.
@@ -1237,6 +1302,8 @@ Add a comment that explains why.
 | A step takes very long | Probably a slow model that thinks at length; with a model on your own computer, several minutes per step is normal. Press **Log** to watch it write. If the log shows the same lines again and again, the harness stops the step by itself. Lower "Time limit per step" in **Settings** to cut slow steps off sooner, or press **Stop**. |
 | A step seems to have forgotten what was agreed earlier | On a long ticket the model is given a summary of the older comments. Open the ticket and press **Read the summary the model is given**. If the point is missing, say it again in a comment (your comments are always passed on word for word), or press **Discard the summary**. See "Long tickets". |
 | A review says it does not cover some files | The change needed more parts than "Read longer changes in up to this many parts" allows. Raise that number in Settings and send the ticket through the review again, or split the work. |
+| Steps I put side by side run one after the other | Each needs a harness container, and "Tickets worked on at the same time" in Settings is the limit for all of them. Raise it to 2 or more. |
+| A step in my pipeline never runs | No arrow leads to it. Open **Pipeline**: the list under the blocks names it. Point another step's "When satisfied" or "When not satisfied" at it, or remove it. |
 | A step's comment looks cut off or odd | Open the ticket and read the step comments in order; each later step builds on them. You can add your own comment with corrections and press **Start**, or reject the ticket later with guidance. |
 | A card stays In Progress forever | The agent may have stopped. Take the item back (see above) so it can be claimed again. |
 | Import says "The first line must be a header row" | Add a first line that names your columns, for example `title,description,priority`, and remove columns the import does not know. |

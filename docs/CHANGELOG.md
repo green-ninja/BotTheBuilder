@@ -3,6 +3,88 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-04 · (no ticket id) A visual Pipeline editor, steps side by side, and paths that depend on the outcome (1.37.0)
+
+Requested directly by the human, so there is no ticket id: "The Pipeline
+steps editor I want to be visual. So user can visually order steps, each step
+is like a little block, when they click each step they can fine tune settings
+for that step such as instructions, which AI to use, etc. The same things
+they can do today in the "primitive" UI." Asked before work began, the human
+chose: blocks from left to right; a page of its own rather than a pop-up; the
+settings of the chosen block in a panel beside the blocks; a Save button; and,
+beyond the editor, three kinds of branching (checks side by side, a send-back
+target of one's own choice, paths by outcome), with steps side by side all
+left to finish before the ticket moves, and everything delivered at once.
+
+What changed:
+
+- **The editor.** "Pipeline" opens a view in place of the board. Steps are
+  blocks in columns from "Start" to "Your review", with arrows for where a
+  ticket goes (solid: satisfied; dashed: not satisfied; faint: the default;
+  strong: chosen). Clicking a block shows its settings beside the blocks;
+  "Start" shows what applies to every step. Blocks are dragged onto a gap to
+  move them, or onto a column to stand side by side; "+" adds a step in a
+  gap, "+ beside" in a column; every move is also a button or a list in the
+  settings. Blocks that lack something are highlighted and listed. Nothing
+  is saved before "Save pipeline"; leaving, switching project or closing the
+  page with changes asks. The old form in a pop-up is gone.
+- **Steps side by side.** A step with `parallel: true` runs beside the step
+  before it; together they are a stage. The harness starts a container for
+  each (within "Tickets worked on at the same time"), the ticket leaves the
+  stage when all have reported, and if one or more are not satisfied it
+  takes the "not satisfied" way once, with a comment that names them. Only
+  steps that do not change the code may share a stage.
+- **Exits of a stage.** `on_done` (a later step, or "end") and
+  `on_send_back` (any other stage) on the first step of a stage. Going back
+  is a send-back and is limited; going on is not.
+- New item field `stage_done` (database column of that name, added on
+  start); the step report answers `stage_waiting` and `moved_on`; question
+  and usage reports take `step`; a worker in `GET /api/harness` has `beside`
+  and `reported` when its ticket is on several steps.
+- The launcher runs several containers for one ticket if each is told a
+  step of its own (`HARNESS_STEP`, label `botthebuilder.step`). Found in a
+  live run: before this it refused the second one, and the ticket stood
+  still.
+- `harness.py` does the step it is started for, or the first that is
+  waiting, and words "DONE", "SEND BACK" and the new "NOT SATISFIED" by where
+  they lead.
+- The card of a ticket on several steps says "steps 3–4/6: Review + Tests (1
+  of 2 done)".
+- New file `public/pipeline.js` with the rules of a pipeline's shape, used
+  by server and editor; the send-back rule moved there from `server.js`.
+- New file `scripts/ui-smoke.mjs`: a click-through of the page on a simulated
+  page, since no browser was at hand. It found one bug before release (a
+  click on "+ beside" also deselected the new step).
+- Existing pipelines are untouched: without the new fields a pipeline is the
+  straight line it was, and all earlier tests pass unchanged.
+- API version is now 1.37.0.
+
+Checked: 103 tests; the click-through (53 checks); and a live run in a
+separate stack with real containers, in which three steps of one ticket
+started in the same second in three containers and an unsatisfied review led
+on to the fix step. Not checked: how the editor looks. It has not been seen
+in a browser.
+
+Files touched:
+
+- `public/pipeline.js` (new), `public/app.js` (the editor: `renderPipeline`,
+  `renderPipelineFlow`, `drawPipelineArrows`, `renderPipelineInspector`,
+  `renderPipelineStatus`, `stepModelFields`, `movePipelineStep`,
+  `addPipelineStep`, `openPipeline`, `closePipeline`, `savePipeline`; the
+  card badge), `public/index.html`, `public/style.css`
+- `server.js` (`validatePipeline`, `startStep`, the step, question, usage
+  and claim routes, the supervisor: `queue`, `stageSteps`, `openRun`,
+  `launch`, `runOutcome`), `db.js` (`reportStep` in place of `completeStep`,
+  `noteRunOutcome`, `noteRunUsage`, migration), `launcher.js` (`harnessSpec`,
+  `start`, the status of a slot), `harness.py` (`stages_of`, `stage_of`,
+  `stage_exits`, `automatic_back`, `send_back_target`, `after_done`,
+  `build_prompt`, `step_verdict`, `run_step`, `main`)
+- `scripts/ui-smoke.mjs` (new)
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-04 · (no ticket id) The name BotTheBuilder heads the panel at the left
 
 Requested directly by the human, so there is no ticket id: "botthebuilder

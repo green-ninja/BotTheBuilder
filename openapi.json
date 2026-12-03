@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.36.0",
+    "version": "1.37.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -58,7 +58,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.36.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.37.0" }, "paths": {} } } }
           }
         }
       }
@@ -1360,7 +1360,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "description": "Author of the comment; default: the name that claimed the item" } } },
+              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "description": "Author of the comment; default: the name that claimed the item" }, "step": { "type": "integer", "description": "Which step asks, where the item is on several steps that run side by side. Left out: the step the item is on" } } },
               "example": { "question": "Should the export be CSV or JSON? The ticket does not say. CSV is simpler to open in a spreadsheet.", "agent": "claude-1" }
             }
           }
@@ -1474,7 +1474,8 @@
                 "properties": {
                   "tokens_sent": { "type": "integer", "minimum": 0, "description": "Tokens sent to the model in this run, cached ones included" },
                   "tokens_received": { "type": "integer", "minimum": 0, "description": "Tokens the model wrote" },
-                  "cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "What the run cost in US dollars; leave out or null if the model has no known price (a local model)" }
+                  "cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "What the run cost in US dollars; leave out or null if the model has no known price (a local model)" },
+                  "step": { "type": "integer", "minimum": 0, "description": "Which pipeline step the run did, where several runs are under way for the item (steps that run side by side). Left out: the item's one run" }
                 }
               },
               "example": { "tokens_sent": 42000, "tokens_received": 3100, "cost_usd": 0.17 }
@@ -1566,7 +1567,7 @@
             "description": "The item with its comments, now on the next step",
             "content": {
               "application/json": {
-                "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to the previous step" }, "limit_reached": { "type": "boolean", "description": "true if the step asked to send back but the limit was used up, so the item moved on marked unresolved" } } }] },
+                "schema": { "allOf": [{ "$ref": "#/components/schemas/ItemWithComments" }, { "type": "object", "required": ["pipeline_done"], "properties": { "pipeline_done": { "type": "boolean", "description": "true if the item is past the last step and should now be submitted for review" }, "sent_back": { "type": "boolean", "description": "true if the item went back to an earlier step" }, "limit_reached": { "type": "boolean", "description": "true if a step was not satisfied but the limit of send-backs was used up, so the item moved on marked unresolved" }, "stage_waiting": { "type": "boolean", "description": "true if the step was taken and the item stays where it is, because steps that run side by side with it have not reported yet (see `stage_done` of the item)" }, "moved_on": { "type": "boolean", "description": "true if a step was not satisfied and that leads on to a later step (`on_send_back` of the stage), which is not a send-back" } } }] },
                 "example": { "id": 7, "title": "Add a subtract function", "description": "Add subtract(a, b) to calc.py.", "acceptance_criteria": "- calc.subtract(5, 3) returns 2", "status": "In Progress", "priority": 1, "position": 0, "claimed_by": "aider", "assignee": "aider", "docs_updated": null, "docs_files": [], "docs_skipped_reason": null, "created_at": "2026-11-29T09:00:00.000Z", "updated_at": "2026-11-29T09:31:00.000Z", "archived_at": null, "pipeline_step": 1, "pipeline_returns": 0, "pipeline_unresolved": false, "work_repo": null, "merged_at": null, "project": "my-project", "blocked_by": [], "blockers_open": [], "question_at": null, "resume_step": null, "attachment_count": 0, "comments": [{ "id": 21, "item_id": 7, "author": "aider", "body": "**Step 1/6 · Plan**\n\n1. Add subtract(a, b) to calc.py below add.\n2. Add test_subtract to test_calc.py.\n3. List subtract in README.md under Functions.", "created_at": "2026-11-29T09:31:00.000Z" }], "pipeline_done": false, "sent_back": false, "limit_reached": false }
               }
             }
@@ -1747,6 +1748,7 @@
           "github_issue": { "type": ["integer", "null"], "description": "The number of the GitHub issue the item was imported from, if it was" },
           "replay_of": { "type": ["integer", "null"], "description": "For a replay: the id of the original item (see POST /api/items/{id}/replay)" },
           "digest": { "type": ["object", "null"], "description": "The summary that stands in for the older comments when the item is given to a model, or null if the model is given all of them. upto: the id of the last comment it covers; created_at; chars: its length. In the detail of an item also body (the text) and comments (how many comments it covers). Written by the harness (POST /api/agent/items/{id}/digest), discarded by the human (DELETE /api/items/{id}/digest)" },
+          "stage_done": { "type": "object", "description": "Which steps of the stage the item is on have reported so far: step index (as a string) to \"done\" or \"send_back\". Empty for a stage of one step, and again as soon as the item moves on. `pipeline_step` is the index of the first step of that stage", "additionalProperties": { "type": "string", "enum": ["done", "send_back"] } },
           "digest_wanted": { "type": "boolean", "description": "Whether the human asked for a summary (POST /api/items/{id}/digest) that has not been written yet" },
           "run_model": { "type": "string", "description": "The model every report and code step of this item is done with, whatever the pipeline and the settings say; empty for none. Editable" },
           "run_tool": { "type": "string", "enum": ["", "aider", "claude", "custom"], "description": "The same for the coding tool. Editable" },
@@ -1852,7 +1854,7 @@
           "llm": { "oneOf": [{ "$ref": "#/components/schemas/HarnessLlm" }, { "type": "null" }], "description": "The local LLM server as last detected (refreshed at least every 15 seconds while one is configured); null if none is configured" },
           "questions": { "type": "array", "description": "The In Progress tickets on which an agent is waiting for the human's answer to a question, in all projects. They are not worked on until answered", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" } } } },
           "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name, returns (how often it was sent back a step) and slot (the harness container at work on it, null between two steps); null if none. With several tickets at a time this is one of them, see `workers`", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" }, "slot": { "type": ["integer", "null"] } } },
-          "workers": { "type": "array", "description": "Every ticket the harness is in the middle of, each with the same fields as `working`. More than one only if `max_parallel` is above 1", "items": { "type": "object" } },
+          "workers": { "type": "array", "description": "Every ticket the harness is in the middle of, each with the same fields as `working`. More than one only if `max_parallel` is above 1. A ticket that is on several steps side by side also has `beside` (the indexes of those steps) and `reported` (those of them that are done)", "items": { "type": "object" } },
           "max_parallel": { "type": "integer", "description": "How many tickets the harness works on at the same time (the setting; default 1)" },
           "planning": { "type": "array", "description": "The plans that are waiting for, or being written by, a harness container: id, project and status", "items": { "type": "object" } },
           "unready": { "type": "array", "description": "With the setting require_ready: the To Do items the harness does not take because they say too little (id, title, project)", "items": { "type": "object" } },
@@ -1868,7 +1870,7 @@
       },
       "PipelineStep": {
         "type": "object",
-        "description": "One step of the pipeline.",
+        "description": "One step of the pipeline. The steps are a list, and by default a ticket goes through them in order, each step being a stage of its own. Three optional fields give a pipeline another shape: `parallel` joins a step to the stage of the step before it, and `on_done` and `on_send_back`, on the first step of a stage, say where a ticket goes from that stage.",
         "required": ["name", "kind"],
         "properties": {
           "name": { "type": "string", "maxLength": 80, "description": "Short name, shown on the card and in the heading of the step's comment" },
@@ -1876,6 +1878,9 @@
           "prompt": { "type": "string", "maxLength": 8000, "description": "Required for analyse and code steps: the instructions for this step. The harness adds the ticket, its comment history and, for analyse steps, the diff of the ticket's branch. Not stored for test steps" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "Optional, for analyse and code steps: the coding tool this step is done with. aider: the model proposes the changes and Aider applies them, in one go. claude: Claude Code, which reads files and runs commands on its own until it is done (it must be in the harness image). custom: the agent command set on the host as HARNESS_AGENT_CMD. Left out: the `tool` of the harness settings. Not stored for test steps" },
           "model": { "type": "string", "maxLength": 200, "description": "Optional, for analyse and code steps: the model for this step, instead of the one from the harness settings. With a local LLM server it is the name of a model of that server. Not stored for test steps" },
+          "parallel": { "type": "boolean", "description": "true: the step runs side by side with the step before it; together they are one stage. The ticket leaves a stage when every step of it has reported, and if one or more are not satisfied it goes where `on_send_back` leads, once. Only steps that do not change the code can share a stage (analyse, test, screenshot), and the first step cannot be parallel. The harness starts a container for each step of a stage, as many at a time as `max_parallel` of the harness settings allows" },
+          "on_done": { "type": ["integer", "string"], "description": "Only on the first step of a stage: where the ticket goes when the stage is satisfied. The index (0 = first) of a step in a later stage, to skip what lies between, or \"end\" to skip everything that follows and hand the item over for review. Left out: the next stage. Stored as the index of the first step of the stage meant" },
+          "on_send_back": { "type": "integer", "description": "Only on the first step of a stage: where the ticket goes when a step of the stage is not satisfied. The index of a step in another stage. An earlier one is a send-back and counts against `max_returns`; a later one is not, and is how a pipeline says \"if the review finds something, go on to the step that fixes it\". Left out: an earlier stage chosen by rule (a stage with a test or screenshot step, or with several steps, goes to the nearest code step before it; a single analyse or code step to the nearest earlier stage that has one)" },
           "url": { "type": "string", "maxLength": 1000, "description": "Required for screenshot steps: 1 to 5 addresses of the app as it runs inside the harness container, separated by spaces, each starting with http://localhost or http://127.0.0.1. For example `http://localhost:3000/ http://localhost:3000/settings`" },
           "command": { "type": "string", "maxLength": 500, "description": "For a screenshot step, optional: the command that starts the app, for example `npm start` or `python3 -m http.server 8000`; it is stopped when the pictures are taken. Required for test steps: one line, run with `sh -c` inside the harness container, in the ticket's working copy. Exit code 0 means passed. For example `python3 -m unittest`" }
         }

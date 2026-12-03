@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import { STATUSES, openDb } from './db.js';
+import { CHECK_KINDS, sendBackTarget, shapeProblems, stageExits, stageOf, stagesOf } from './public/pipeline.js';
 import { readyProblems } from './public/ready.js';
 
 const ROOT = import.meta.dirname;
@@ -477,8 +478,8 @@ const MAX_PIPELINE_STEPS = 12;
 // test: no model; a command is run, and if it fails the ticket goes back to the code step before it.
 // screenshot: no model either; the app is started and pictures of its pages are attached to the ticket.
 const STEP_KINDS = ['analyse', 'code', 'test', 'screenshot'];
-// The kinds that check the code without a model. What they find wrong is for a code step to put right.
-const CHECK_KINDS = ['test', 'screenshot'];
+// CHECK_KINDS (test, screenshot: no model; what they find wrong is for a code step to put right) and the shape of
+// a pipeline (which steps run side by side, where a ticket goes from each) are in public/pipeline.js.
 const MAX_COMMAND = 500;
 // What a model step is done with. aider: the model proposes changes and Aider applies them, in one go.
 // claude: Claude Code, which works on its own (reads files, runs commands, tries again) until it is done.
@@ -486,18 +487,8 @@ const MAX_COMMAND = 500;
 export const TOOLS = ['aider', 'claude', 'custom'];
 const MODEL_NAME = /^[\w.:/@-]*$/;
 
-/**
- * The step a ticket returns to when step `index` is not satisfied, or -1 if
- * there is none. A test step sends the ticket to the nearest code step before
- * it, since only that can make a failing command pass. Any other step sends
- * it to the step before it, skipping test steps (running a command again
- * changes nothing).
- */
-export function sendBackTarget(steps, index) {
-  const wanted = CHECK_KINDS.includes(steps[index]?.kind) ? (step) => step.kind === 'code' : (step) => !CHECK_KINDS.includes(step.kind);
-  for (let i = index - 1; i >= 0; i--) if (wanted(steps[i])) return i;
-  return -1;
-}
+// The step a ticket returns to when a step is not satisfied: see `sendBackTarget` in public/pipeline.js.
+export { sendBackTarget };
 
 /**
  * The steps every ticket goes through, used until the human defines their
@@ -599,14 +590,28 @@ export function validatePipeline(steps) {
     if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step)`);
     if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
     const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
-    if (step.kind === 'test') return { name, kind: 'test', command: singleLine(requiredText(step.command, `${where}: command`, MAX_COMMAND), `${where}: command`, MAX_COMMAND) };
+    // The shape: whether the step runs side by side with the one before it, and where the ticket goes from its stage.
+    const shape = {};
+    if (step.parallel !== undefined && step.parallel !== null && step.parallel !== false) {
+      if (step.parallel !== true) throw new HttpError(422, `${where}: parallel must be true (the step runs side by side with the step before it) or left out`);
+      shape.parallel = true;
+    }
+    if (step.on_done !== undefined && step.on_done !== null) {
+      if (step.on_done !== 'end' && !Number.isInteger(step.on_done)) throw new HttpError(422, `${where}: on_done must be the index of the step the ticket goes on to when this one is satisfied, or "end"`);
+      shape.on_done = step.on_done;
+    }
+    if (step.on_send_back !== undefined && step.on_send_back !== null) {
+      if (!Number.isInteger(step.on_send_back)) throw new HttpError(422, `${where}: on_send_back must be the index of the step the ticket goes to when this one is not satisfied`);
+      shape.on_send_back = step.on_send_back;
+    }
+    if (step.kind === 'test') return { name, kind: 'test', command: singleLine(requiredText(step.command, `${where}: command`, MAX_COMMAND), `${where}: command`, MAX_COMMAND), ...shape };
     if (step.kind === 'screenshot') {
       // The pages to take pictures of are pages of the app the step starts, inside the harness container: nothing else.
       const urls = singleLine(requiredText(step.url, `${where}: url`, 1000), `${where}: url`, 1000).split(/[\s,]+/).filter(Boolean);
       const local = (url) => ['localhost', '127.0.0.1'].includes(URL.parse(url)?.hostname) && URL.parse(url).protocol === 'http:';
       if (urls.length > MAX_SHOT_URLS || !urls.every(local)) throw new HttpError(422, `${where}: url must be 1 to ${MAX_SHOT_URLS} addresses of the app as it runs in the harness container, each starting with http://localhost, for example http://localhost:3000/`);
       const command = step.command === undefined || step.command === null ? '' : singleLine(step.command, `${where}: command`, MAX_COMMAND);
-      return { name, kind: 'screenshot', url: urls.join(' '), ...(command ? { command } : {}) };
+      return { name, kind: 'screenshot', url: urls.join(' '), ...(command ? { command } : {}), ...shape };
     }
     // A model step may name its own model and its own coding tool; left out, the harness settings apply.
     const own = {};
@@ -616,14 +621,32 @@ export function validatePipeline(steps) {
       if (!TOOLS.includes(step.tool)) throw new HttpError(422, `${where}: tool must be one of: ${TOOLS.join(', ')} (or left out, to use the one from the harness settings)`);
       own.tool = step.tool;
     }
-    return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000), ...own };
+    return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000), ...own, ...shape };
   });
-  checked.forEach((step, i) => {
-    if (CHECK_KINDS.includes(step.kind) && sendBackTarget(checked, i) < 0) {
-      throw new HttpError(422, `step ${i + 1}: a ${step.kind} step needs a code step somewhere before it, because that is where a failing command sends the ticket back to`);
-    }
+  const wrong = shapeProblems(checked).find((problem) => !problem.warning);
+  if (wrong) throw new HttpError(422, wrong.message);
+  // A target is stored as the first step of the stage it lies in, and not at all where it is what happens anyway.
+  const stages = stagesOf(checked);
+  const first = (index) => stages[stageOf(checked, index)].first;
+  return checked.map((step, i) => {
+    const { on_done: done, on_send_back: back, ...rest } = step;
+    const next = stages[stageOf(checked, i) + 1]?.first;
+    return {
+      ...rest,
+      ...(done === 'end' && next !== undefined ? { on_done: 'end' } : {}),
+      ...(Number.isInteger(done) && first(done) !== next ? { on_done: first(done) } : {}),
+      ...(Number.isInteger(back) ? { on_send_back: first(back) } : {}),
+    };
   });
-  return checked;
+}
+
+/**
+ * The step a ticket starts at when it is taken: the one the human chose when sending it back (`resume`), else the
+ * first. Always the first step of a stage, and within the pipeline as it is now.
+ */
+export function startStep(steps, resume) {
+  const index = Math.min(Math.max(resume ?? 0, 0), steps.length - 1);
+  return stagesOf(steps)[stageOf(steps, index)]?.first ?? 0;
 }
 
 // What a project may set differently from the shared harness settings.
@@ -1142,7 +1165,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // container that is a different name (host.docker.internal with Docker).
   const fromContainer = (url) => (localhostAlias ? url.replace(/^(https?:\/\/)(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)/i, `$1${localhostAlias}`) : url);
 
-  const launched = new Map(); // ticket id -> { key, slot }: what the last automatic start for it was meant to work on (see workKey)
+  const launched = new Map(); // "ticket id:step" -> { key, slot }: what the last automatic start for it was meant to work on (see workKey)
   let stalled = null; // set when a harness run ended cleanly but nothing moved forward
   const acknowledged = new Map(); // slot -> the failed run in it that needs no attention any more: its ticket was set aside, or the human pressed Start
   let breakerSeen = 0; // the newest failed run the human has answered by pressing Start (see breaker)
@@ -1219,23 +1242,42 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
    */
   function queue() {
     const taken = busy();
+    const runs = db.openRuns();
     const underWay = workers();
     const todo = db.listItems({ status: 'To Do', byPriority: true }).filter((item) => ready(item) && runnable(item));
     // A To Do ticket whose container is starting has not been claimed yet, but its place is taken.
     const room = maxParallel() - underWay.length - todo.filter((item) => taken.has(item.id)).length;
-    return [...underWay, ...todo.filter((item) => !taken.has(item.id)).slice(0, Math.max(0, room))].filter((item) => !taken.has(item.id));
+    // Of a ticket under way: every step of the stage it is on that has not reported and has no container yet.
+    // Steps that run side by side are so many pieces of work, each for a container of its own.
+    const steps = underWay.flatMap((item) => {
+      const mine = runs.filter((run) => run.item_id === item.id);
+      const stage = stageSteps(item);
+      // A container that is up for the ticket without a recorded run, or a run of a stage the ticket has left
+      // that is still ending: the ticket is left alone until that is over.
+      if ((taken.has(item.id) && mine.length === 0) || mine.some((run) => !stage.includes(run.step))) return [];
+      return stage.filter((step) => item.stage_done[step] === undefined && !mine.some((run) => run.step === step)).map((step) => ({ item, step }));
+    });
+    return [...steps, ...todo.filter((item) => !taken.has(item.id)).slice(0, Math.max(0, room)).map((item) => ({ item, step: null }))];
   }
+  /** The steps of the stage a ticket under way is on. Past the last step only the hand-over is left, which counts as one. */
+  function stageSteps(item) {
+    const { steps } = loadPipeline(db, item.project);
+    const current = item.pipeline_step ?? 0;
+    return stagesOf(steps)[stageOf(steps, current)]?.steps ?? [current];
+  }
+  // What a piece of work is called in `launched`. `step` is null for a ticket that has not been taken yet.
+  const unit = (item, step) => `${item.id}:${step ?? ''}`;
   // Identifies a piece of work. If a harness run ends cleanly and this has not
   // changed, that run achieved nothing and must not be repeated blindly.
   // The newest comment is part of it, so that a ticket whose question the human has answered counts as new work.
-  const workKey = (item) => (item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`);
+  const workKey = (item, step = null) => (item.status === 'In Progress' ? `${item.id}:${step ?? item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`);
   // The slots a new container can be started in: nothing is running there, and what ran there has been recorded.
   function freeSlots({ manual = false } = {}) {
     const recording = new Set([...db.openRuns().map((run) => run.slot), ...db.runningPlans().map((plan) => plan.slot)]);
     return slots().filter((slot) => !active(slot) && !recording.has(slot.slot) && (manual || now() - (lastStart.get(slot.slot) ?? -Infinity) >= AUTO_START_GAP_MS));
   }
   /**
-   * Which ticket to start in which slot: the work at the front of the queue,
+   * Which piece of work to start in which slot: the work at the front of the queue,
    * for as many containers as may still be started, each in a slot that is
    * free. An automatic start leaves a slot alone for a few seconds after the
    * last start in it.
@@ -1245,7 +1287,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const capacity = Math.max(0, maxParallel() - slots().filter(active).length);
     return queue()
       .slice(0, Math.min(capacity, free.length))
-      .map((item, index) => ({ item, slot: free[index].slot }));
+      .map((work, index) => ({ ...work, slot: free[index].slot }));
   }
 
   function loadConfig() {
@@ -1420,10 +1462,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const step = item.pipeline_step ?? 0;
     const run = db.openRuns().find((entry) => entry.item_id === item.id);
     // slot: the harness container that is at work on it right now, or null between two steps.
-    return { id: item.id, title: item.title, project: item.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: item.pipeline_returns, slot: run ? run.slot : null };
+    // beside: the steps that run side by side with it, when the ticket is on several at once; reported: those of them that are done.
+    const stage = stageSteps(item);
+    return { id: item.id, title: item.title, project: item.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: item.pipeline_returns, slot: run ? run.slot : null, ...(stage.length > 1 ? { beside: stage, reported: stage.filter((index) => item.stage_done[index] !== undefined) } : {}) };
   }
   // The steps of the project the board shows, which is whose cards carry the step badge.
-  const pipelineView = () => loadPipeline(db, currentProject()).steps.map((step) => ({ name: step.name, kind: step.kind }));
+  const pipelineView = () => loadPipeline(db, currentProject()).steps.map((step) => ({ name: step.name, kind: step.kind, ...(step.parallel ? { parallel: true } : {}) }));
   // The local LLM as the outside world may see it.
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, vision: llm.vision, error: llm.problem } : null);
 
@@ -1517,12 +1561,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  /** Notes that a harness container was started for `item` in `slot`: one row per run, completed by recordRuns. */
-  function openRun(item, slot) {
-    if (db.openRuns().some((run) => run.item_id === item.id)) return; // a container that is running already has its row
+  /** Notes that a harness container was started for `item` in `slot`, for step `at` (null: the step the ticket is on, or starts at): one row per run, completed by recordRuns. */
+  function openRun(item, slot, at = null) {
     const { steps } = loadPipeline(db, item.project);
     const underWay = item.status === 'In Progress';
-    const step = underWay ? (item.pipeline_step ?? 0) : Math.min(item.resume_step ?? 0, steps.length - 1);
+    const step = at ?? (underWay ? (item.pipeline_step ?? 0) : startStep(steps, item.resume_step));
+    if (db.openRuns().some((run) => run.item_id === item.id && run.step === step)) return; // a container that is running already has its row
     db.startRun({
       item_id: item.id,
       project: item.project,
@@ -1553,6 +1597,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (run.outcome) return run.outcome;
     if (!item || item.status !== 'In Progress') return item?.status === 'Review' ? 'done' : 'gone';
     if (item.question_at) return 'question';
+    // One of several steps side by side: it has reported, and the ticket waits for the others.
+    if (item.stage_done[run.step] !== undefined) return item.stage_done[run.step] === 'send_back' ? 'sent_back' : 'done';
     if (item.pipeline_returns > run.returns) return 'sent_back';
     if ((item.pipeline_step ?? 0) > run.step) return 'done';
     return 'no_progress';
@@ -1590,17 +1636,21 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  /** Starts a harness container for one ticket, in that ticket's project folder, in the slot given. */
-  async function launch(item, slot) {
+  /**
+   * Starts a harness container for one ticket, in that ticket's project folder, in the slot given. `step` names the
+   * step it is to do where the ticket is on several at once (HARNESS_STEP); otherwise the harness finds it itself.
+   */
+  async function launch(item, slot, step = null) {
     const config = configFor(item.project);
     lastStart.set(slot, now());
     acknowledged.delete(slot);
     try {
-      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), ...imageEnv(config.images, llm), HARNESS_TICKET: String(item.id) };
+      const beside = step !== null && stageSteps(item).length > 1;
+      const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), ...imageEnv(config.images, llm), HARNESS_TICKET: String(item.id), ...(beside ? { HARNESS_STEP: String(step) } : {}) };
       // With the setting on, the container gets its project's download cache, so that tests need not fetch every package again.
       last = await launcher.start({ agentToken: token, repo: item.project || undefined, env, slot, ...(config.dep_cache ? { cache: true } : {}) });
       refusal = null;
-      openRun(item, slot);
+      openRun(item, slot, step);
     } catch (err) {
       if (err.refused) refusal = err.message;
       else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
@@ -1656,11 +1706,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
-  /** Starts the harness for each of `planned` ({ item, slot }), until the launcher refuses or cannot be reached. */
+  /** Starts the harness for each of `planned` ({ item, step, slot }), until the launcher refuses or cannot be reached. */
   async function launchAll(planned, { remember }) {
-    for (const { item, slot } of planned) {
-      if (remember) launched.set(item.id, { key: workKey(item), slot });
-      await launch(item, slot);
+    for (const { item, step, slot } of planned) {
+      if (remember) launched.set(unit(item, step), { key: workKey(item, step), slot });
+      await launch(item, slot, step);
       if (refusal || !reachable()) break;
     }
   }
@@ -1689,9 +1739,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     saidStopped = stuck;
     const planned = reachable() && !held() && !missing() && !pause() && autoStart() ? assignments() : [];
     if (planned.length === 0) return view();
-    for (const { item } of planned) {
-      const before = launched.get(item.id);
-      const then = before?.key === workKey(item) ? slots().find((slot) => slot.slot === before.slot) : null;
+    for (const { item, step } of planned) {
+      const before = launched.get(unit(item, step));
+      const then = before?.key === workKey(item, step) ? slots().find((slot) => slot.slot === before.slot) : null;
       if (then && (then.state === 'exited' || then.detail)) {
         // The previous start was for exactly this work and nothing advanced:
         // either the run ended without an error but did nothing, or the
@@ -2078,7 +2128,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   }
 
   // The human has resumed an item: whatever its last run did, the next one is wanted and is not "the same work again".
-  const forget = (itemId) => launched.delete(itemId);
+  const forget = (itemId) => [...launched.keys()].filter((key) => key.startsWith(`${itemId}:`)).forEach((key) => launched.delete(key));
 
   return { publish, publishLater, mergePull, syncPulls, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
@@ -2285,7 +2335,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       if (!Number.isInteger(body.restart_step) || body.restart_step < 0 || body.restart_step >= steps.length) {
         throw new HttpError(422, `restart_step must be the index of a pipeline step: 0 (the first step) to ${steps.length - 1}`);
       }
-      resumeStep = body.restart_step || null; // the first step is where a ticket starts anyway
+      resumeStep = startStep(steps, body.restart_step) || null; // the first step is where a ticket starts anyway; steps side by side start together
     }
     // lesson: with a rejection, the rule behind it, to be kept for every later ticket of the project.
     const lesson = body.lesson === undefined || body.lesson === null || body.lesson === '' ? null : requiredText(body.lesson, 'lesson', MAX_LESSON).replace(/\s+/g, ' ');
@@ -2718,7 +2768,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       throw new HttpError(409, `Item #${item.id} cannot be claimed yet: it is blocked by ${item.blockers_open.map((id) => `#${id}`).join(', ')}, which must be Done first. Poll for the next item.`);
     }
     // A rejected ticket may start at a later step than the first; the pipeline may have become shorter since.
-    const step = Math.min(item.resume_step ?? 0, loadPipeline(db, item.project).steps.length - 1);
+    const step = startStep(loadPipeline(db, item.project).steps, item.resume_step);
     if (checkTransition('agent', item.status, 'In Progress') || !db.claimItem(item.id, agent, { step })) {
       const holder = item.claimed_by ? ` and claimed by "${item.claimed_by}"` : '';
       throw new HttpError(409, `Item #${item.id} cannot be claimed: it is in "${item.status}"${holder}. Agents can only claim unclaimed items in "To Do".`);
@@ -2776,12 +2826,14 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". A question can only be asked about an item that is "In Progress".`);
     assertNotWaiting(item);
     const { steps } = loadPipeline(db, item.project);
-    const step = item.pipeline_step ?? 0;
+    // step: which step asks, where the ticket is on several at once. Otherwise it is the one the ticket is on.
+    const beside = stagesOf(steps)[stageOf(steps, item.pipeline_step ?? 0)]?.steps ?? [];
+    const step = Number.isInteger(body.step) && beside.includes(body.step) ? body.step : (item.pipeline_step ?? 0);
     const where = item.pipeline_step !== null && step < steps.length ? `Step ${step + 1}/${steps.length} · ${steps[step].name} · ` : '';
     if (!db.askQuestion(item.id, author, `**${where}QUESTION for the human**\n\n${question}`)) {
       throw new HttpError(409, `Item #${item.id} is no longer "In Progress".`);
     }
-    db.noteRunOutcome(item.id, 'question');
+    db.noteRunOutcome(item.id, 'question', beside.length > 1 ? step : null);
     harness.notify('question', item, `Ticket #${item.id} "${item.title}" needs your answer: ${question.slice(0, 300)}`);
     res.json(db.getItemDetail(item.id));
   });
@@ -2800,7 +2852,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
       usage.cost_usd = body.cost_usd;
     }
     // recorded: false if no harness run is under way for the item (an agent that was not started by BotTheBuilder).
-    res.json({ recorded: db.noteRunUsage(item.id, usage) });
+    // step: which of the item's runs this is about, where several are under way (steps side by side).
+    res.json({ recorded: db.noteRunUsage(item.id, usage, Number.isInteger(body.step) && body.step >= 0 ? body.step : null) });
   });
 
   // The agent hands in the summary it wrote of the older comments; from then on it is given to the model in their place.
@@ -2872,31 +2925,73 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     if (item.status !== 'In Progress') {
       throw new HttpError(409, `Item #${item.id} is in "${item.status}". Pipeline steps can only be reported while it is "In Progress".`);
     }
-    assertNotWaiting(item);
     const { steps, max_returns } = loadPipeline(db, item.project);
     const current = item.pipeline_step ?? 0;
     const step = body.step;
-    if (step !== current || step >= steps.length) {
+    const stages = stagesOf(steps);
+    const number = stageOf(steps, current);
+    const stage = stages[number];
+    if (!stage || !stage.steps.includes(step)) {
       throw new HttpError(409, `Item #${item.id} is at pipeline step ${current + 1} of ${steps.length}; step ${step + 1} cannot be reported now.`);
     }
-    const target = sendBackTarget(steps, step);
-    if (result === 'send_back' && target < 0) {
+    const alone = stage.steps.length === 1;
+    // A ticket that waits for an answer takes no report from the step that asked. Steps beside it may still hand in theirs.
+    if (alone) assertNotWaiting(item);
+    if (item.stage_done[step] !== undefined) {
+      throw new HttpError(409, `Step ${step + 1} of item #${item.id} has been reported already. The ticket waits for the steps that run side by side with it.`);
+    }
+    const exits = stageExits(steps)[number];
+    if (result === 'send_back' && exits.back < 0) {
       throw new HttpError(409, `Step ${step + 1} of the pipeline has no step before it that the ticket could be sent back to.`);
     }
+    const called = (target) => `step ${stages[target].first + 1} (${steps[stages[target].first].name})`;
+    const title = `Step ${step + 1}/${steps.length} · ${steps[step].name}`;
 
-    // A step that is not satisfied sends the ticket back a step, as long as
-    // the limit allows. Past the limit the ticket moves on, marked unresolved,
-    // so that it reaches the human instead of looping forever.
-    const sentBack = result === 'send_back' && item.pipeline_returns < max_returns;
-    const limitReached = result === 'send_back' && !sentBack;
-    const next = sentBack ? target : step + 1;
-    let heading = `Step ${step + 1}/${steps.length} · ${steps[step].name}`;
-    if (sentBack) heading += ` · sent back to step ${target + 1} (${steps[target].name}), send-back ${item.pipeline_returns + 1} of ${max_returns}`;
-    if (limitReached) heading += ` · NOT SATISFIED, but the limit of ${max_returns} send-backs is used up: moving on`;
-    const done = db.completeStep(item.id, step, author, `**${heading}**\n\n${output}`, { next, returned: sentBack, unresolved: limitReached });
-    if (!done) throw new HttpError(409, `Item #${item.id} is no longer at pipeline step ${step + 1}.`);
-    db.noteRunOutcome(item.id, sentBack ? 'sent_back' : 'done');
-    res.json({ ...db.getItemDetail(item.id), pipeline_done: next >= steps.length, sent_back: sentBack, limit_reached: limitReached });
+    // The ticket leaves the stage when all its steps have reported. If one of them is not satisfied it goes where
+    // "not satisfied" leads: back to an earlier step as long as the limit of send-backs allows, or on to a later
+    // one, which is not a send-back. Past the limit the ticket moves on as if satisfied, marked unresolved, so that
+    // it reaches the human instead of looping forever.
+    const outcome = db.reportStep(item.id, { first: stage.first, steps: stage.steps, step, result, author }, (results, complete) => {
+      if (!complete) return { body: `**${title}${result === 'send_back' ? ' · NOT SATISFIED' : ''}**\n\n${output}` };
+      const failed = stage.steps.filter((index) => results[index] === 'send_back');
+      const backward = failed.length > 0 && exits.back < number;
+      const sentBack = backward && item.pipeline_returns < max_returns;
+      const onward = failed.length > 0 && !backward; // "not satisfied" leads to a later step
+      const limitReached = backward && !sentBack;
+      const to = sentBack || onward ? exits.back : exits.done;
+      const next = to === 'end' ? steps.length : stages[to].first;
+      const skipped = !sentBack && !onward && exits.doneChosen;
+      let said = '';
+      if (sentBack) said = ` · sent back to ${called(to)}, send-back ${item.pipeline_returns + 1} of ${max_returns}`;
+      else if (onward) said = ` · not satisfied: on to ${called(to)}`;
+      else if (limitReached) said = ` · NOT SATISFIED, but the limit of ${max_returns} send-backs is used up: moving on`;
+      else if (skipped) said = to === 'end' ? ' · satisfied: the remaining steps are skipped' : ` · satisfied: on to ${called(to)}`;
+      const move = { next, returned: sentBack, unresolved: limitReached, onward, to };
+      if (alone) return { body: `**${title}${said}**\n\n${output}`, ...move };
+      // Several steps side by side: each has said its own; what follows from all of them together is said once.
+      const names = (list) => list.map((index) => `"${steps[index].name}"`).join(', ');
+      const range = `Steps ${stage.steps[0] + 1} to ${stage.steps.at(-1) + 1} ran side by side`;
+      let note = null;
+      if (failed.length > 0) {
+        note = `**${range}${said}**\n\nNot satisfied: ${names(failed)}.${sentBack || onward ? ' Their comments above say what has to be put right: address every point of each of them.' : ''}`;
+      } else if (skipped) {
+        note = `**${range}${said}**`;
+      }
+      return { body: `**${title}${result === 'send_back' ? ' · NOT SATISFIED' : ''}**\n\n${output}`, note, ...move };
+    });
+    if (!outcome) throw new HttpError(409, `Item #${item.id} is no longer at pipeline step ${step + 1}.`);
+    // What the run of this step is recorded as: it sent the ticket back if it was not satisfied and that counts.
+    const wouldReturn = result === 'send_back' && (exits.back > number || item.pipeline_returns < max_returns);
+    db.noteRunOutcome(item.id, wouldReturn ? 'sent_back' : 'done', alone ? null : step);
+    res.json({
+      ...db.getItemDetail(item.id),
+      // stage_waiting: the step is taken, and the ticket waits for the steps beside it before it moves.
+      stage_waiting: !outcome.complete,
+      pipeline_done: outcome.complete && outcome.next >= steps.length,
+      sent_back: outcome.complete && outcome.returned,
+      moved_on: outcome.complete && Boolean(outcome.onward),
+      limit_reached: outcome.complete && outcome.unresolved,
+    });
   });
 
   app.post('/api/agent/items/:id/review', (req, res) => {

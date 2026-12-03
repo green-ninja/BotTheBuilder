@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS items (
   digest              TEXT,
   digest_upto         INTEGER,
   digest_at           TEXT,
-  digest_wanted       INTEGER NOT NULL DEFAULT 0
+  digest_wanted       INTEGER NOT NULL DEFAULT 0,
+  stage_done          TEXT    NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -309,6 +310,12 @@ function migrate(db) {
     db.exec("ALTER TABLE items ADD COLUMN run_tool TEXT NOT NULL DEFAULT ''");
   }
 
+  // 1.37: steps of a pipeline can run side by side. stage_done says which steps of the stage the item is on have
+  // reported, and how: a JSON object of step index -> "done" or "send_back". Empty again once the item moves on.
+  if (!itemColumns.some((column) => column.name === 'stage_done')) {
+    db.exec("ALTER TABLE items ADD COLUMN stage_done TEXT NOT NULL DEFAULT '{}'");
+  }
+
   // 1.36: the older part of a long conversation can be replaced, for the model, by a summary kept with the item:
   // digest is its text, digest_upto the id of the last comment it covers. digest_wanted: the human asked for one.
   if (!itemColumns.some((column) => column.name === 'digest')) {
@@ -385,6 +392,8 @@ export function openDb(path = './data.db') {
       // (`body`) is part of the item's detail only. upto: the id of the last comment it covers.
       digest: row.digest === null ? null : { upto: digest_upto, created_at: digest_at, chars: row.digest.length },
       digest_wanted: row.digest_wanted === 1,
+      // Which steps of the stage the item is on have reported so far (step index -> "done" or "send_back").
+      stage_done: JSON.parse(row.stage_done),
       docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
       docs_files: JSON.parse(row.docs_files),
       pipeline_unresolved: row.pipeline_unresolved === 1,
@@ -576,7 +585,7 @@ export function openDb(path = './data.db') {
       if (item.status !== to) {
         // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
         q(
-          `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, question_at = NULL, resume_step = ?, updated_at = ?,
+          `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, stage_done = '{}', question_at = NULL, resume_step = ?, updated_at = ?,
                   hold_kind = NULL, hold_reason = NULL, retries = 0, retry_at = NULL,
                   assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
             WHERE id = ?`,
@@ -605,7 +614,7 @@ export function openDb(path = './data.db') {
             SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?,
                 round_run = (SELECT COALESCE(MAX(id), 0) FROM runs WHERE item_id = items.id AND ended_at IS NOT NULL),
                 hold_kind = NULL, hold_reason = NULL, budget_grants = 0, retries = 0, retry_at = NULL,
-                pipeline_step = ?, pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
+                pipeline_step = ?, stage_done = '{}', pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
       ).run(agent, agent, now(), step, id);
@@ -624,7 +633,7 @@ export function openDb(path = './data.db') {
       const before = getItem(id);
       const { changes } = q(
         `UPDATE items
-            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, question_at = NULL, updated_at = ?, hold_kind = NULL, hold_reason = NULL,
+            SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, stage_done = '{}', question_at = NULL, updated_at = ?, hold_kind = NULL, hold_reason = NULL,
                 retries = 0, retry_at = NULL,
                 docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
@@ -642,25 +651,44 @@ export function openDb(path = './data.db') {
   }
 
   /**
-   * Records the outcome of pipeline step `step` of an In Progress item: stores
-   * the step's result as a comment and puts the item on step `next` (the
-   * following step, or the previous one if the step sent the ticket back).
-   * `returned` counts a send-back; `unresolved` marks that a step was not
-   * satisfied but the ticket moved on anyway. One conditional UPDATE, so a
-   * step can be reported only once and only while the item is on it. Returns
-   * false if the item is not at that step.
+   * A step of the stage the item is on reports its result. `first` is the
+   * first step of that stage (where the item's pipeline_step stands), `steps`
+   * the indexes of all its steps, `step` the one reporting and `result`
+   * "done" or "send_back". The stage is left only when all its steps have
+   * reported. `decide(results, complete)` words the outcome: it is given the
+   * results so far (step index -> result) and whether they are complete, and
+   * returns { body } (the step's comment) and, when complete, { next,
+   * returned, unresolved, note }: the step the item goes to, whether that
+   * counts as a send-back, whether it moved on unsatisfied, and a comment of
+   * the board's own to add (or none).
+   *
+   * One transaction: returns false, changing nothing, if the item is not at
+   * that stage any more, the step has reported already, or the item waits
+   * for an answer and this report would move it. Otherwise { complete, ...what decide returned }.
    */
-  function completeStep(id, step, author, body, { next = step + 1, returned = false, unresolved = false } = {}) {
+  function reportStep(id, { first, steps, step, result, author }, decide) {
     return tx(() => {
-      const { changes } = q(
+      const item = getItem(id);
+      const here = item && item.status === 'In Progress' && !item.archived_at && (item.pipeline_step ?? 0) === first;
+      if (!here || !steps.includes(step) || item.stage_done[step] !== undefined) return false;
+      const results = { ...item.stage_done, [step]: result };
+      const complete = steps.every((index) => results[index] !== undefined);
+      // While the item waits for the human's answer it does not move: only a step beside the one that asked may still report.
+      if (item.question_at && complete) return false;
+      const outcome = decide(results, complete);
+      insertComment(id, author, outcome.body);
+      if (!complete) {
+        q('UPDATE items SET stage_done = ?, retries = 0, retry_at = NULL, updated_at = ? WHERE id = ?').run(JSON.stringify(results), now(), id);
+        return { complete, ...outcome };
+      }
+      q(
         `UPDATE items
-            SET pipeline_step = ?, pipeline_returns = pipeline_returns + ?, retries = 0, retry_at = NULL,
+            SET pipeline_step = ?, stage_done = '{}', pipeline_returns = pipeline_returns + ?, retries = 0, retry_at = NULL,
                 pipeline_unresolved = MAX(pipeline_unresolved, ?), updated_at = ?
-          WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL AND question_at IS NULL AND COALESCE(pipeline_step, 0) = ?`,
-      ).run(next, returned ? 1 : 0, unresolved ? 1 : 0, now(), id, step);
-      if (changes === 0) return false;
-      insertComment(id, author, body);
-      return true;
+          WHERE id = ?`,
+      ).run(outcome.next, outcome.returned ? 1 : 0, outcome.unresolved ? 1 : 0, now(), id);
+      if (outcome.note) insertComment(id, 'BotTheBuilder', outcome.note);
+      return { complete, ...outcome };
     });
   }
 
@@ -1049,8 +1077,10 @@ export function openDb(path = './data.db') {
    * happens, so that it does not depend on where the item stands by the time
    * the container has exited.
    */
-  function noteRunOutcome(itemId, outcome) {
-    q('UPDATE runs SET outcome = ? WHERE item_id = ? AND ended_at IS NULL').run(outcome, itemId);
+  function noteRunOutcome(itemId, outcome, step = null) {
+    // With steps side by side an item has several runs under way: `step` says whose outcome this is.
+    if (step === null) q('UPDATE runs SET outcome = ? WHERE item_id = ? AND ended_at IS NULL').run(outcome, itemId);
+    else q('UPDATE runs SET outcome = ? WHERE item_id = ? AND step = ? AND ended_at IS NULL').run(outcome, itemId, step);
   }
 
   /**
@@ -1059,7 +1089,11 @@ export function openDb(path = './data.db') {
    * if the tool does not know the model's price). Returns false if no run is
    * under way for the item.
    */
-  function noteRunUsage(itemId, { tokens_sent, tokens_received, cost_usd }) {
+  function noteRunUsage(itemId, { tokens_sent, tokens_received, cost_usd }, step = null) {
+    // `step`: which of the item's runs it is, when several are under way (steps side by side). Without it, or if
+    // no run is under way for that step, the item's one run.
+    const one = step === null ? null : q('SELECT id FROM runs WHERE item_id = ? AND step = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1').get(itemId, step);
+    if (one) return q('UPDATE runs SET tokens_sent = ?, tokens_received = ?, cost_usd = ? WHERE id = ?').run(tokens_sent, tokens_received, cost_usd, one.id).changes > 0;
     return q('UPDATE runs SET tokens_sent = ?, tokens_received = ?, cost_usd = ? WHERE item_id = ? AND ended_at IS NULL').run(tokens_sent, tokens_received, cost_usd, itemId).changes > 0;
   }
 
@@ -1303,7 +1337,7 @@ export function openDb(path = './data.db') {
     moveItem,
     claimItem,
     submitReview,
-    completeStep,
+    reportStep,
     recordWork,
     markMerged,
     archiveItem,

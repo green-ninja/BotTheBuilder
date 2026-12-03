@@ -36,6 +36,10 @@ planned, written, reviewed and checked before it ever reaches you.
 - **The right model for each step.** Plan with a cheap one, write the code
   with a strong one, have a third review it. Aider is built in; Claude Code or
   an agent of your own can be plugged in per step.
+- **Draw your own pipeline.** A visual editor shows the steps as blocks from
+  left to right. Drag them into order, stack checks side by side so that a
+  review and your test suite run at the same time, and say where a ticket
+  goes when a step is satisfied and when it is not.
 - **Long tickets still fit the model.** A conversation that has outgrown the
   model is summarised for it, and a change too large to read at once is
   reviewed part by part, with an index of the functions and variables each
@@ -364,7 +368,7 @@ you define the steps. The built-in default is:
   Choose something else than "As in Settings" to plan with a cheap model and write the code with a strong one, or
   to have the review done by a different model than the one that wrote the
   code. See [Coding tools](#coding-tools).
-- **General instructions** at the top of the Pipeline editor apply to every
+- **General instructions** (under "Start" in the Pipeline editor) apply to every
   step: the model is given them first, then the step's own instructions. Write
   there what always holds (the role to take, the style to follow, the language
   to answer in) and keep each step's instructions for what only that step
@@ -406,6 +410,59 @@ you define the steps. The built-in default is:
   ticket back, asked or failed. A step that
   takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
+
+#### The Pipeline editor, and pipelines that are not a straight line
+
+**Pipeline** in the Harness box opens the editor in place of the board. It
+shows the pipeline as it runs: a block per step, from "Start" on the left to
+"Your review" on the right, with arrows for where a ticket goes.
+
+- **Click a block** and its settings appear beside the blocks: name, kind,
+  instructions or command, coding tool and model. Click "Start" for what
+  applies to every step (general instructions, the limit of send-backs,
+  whether steps may ask you).
+- **Drag a block** onto a gap between two others to move it, or use "Move
+  left" and "Move right" in its settings. A **+** in every gap adds a step
+  there.
+- **Steps side by side.** Drag a block onto another one, or press "+ beside",
+  and the two stand in one column: they run at the same time on the same
+  code, each in a harness container of its own, and the ticket moves on when
+  all of them are done. Use it for checks that do not depend on each other:
+  a code review, a security review and the test suite, say. Only steps that
+  do not change the code can share a column (report, test, screenshot); a
+  code step always runs by itself.
+- **Where a ticket goes next** is set per column, under "Where the ticket
+  goes from here":
+  - *When satisfied* it goes to the next column, unless you choose a later
+    one (the columns between are skipped) or the end.
+  - *When not satisfied* it goes back to an earlier column chosen by rule
+    (see below), unless you choose one yourself, earlier or later. A later one
+    is how you say "if the review finds something, go on to the step that
+    fixes it; if not, skip that step".
+  - If one or more of the steps side by side are not satisfied, the ticket
+    takes the "not satisfied" way once, when all of them have finished, with
+    what each of them found.
+- Solid arrows show the "satisfied" way and dashed red ones the "not
+  satisfied" way; faint arrows are what happens anyway, strong ones what you
+  chose. Blocks that still lack something are highlighted, and the list
+  under the blocks says what.
+- **Nothing changes for the harness until you press Save pipeline.** Leaving
+  the editor with changes that are not saved asks first.
+
+Things to know:
+
+- Going back to an earlier step is a send-back and counts against the limit;
+  going on to a later step is not.
+- Steps side by side need a harness container each, and share the setting
+  "Tickets worked on at the same time". With that at 1 they are done one
+  after the other; the editor says so. Raise it to have them overlap.
+- With a local model on one machine, two model steps side by side share that
+  model server and are not twice as fast. A test suite beside a review is
+  where it pays.
+- A pipeline has 1 to 12 steps. In the API a pipeline is still a list of
+  steps: `parallel: true` puts a step beside the one before it, and
+  `on_done` and `on_send_back` on the first step of a column say where the
+  ticket goes (see `PipelineStep` in `/openapi.json`).
 
 ### Long tickets
 

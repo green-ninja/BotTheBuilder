@@ -84,6 +84,9 @@ INDEX_CHARS = 8000  # how much of an index of the changes a prompt carries
 EMPTY_DIR = os.path.join(WORK_DIR, "empty")  # where a call that needs no code runs
 MAX_OUTPUT_CHARS = int(os.environ.get("HARNESS_MAX_OUTPUT_CHARS", "600000"))  # a step that prints more than this is stopped; 0 = no limit
 SERVER_SAMPLING = os.environ.get("HARNESS_SERVER_SAMPLING") == "1"  # leave temperature to the model server
+# The step this container is to do, where the ticket is on several at once (steps that run side by side); empty: the
+# first step of the ticket's stage that has not reported yet.
+STEP = os.environ.get("HARNESS_STEP", "")
 TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was started for; empty = take the next one
 # Set instead of HARNESS_TICKET when this container is not to work on a ticket but to write tickets: the plan
 # (a goal the human wants broken down) whose proposal it is to hand in.
@@ -858,14 +861,78 @@ def summarise_conversation(item, tool, model):
     log("the summary takes %d characters in place of %d; the conversation is now %d characters in a prompt" % (len(summary), before, conversation_size(item)))
 
 
-def send_back_target(steps, index):
-    """The step a ticket returns to when step `index` is not satisfied, or -1. The same rule as sendBackTarget in server.js."""
-    is_check = steps[index]["kind"] in CHECK_KINDS
-    for i in range(index - 1, -1, -1):
-        kind = steps[i]["kind"]
-        if (kind == "code") if is_check else (kind not in CHECK_KINDS):
-            return i
+def stages_of(steps):
+    """The stages of a pipeline, in order: for each the indexes of its steps. A step marked "parallel" runs side by side with the one before it. The same rules as public/pipeline.js."""
+    stages = []
+    for index, step in enumerate(steps):
+        if index > 0 and step.get("parallel") is True:
+            stages[-1].append(index)
+        else:
+            stages.append([index])
+    return stages
+
+
+def stage_of(steps, index):
+    """The number of the stage that holds step `index`, or -1."""
+    for number, stage in enumerate(stages_of(steps)):
+        if index in stage:
+            return number
     return -1
+
+
+def automatic_back(steps, number):
+    """The stage a ticket returns to when stage `number` is not satisfied and the pipeline does not say where, or -1 (automaticBack in public/pipeline.js)."""
+    stages = stages_of(steps)
+    kinds = lambda stage: [steps[index]["kind"] for index in stage]  # noqa: E731
+    checks = any(kind in CHECK_KINDS for kind in kinds(stages[number]))
+
+    def earlier(wanted):
+        for i in range(number - 1, -1, -1):
+            if any(wanted(kind) for kind in kinds(stages[i])):
+                return i
+        return -1
+
+    if checks or len(stages[number]) > 1:
+        code = earlier(lambda kind: kind == "code")
+        if code >= 0 or checks:
+            return code
+    return earlier(lambda kind: kind not in CHECK_KINDS)
+
+
+def stage_exits(steps, number):
+    """Where a ticket goes from stage `number`: (the stage it moves on to when satisfied, or "end"; the stage it goes to when not satisfied, or -1)."""
+    stages = stages_of(steps)
+    head = steps[stages[number][0]]
+    done, back = head.get("on_done"), head.get("on_send_back")
+    chosen_done = "end" if done == "end" else stage_of(steps, done) if isinstance(done, int) and not isinstance(done, bool) else -1
+    chosen_back = stage_of(steps, back) if isinstance(back, int) and not isinstance(back, bool) else -1
+    if chosen_done != "end" and chosen_done <= number:
+        chosen_done = number + 1 if number + 1 < len(stages) else "end"
+    if chosen_back < 0 or chosen_back == number:
+        chosen_back = automatic_back(steps, number)
+    return chosen_done, chosen_back
+
+
+def send_back_target(steps, index):
+    """The step (the first of its stage) a ticket goes to when step `index` is not satisfied, or -1. The same rule as sendBackTarget in public/pipeline.js."""
+    number = stage_of(steps, index)
+    if number < 0:
+        return -1
+    back = stage_exits(steps, number)[1]
+    return -1 if back < 0 else stages_of(steps)[back][0]
+
+
+def after_done(steps, index):
+    """What a prompt says happens to the ticket when the step is satisfied."""
+    number = stage_of(steps, index)
+    stages = stages_of(steps)
+    done = stage_exits(steps, number)[0]
+    beside = " once the steps that run beside this one are done too" if len(stages[number]) > 1 else ""
+    if done == "end":
+        return "The ticket then moves on to the next step." if number + 1 >= len(stages) and not beside else "The ticket is then handed to the human for review%s." % beside
+    if done == number + 1:
+        return "The ticket then moves on to the next step%s." % beside
+    return 'The ticket then goes on to step %d ("%s")%s; the steps between are skipped.' % (stages[done][0] + 1, steps[stages[done][0]]["name"], beside)
 
 
 def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider", lessons=(), changes=None, reading=0, notes=()):
@@ -1038,19 +1105,28 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             "The last line of your answer must be exactly one of these lines:",
             "",
             "STEP RESULT: DONE",
-            "    if the requirements of this step are met. The ticket then moves on to the next step.",
+            "    if the requirements of this step are met. %s" % after_done(steps, index),
         ]
     if may_send_back:
         target = send_back_target(steps, index)
         previous = steps[target]["name"]
-        which = "previous step" if target == index - 1 else "earlier step %d" % (target + 1)
-        lines += [
-            "",
-            "STEP RESULT: SEND BACK",
-            '    if they are not met and cannot be met within this step, because the work of the %s ("%s")' % (which, previous),
-            "    has to be redone first. Above that line, say precisely what that step must do differently.",
-            "    The ticket then returns to that step. Do this only when it is really necessary.",
-        ]
+        if target > index:
+            # "Not satisfied" leads on, to a step that is there to deal with what this one found.
+            lines += [
+                "",
+                "STEP RESULT: NOT SATISFIED",
+                "    if they are not met. Above that line, say precisely what is wrong or missing, so that it can be",
+                '    put right. The ticket then goes on to step %d ("%s"), which is given what you wrote.' % (target + 1, previous),
+            ]
+        else:
+            which = "previous step" if target == index - 1 else "earlier step %d" % (target + 1)
+            lines += [
+                "",
+                "STEP RESULT: SEND BACK",
+                '    if they are not met and cannot be met within this step, because the work of the %s ("%s")' % (which, previous),
+                "    has to be redone first. Above that line, say precisely what that step must do differently.",
+                "    The ticket then returns to that step. Do this only when it is really necessary.",
+            ]
     if may_ask:
         lines += [
             "",
@@ -1211,11 +1287,11 @@ def note_aider_usage(line):
     return line
 
 
-def report_usage(item_id):
-    """Tells BotTheBuilder what this run used, so that it is kept with the run and counted against the budgets."""
+def report_usage(item_id, step=None):
+    """Tells BotTheBuilder what this run used, so that it is kept with the run and counted against the budgets. `step`: which step the run did (a ticket can be on several at once)."""
     if not USAGE["tokens_sent"] and not USAGE["tokens_received"] and USAGE["cost_usd"] is None:
         return
-    status, _ = api("POST", "/items/%d/usage" % item_id, USAGE)
+    status, _ = api("POST", "/items/%d/usage" % item_id, USAGE if step is None else dict(USAGE, step=step))
     if status != 200:
         log("the usage of this run could not be reported (HTTP %s)" % status)
     cost = "" if USAGE["cost_usd"] is None else ", $%.4f" % USAGE["cost_usd"]
@@ -1689,12 +1765,15 @@ def propose_lessons(item_id, answer):
 
 
 def step_verdict(answer):
-    """How the model ended the step: "done", "send_back" or "question". The last "STEP RESULT:" line counts; none means done."""
-    verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK|QUESTION)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
-    return verdicts[-1].lower().replace(" ", "_") if verdicts else "done"
+    """How the model ended the step: "done", "send_back" (also for "NOT SATISFIED") or "question". The last "STEP RESULT:" line counts; none means done."""
+    verdicts = re.findall(r"^\W*STEP RESULT\W*(DONE|SEND BACK|NOT SATISFIED|QUESTION)\b", answer, flags=re.MULTILINE | re.IGNORECASE)
+    verdict = verdicts[-1].lower().replace(" ", "_") if verdicts else "done"
+    return "send_back" if verdict == "not_satisfied" else verdict
 
 
 # --- One step ----------------------------------------------------------------
+
+POSITION = {"step": 0}  # the step the ticket stands at after this container's step was reported
 
 # What the comment on a failed step tells the human about what happens next.
 AFTER_FAILURE = (
@@ -1711,16 +1790,20 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     """Runs one pipeline step for a claimed ticket and reports it.
 
     Returns "next" (the ticket moved on), "back" (it was sent back a step),
-    "asked" (the step asked the human a question; the ticket waits) or "gone"
-    (the human took the ticket away meanwhile). Raises TicketFailed if the
+    "waits" (the step is done, and the ticket waits for the steps that run
+    beside it), "asked" (the step asked the human a question; the ticket
+    waits) or "gone" (the human took the ticket away meanwhile). POSITION
+    says where the ticket stands afterwards. Raises TicketFailed if the
     step could not be completed.
     """
     item_id = item["id"]
     step = steps[index]
     label = 'step %d/%d "%s"' % (index + 1, len(steps), step["name"])
     branch = branch_name(item)
-    # A step with a step to return to may send the ticket back, unless the human switched that off.
-    may_send_back = send_back_target(steps, index) >= 0 and max_returns > 0
+    # A step may be "not satisfied" if that leads somewhere: back to an earlier step, unless the human switched
+    # send-backs off, or on to a later one.
+    target = send_back_target(steps, index)
+    may_send_back = target >= 0 and (target > index or max_returns > 0)
     output = ""
     try:
         checkout_ticket_branch(branch)
@@ -1759,7 +1842,7 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             try:
                 code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general, lessons)
             finally:
-                report_usage(item_id)  # also when the step failed or was stopped: it was used all the same
+                report_usage(item_id, index)  # also when the step failed or was stopped: it was used all the same
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
@@ -1769,7 +1852,7 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             if questions and verdict == "question":
                 # The step needs a decision from the human. Whatever it changed is dropped with this container;
                 # the step runs again from the start once the answer is on the ticket.
-                status, body = api("POST", "/items/%d/question" % item_id, {"question": answer[-8000:], "agent": AGENT_NAME})
+                status, body = api("POST", "/items/%d/question" % item_id, {"question": answer[-8000:], "agent": AGENT_NAME, "step": index})
                 if status == 409:
                     log("ticket #%d: the question of %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
                     return "gone"
@@ -1828,10 +1911,19 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
         return "gone"
     if status != 200:
         raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
+    POSITION["step"] = body.get("pipeline_step") or 0
+    if body.get("stage_waiting"):
+        log("ticket #%d: %s %s; the ticket waits for the steps that run beside it" % (item_id, label, "was not satisfied" if send_back else "done"))
+        return "waits"
     if body.get("sent_back"):
-        log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, (body.get("pipeline_step") or 0) + 1))
+        if send_back:
+            log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, POSITION["step"] + 1))
+        else:
+            log("ticket #%d: %s done, but a step beside it was not satisfied: the ticket goes back to step %d" % (item_id, label, POSITION["step"] + 1))
         return "back"
-    if body.get("limit_reached"):
+    if body.get("moved_on"):
+        log("ticket #%d: %s %s: the ticket goes on to step %d" % (item_id, label, "was not satisfied" if send_back else "done, but a step beside it was not satisfied", POSITION["step"] + 1))
+    elif body.get("limit_reached"):
         log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
     else:
         log("ticket #%d: %s done" % (item_id, label))
@@ -2076,10 +2168,26 @@ def main():
     lessons = [text for text in (pipeline or {}).get("lessons") or [] if isinstance(text, str)]
     index = item.get("pipeline_step") or 0
     if index < len(steps):
-        outcome = run_step(item, steps, index, max_returns, questions, general, lessons)
-        if outcome in ("gone", "asked"):
+        # The ticket is at a stage: one step, or several that run side by side. This container does one of them:
+        # the one it was started for, else the first that has not reported.
+        reported = item.get("stage_done") or {}
+        waiting = [step for step in stages_of(steps)[stage_of(steps, index)] if str(step) not in reported]
+        if STEP:
+            if not STEP.isdigit() or int(STEP) not in waiting:
+                log("Step %s of ticket #%d is not waiting to be done (the ticket is at step %d). Nothing to do." % (STEP, item["id"], index + 1))
+                return
+            index = int(STEP)
+        elif not waiting:
+            log("Every step ticket #%d is on has reported. Nothing to do." % item["id"])
             return
-        index += 1 if outcome == "next" else -1
+        else:
+            index = waiting[0]
+        outcome = run_step(item, steps, index, max_returns, questions, general, lessons)
+        if outcome in ("gone", "asked", "waits", "back"):
+            if outcome in ("waits", "back"):
+                log("Exiting so that the next step gets a fresh container.")
+            return
+        index = POSITION["step"]
     if index >= len(steps):
         submit_for_review(item, steps)
         log("Done with ticket #%d." % item["id"])

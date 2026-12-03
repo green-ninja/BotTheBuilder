@@ -15,6 +15,7 @@ import { digestNote } from '../public/digest.js';
 import { closeOnOutsideClick, dismiss, outsideFrame } from '../public/dismiss.js';
 import { OTHER_MODEL, modelChoices } from '../public/models.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
+import { addStep, arrowPath, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, stepGaps, storedStep, reachableStages, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, toColumns, updateStep } from '../public/pipeline.js';
 import { readyProblems } from '../public/ready.js';
 import { SIDEBAR, draggedLayout, keyedLayout, nameHue, projectEntries, projectInitials, storedLayout } from '../public/sidebar.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
@@ -1936,7 +1937,7 @@ test('projects are listed in a panel at the left that can be resized and minimis
   assert.doesNotMatch(page.slice(page.indexOf('<header class="topbar">')), /<h1/);
   assert.match(script, /\$\('#project-list'\)\.hidden = !hasProjects\(\) && !harnessConfigured;/);
   assert.doesNotMatch(script, /\$\('#sidebar'\)\.hidden/, 'the panel itself is always there');
-  assert.match(page, /<main id="board" class="board" aria-label="Kanban board"><\/main>\n {2}<\/div>\n/);
+  assert.match(page, /<main id="board" class="board" aria-label="Kanban board"><\/main>\n\n {2}<section id="pipeline-view" class="pipeline-view" aria-label="Pipeline editor" hidden>[^]*?<\/section>\n {2}<\/div>\n/);
   assert.doesNotMatch(page, /<select id="project"|project-box/);
   assert.doesNotMatch(script, /\$\('#project'\)|project-box/);
   assert.match(script, /\$\('#projects'\)\.replaceChildren\(\s*\.\.\.projectEntries\(projects\)\.map\(/);
@@ -2007,7 +2008,7 @@ test('every pop-up closes on a click outside its frame, as on Escape, and not on
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(script, /for \(const dialog of document\.querySelectorAll\('dialog'\)\) closeOnOutsideClick\(dialog\);/);
   assert.match(script, /\$\('#unlock-dialog'\)\.addEventListener\('cancel', \(event\) => event\.preventDefault\(\)\);/);
-  assert.equal(page.match(/<dialog /g).length, 12);
+  assert.equal(page.match(/<dialog /g).length, 11);
   assert.doesNotMatch(script, /\.show\(\)/, 'no dialog is opened without the dimmed area around it');
   // The reject and approve dialog takes being closed as "no": it resolves to null unless its form was confirmed.
   assert.match(script, /if \(moveDialog\.returnValue !== 'ok'\) resolve\(null\);/);
@@ -2328,6 +2329,30 @@ function parallelLauncher(count) {
   fake.exit = (slot, exit_code = 0) => Object.assign(fake.slots[slot], { state: 'exited', exit_code });
   return fake;
 }
+
+test('the launcher runs several containers for one ticket only when each is told a step of its own', async (t) => {
+  const daemon = await fakeDocker(t);
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ ...LAUNCHER_ENV, HARNESS_MAX_PARALLEL: '4' }), script: () => '' });
+  const start = (env, slot) => launcher.start({ agentToken: 'tok', env, slot });
+  // Steps that run side by side: the same ticket in two containers, each with its step.
+  await start({ HARNESS_TICKET: '5', HARNESS_STEP: '1' }, 0);
+  await start({ HARNESS_TICKET: '5', HARNESS_STEP: '2' }, 1);
+  const status = await settled(launcher);
+  assert.deepEqual(status.slots.map((slot) => [slot.slot, slot.state, slot.ticket, slot.step]), [[0, 'running', 5, 1], [1, 'running', 5, 2], [2, 'idle', null, null], [3, 'idle', null, null]]);
+  assert.deepEqual(daemon.specs['botthebuilder-harness-2'].Labels, { 'botthebuilder.role': 'harness', 'botthebuilder.ticket': '5', 'botthebuilder.step': '2' });
+  assert.ok(daemon.created[1].Env.includes('HARNESS_STEP=2'), 'the harness is told which step is its own');
+  // The same step twice is the same work twice; and a container without a step would take whatever is waiting.
+  await assert.rejects(() => start({ HARNESS_TICKET: '5', HARNESS_STEP: '2' }, 2), (err) => err instanceof Refused && /^Step 3 of ticket #5 is already being worked on by another harness container\.$/.test(err.message));
+  await assert.rejects(() => start({ HARNESS_TICKET: '5' }, 2), (err) => err instanceof Refused && /^Ticket #5 is already being worked on by another harness container\.$/.test(err.message));
+  assert.equal(daemon.created.length, 2);
+  // Another ticket, and a third step of this one, are welcome.
+  await start({ HARNESS_TICKET: '6' }, 2);
+  await start({ HARNESS_TICKET: '5', HARNESS_STEP: '3' }, 3);
+  assert.deepEqual((await settled(launcher)).slots.map((slot) => [slot.ticket, slot.step]), [[5, 1], [5, 2], [6, null], [5, 3]]);
+  // A step without a ticket means nothing, and is not a label.
+  assert.deepEqual(harnessSpec(readConfig(LAUNCHER_ENV), { agentToken: 'tok', repoPath: '/r', env: { HARNESS_STEP: '2' } }).Labels, { 'botthebuilder.role': 'harness' });
+  assert.deepEqual(harnessSpec(readConfig(LAUNCHER_ENV), { agentToken: 'tok', repoPath: '/r', env: { HARNESS_TICKET: '5', HARNESS_STEP: 'x' } }).Labels, { 'botthebuilder.role': 'harness', 'botthebuilder.ticket': '5' });
+});
 
 test('one ticket is worked on at a time unless the setting allows more; then each has a harness container of its own', async (t) => {
   const launcher = parallelLauncher(3);
@@ -2682,6 +2707,8 @@ test('the launcher runs several harness containers side by side, each in a numbe
   }
   // One ticket is never worked on by two containers at once.
   await assert.rejects(() => launcher.start({ agentToken: 'tok', env: { HARNESS_TICKET: '7' }, slot: 1 }), (err) => err instanceof Refused && /Ticket #7 is already being worked on/.test(err.message));
+  // Nor when the second is told a step and the first is not: only containers that each have their own step share a ticket.
+  await assert.rejects(() => launcher.start({ agentToken: 'tok', env: { HARNESS_TICKET: '7', HARNESS_STEP: '2' }, slot: 1 }), (err) => err instanceof Refused && /Step 3 of ticket #7 is already being worked on/.test(err.message));
   assert.equal(daemon.created.length, 2);
 
   assert.equal(await launcher.logs(10, 2), '[harness] ticket #9\nfrom botthebuilder-harness-3\n');
@@ -5026,6 +5053,435 @@ test('harness.py runs one pipeline step per run and passes results on through th
   assert.match(ticket.comments.at(-1).body, /all 2 pipeline steps are done/);
 });
 
+// A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.
+// From Review and Tests a ticket skips Fix when both are satisfied, and goes on to Fix when one is not. QA sends back to Build.
+const SHAPED = [
+  { name: 'Plan', kind: 'analyse', prompt: 'Plan it.' },
+  { name: 'Build', kind: 'code', prompt: 'Build it.' },
+  { name: 'Review', kind: 'analyse', prompt: 'Review it.', on_done: 5, on_send_back: 4 },
+  { name: 'Tests', kind: 'test', command: 'npm test', parallel: true },
+  { name: 'Fix', kind: 'code', prompt: 'Fix it.' },
+  { name: 'QA', kind: 'analyse', prompt: 'Check it.', on_send_back: 1 },
+];
+
+test('a pipeline has a shape: steps side by side, and where a ticket goes when a stage is satisfied and when it is not', () => {
+  // A straight line: one step per stage, on to the next, and back as it always was.
+  const line = DEFAULT_PIPELINE;
+  assert.deepEqual(stagesOf(line).map((stage) => stage.steps), [[0], [1], [2], [3], [4], [5]]);
+  assert.deepEqual(stageExits(line).map((exit) => [exit.done, exit.back, exit.doneChosen || exit.backChosen]), [[1, -1, false], [2, 0, false], [3, 1, false], [4, 2, false], [5, 3, false], ['end', 4, false]]);
+  const checks = [{ kind: 'analyse' }, { kind: 'code' }, { kind: 'test' }, { kind: 'analyse' }, { kind: 'screenshot' }];
+  assert.deepEqual([0, 1, 2, 3, 4].map((index) => sendBackTarget(checks, index)), [-1, 0, 1, 1, 1], 'a check goes back to the code step, a model step to the model step before it');
+
+  // The shaped one.
+  assert.deepEqual(stagesOf(SHAPED), [{ first: 0, steps: [0] }, { first: 1, steps: [1] }, { first: 2, steps: [2, 3] }, { first: 4, steps: [4] }, { first: 5, steps: [5] }]);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((index) => stageOf(SHAPED, index)), [0, 1, 2, 2, 3, 4, -1]);
+  assert.deepEqual(stageExits(SHAPED), [
+    { done: 1, doneChosen: false, back: -1, backChosen: false },
+    { done: 2, doneChosen: false, back: 0, backChosen: false },
+    { done: 4, doneChosen: true, back: 3, backChosen: true }, // skips Fix when satisfied; on to Fix when not
+    { done: 4, doneChosen: false, back: 2, backChosen: false },
+    { done: 'end', doneChosen: false, back: 1, backChosen: true },
+  ]);
+  assert.deepEqual([sendBackTarget(SHAPED, 2), sendBackTarget(SHAPED, 3), sendBackTarget(SHAPED, 5), sendBackTarget(SHAPED, 9)], [4, 4, 1, -1], 'for a step: the first step of the stage it leads to');
+  assert.deepEqual(shapeProblems(SHAPED), []);
+  assert.deepEqual([...reachableStages(SHAPED)].sort(), [0, 1, 2, 3, 4]);
+  // Left to itself, a stage of several steps or with a check goes back to the code step before it.
+  const plain = SHAPED.map(({ on_done, on_send_back, ...step }) => step);
+  assert.deepEqual([automaticBack(plain, 2), automaticBack(plain, 3), automaticBack(plain, 4)], [1, 2, 3]);
+  assert.equal(automaticBack([{ kind: 'analyse' }, { kind: 'analyse' }, { kind: 'analyse', parallel: true }], 1), 0, 'without a code step before it, to the model step before it');
+  assert.equal(automaticBack([{ kind: 'analyse' }, { kind: 'analyse' }, { kind: 'test', parallel: true }], 1), -1, 'but a check needs a code step');
+
+  // What cannot work, said about the step it concerns.
+  const problems = (steps) => shapeProblems(steps).map((problem) => [problem.step, problem.warning === true, problem.message]);
+  const with_ = (index, fields) => SHAPED.map((step, i) => (i === index ? { ...step, ...fields } : step));
+  assert.match(problems(with_(0, { parallel: true }))[0][2], /^step 1: the first step has no step before it to run side by side with$/);
+  assert.match(problems(with_(4, { parallel: true })).find(([step]) => step === 4)[2], /^step 5: a code step cannot run side by side with other steps/);
+  assert.match(problems(with_(3, { on_done: 'end' }))[0][2], /^step 4: where the ticket goes next is said on the first of the steps that run side by side \(step 3\), not on this one$/);
+  assert.match(problems(with_(5, { on_done: 1 }))[0][2], /^step 6: when it is satisfied a ticket can only go on to a later step \(or to the end\)/);
+  assert.match(problems(with_(2, { on_done: 3 }))[0][2], /^step 3: when it is satisfied a ticket can only go on to a later step/, 'its own stage is not later');
+  assert.match(problems(with_(5, { on_send_back: 5 }))[0][2], /^step 6: a step that is not satisfied cannot send the ticket to itself$/);
+  assert.match(problems(with_(5, { on_send_back: 17 }))[0][2], /^step 6: on_send_back must be the index of a step of this pipeline$/);
+  assert.match(problems(with_(5, { on_done: 'start' }))[0][2], /^step 6: on_done must be the index of a step of this pipeline, or "end"$/);
+  assert.match(problems([{ name: 'T', kind: 'test', command: 'x' }])[0][2], /^step 1: a test step needs a code step somewhere before it, because that is where a failing command sends the ticket back to/);
+  assert.deepEqual(problems([{ kind: 'analyse' }, { kind: 'test', on_send_back: 0 }]), [], 'unless it says where a failure leads');
+  // A stage no path leads to is worth a warning, not a refusal: Fix is only reached through "not satisfied".
+  assert.deepEqual(problems(with_(2, { on_send_back: 1 })), [[4, true, 'step 5: no path leads here, so it never runs. Another step has to point to it']]);
+
+  // The editor's view: columns, whose targets are ids that survive moving things about.
+  let columns = toColumns(SHAPED);
+  const ids = () => columns.map((column) => column.steps.map((step) => step.name));
+  const named = (name) => columns.flatMap((column) => column.steps).find((step) => step.name === name).id;
+  const columnOf = (name) => columns.find((column) => column.steps.some((step) => step.name === name));
+  assert.deepEqual(ids(), [['Plan'], ['Build'], ['Review', 'Tests'], ['Fix'], ['QA']]);
+  assert.deepEqual([columnOf('Review').on_done, columnOf('Review').on_send_back, columnOf('QA').on_send_back, columnOf('Plan').on_done], [columnOf('QA').id, columnOf('Fix').id, columnOf('Build').id, null]);
+  assert.equal(columns[2].steps[1].parallel, undefined, 'the shape is in the columns, not in the steps');
+  assert.deepEqual(fromColumns(columns), SHAPED, 'and back again, unchanged');
+  assert.deepEqual(arrows(columns), [
+    { from: 0, to: 1, kind: 'done', chosen: false },
+    { from: 1, to: 2, kind: 'done', chosen: false },
+    { from: 1, to: 0, kind: 'back', chosen: false },
+    { from: 2, to: 4, kind: 'done', chosen: true },
+    { from: 2, to: 3, kind: 'back', chosen: true },
+    { from: 3, to: 4, kind: 'done', chosen: false },
+    { from: 3, to: 2, kind: 'back', chosen: false },
+    { from: 4, to: 'end', kind: 'done', chosen: false },
+    { from: 4, to: 1, kind: 'back', chosen: true },
+  ]);
+  assert.deepEqual([findStep(columns, named('Tests')).number, findStep(columns, named('Tests')).position, findStep(columns, 'nope')], [2, 1, null]);
+
+  // Moving a step: to a place of its own, where its targets follow it; or beside others, if they may share a column.
+  columns = moveStep(columns, named('QA'), { at: 0 });
+  assert.deepEqual(ids(), [['QA'], ['Plan'], ['Build'], ['Review', 'Tests'], ['Fix']]);
+  assert.deepEqual([columnOf('QA').on_send_back, columnOf('Review').on_done], [columnOf('Build').id, null], 'what pointed forward at it and now would point back is dropped');
+  columns = moveStep(columns, named('QA'), { at: 5 });
+  assert.deepEqual(ids(), [['Plan'], ['Build'], ['Review', 'Tests'], ['Fix'], ['QA']]);
+  columns = moveStep(columns, named('Tests'), { at: 3 });
+  assert.deepEqual(ids(), [['Plan'], ['Build'], ['Review'], ['Tests'], ['Fix'], ['QA']], 'out of its column into one of its own');
+  assert.deepEqual(fromColumns(columns).map((step) => step.parallel === true), [false, false, false, false, false, false]);
+  const refused = moveStep(columns, named('Fix'), { column: columnOf('Review').id });
+  assert.equal(refused, columns, 'a code step shares a column with nobody');
+  assert.equal(moveStep(columns, named('Review'), { column: columnOf('Build').id }), columns);
+  columns = moveStep(columns, named('Tests'), { column: columnOf('QA').id });
+  assert.deepEqual(ids(), [['Plan'], ['Build'], ['Review'], ['Fix'], ['QA', 'Tests']]);
+  assert.deepEqual([canShare({ kind: 'test' }, [{ kind: 'analyse' }]), canShare({ kind: 'code' }, []), canShare({ kind: 'code' }, [{ kind: 'test' }]), canShare({ kind: 'analyse' }, [{ kind: 'code' }])], [true, true, false, false]);
+  // Adding, changing and removing. A column that loses its last step is gone, and what pointed at it points nowhere.
+  let added = addStep(columns, { name: 'Shots', kind: 'screenshot', url: 'http://localhost:1/' }, { column: columnOf('Review').id });
+  columns = added.columns;
+  assert.deepEqual([ids()[2], findStep(columns, added.id).step.name], [['Review', 'Shots'], 'Shots']);
+  added = addStep(columns, { name: 'Docs', kind: 'code', prompt: 'p' }, { at: 1 });
+  columns = added.columns;
+  assert.deepEqual(ids().slice(0, 3), [['Plan'], ['Docs'], ['Build']]);
+  assert.deepEqual(addStep(columns, { name: 'X', kind: 'code', prompt: 'p' }, { column: columnOf('Review').id }), { columns, id: null });
+  columns = updateStep(columns, named('Docs'), { name: 'Write docs', model: 'opus' });
+  assert.deepEqual([findStep(columns, named('Write docs')).step.model, columnOf('Review').on_send_back === columnOf('Fix').id], ['opus', true]);
+  columns = setExit(columns, columnOf('Plan').id, 'on_done', 'end');
+  columns = setExit(columns, columnOf('Build').id, 'on_send_back', columnOf('Plan').id);
+  assert.deepEqual([fromColumns(columns)[0].on_done, fromColumns(columns)[2].on_send_back], ['end', 0]);
+  columns = setExit(columns, columnOf('Plan').id, 'on_done', null);
+  columns = removeStep(columns, named('Fix'));
+  assert.deepEqual([ids(), columnOf('Review').on_send_back], [[['Plan'], ['Write docs'], ['Build'], ['Review', 'Shots'], ['QA', 'Tests']], null]);
+  assert.deepEqual(fromColumns(columns).map((step) => [step.name, step.parallel === true, step.on_done, step.on_send_back]), [
+    ['Plan', false, undefined, undefined],
+    ['Write docs', false, undefined, undefined],
+    ['Build', false, undefined, 0],
+    ['Review', false, undefined, undefined],
+    ['Shots', true, undefined, undefined],
+    ['QA', false, undefined, 2],
+    ['Tests', true, undefined, undefined],
+  ]);
+});
+
+test('the pipeline editor is a page of its own: blocks from left to right, arrows for where a ticket goes, and the settings of the chosen step beside them', () => {
+  // The line of an arrow, from the frames of two columns.
+  const frame = (left, top = 100, width = 200, height = 60) => ({ left, right: left + width, top, bottom: top + height, mid: top + height / 2, centre: left + width / 2 });
+  const [a, b, c] = [frame(0), frame(260), frame(520, 100, 200, 140)];
+  assert.equal(arrowPath(a, b, 'done', true), 'M 200 130 L 253 130', 'to the column next door: a straight line that stops short of it, for the head');
+  assert.equal(arrowPath(a, c, 'done'), 'M 116 100 C 116 36, 604 36, 604 93', 'skipping a column: an arch over the tops');
+  assert.equal(arrowPath(c, a, 'back'), 'M 604 240 C 604 304, 116 304, 116 167', 'back: hanging under the lower of the two');
+  assert.equal(arrowPath(a, b, 'back'), 'M 116 160 C 116 214.9, 344 214.9, 344 167', 'not satisfied can also lead on');
+  assert.match(arrowPath(frame(0), frame(5000), 'done'), /^M 116 100 C 116 36, /, 'a long way is no higher than a short one beyond a point');
+
+  // What a step still lacks, and what of it is stored.
+  assert.deepEqual(stepGaps({ name: 'Plan', kind: 'analyse', prompt: 'p' }), []);
+  assert.deepEqual(stepGaps({ name: ' ', kind: 'code', prompt: '' }), ['a name', 'instructions']);
+  assert.deepEqual([stepGaps({ name: 'T', kind: 'test', command: '' }), stepGaps({ name: 'S', kind: 'screenshot', url: '' }), stepGaps({ name: 'S', kind: 'screenshot', url: 'http://localhost/' })], [['the command to run'], ['the pages to take a picture of'], []]);
+  const draft = { id: 'n1', name: ' Review ', kind: 'analyse', prompt: 'Look.', command: 'left over', url: '', tool: '', model: 'opus', other: true, on_done: 'end' };
+  assert.deepEqual(storedStep(draft), { name: 'Review', kind: 'analyse', prompt: 'Look.', model: 'opus', on_done: 'end' }, 'its own fields, and nothing the editor keeps for itself');
+  assert.deepEqual(storedStep({ ...draft, kind: 'test', command: ' npm test ', parallel: true, on_done: undefined }), { name: 'Review', kind: 'test', command: 'npm test', parallel: true });
+  assert.deepEqual(storedStep({ ...draft, kind: 'screenshot', url: ' http://localhost:1/ ', command: '', on_done: undefined, on_send_back: 0 }), { name: 'Review', kind: 'screenshot', url: 'http://localhost:1/', on_send_back: 0 });
+  assert.deepEqual(storedStep({ name: 'B', kind: 'code', prompt: 'p', tool: 'claude', model: '' }), { name: 'B', kind: 'code', prompt: 'p', tool: 'claude' });
+
+  // The page: the editor is a section beside the board, not a pop-up, with a place for the blocks and one for the settings.
+  const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
+  assert.doesNotMatch(page, /pipeline-dialog|pipeline-form|pipeline-steps/);
+  for (const id of ['pipeline-view', 'pipeline-close', 'pipeline-scope', 'pipeline-dirty', 'pipeline-stats', 'pipeline-reset', 'pipeline-unset', 'pipeline-save', 'pipeline-error', 'pipeline-canvas', 'pipeline-flow', 'pipeline-problems', 'pipeline-inspector']) {
+    assert.match(page, new RegExp(`id="${id}"`), id);
+    assert.ok(script.includes(`$('#${id}')`), `${id} is used`);
+  }
+  assert.match(style, /body\.editing-pipeline \.board,\nbody\.editing-pipeline \.filters \{\n {2}display: none;\n\}/);
+  assert.match(script, /document\.body\.classList\.add\('editing-pipeline'\);/);
+  // Blocks can be dragged: onto a gap for a place of their own, onto a column to stand beside what is there.
+  assert.match(script, /movePipelineStep\(pipelineDragged, \{ at \}\);/);
+  assert.match(script, /movePipelineStep\(pipelineDragged, \{ column: column\.id \}\);/);
+  assert.match(script, /dragged\.column\.id !== column\.id && canShare\(dragged\.step, column\.steps\)/);
+  // And everything a drag does can be done without one.
+  for (const label of ['← Move left', 'Move right →', 'Remove this step']) assert.ok(script.includes(`button('${label}'`), label);
+  assert.match(script, /el\('select', \{ name: 'beside', disabled: step\.kind === 'code' \}/);
+  // Nothing reaches the harness before Save, and leaving with changes asks.
+  assert.match(script, /if \(await savePipeline\(draftSteps\(\)\)\) toast\('Pipeline saved\. It applies from the next step that starts\.'\);/);
+  assert.match(script, /if \(pipelineChanged\(\) && !confirm\('The pipeline has changes that are not saved\. Leave without saving them\?'\)\) return false;/);
+  assert.match(script, /if \(!closePipeline\(\)\) return refresh\(\);/, 'also when another project is chosen');
+  assert.match(script, /window\.addEventListener\('beforeunload', \(event\) => \{\n {2}if \(pipelineChanged\(\)\) event\.preventDefault\(\);/);
+  // The click-through of the page without a browser covers the rest (scripts/ui-smoke.mjs).
+  assert.ok(existsSync(join(ROOT, 'scripts', 'ui-smoke.mjs')));
+});
+
+test('a ticket leaves steps that run side by side when all of them have reported, and goes where their outcome leads', async (t) => {
+  const { human, agent, itemIn } = await start(t);
+  const saved = await human('PUT', '/api/harness/pipeline', { steps: SHAPED, max_returns: 1 });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.deepEqual(saved.data.steps, SHAPED);
+  assert.deepEqual((await agent('GET', '/pipeline')).data.steps, SHAPED, 'the agent is given the shape too');
+  // A target is kept as the first step of its stage, and not at all where it is what happens anyway.
+  const tidy = await human('PUT', '/api/harness/pipeline', { steps: SHAPED.map((step, index) => (index === 2 ? { ...step, on_send_back: 4 } : index === 5 ? { ...step, on_send_back: 3, on_done: 'end' } : index === 0 ? { ...step, on_done: 1, parallel: false } : step)), max_returns: 1 });
+  assert.deepEqual(tidy.data.steps.map((step) => [step.on_done, step.on_send_back]), [[undefined, undefined], [undefined, undefined], [5, 4], [undefined, undefined], [undefined, undefined], [undefined, 2]]);
+  for (const [change, pattern] of [
+    [[0, { parallel: true }], /^step 1: the first step has no step before it/],
+    [[1, { parallel: true }], /^step 2: a code step cannot run side by side/],
+    [[5, { on_done: 0 }], /^step 6: when it is satisfied a ticket can only go on to a later step/],
+    [[5, { on_send_back: 5 }], /cannot send the ticket to itself/],
+    [[3, { on_send_back: 1 }], /is said on the first of the steps that run side by side \(step 3\)/],
+    [[1, { parallel: 'yes' }], /^step 2: parallel must be true/],
+    [[1, { on_done: 'next' }], /^step 2: on_done must be the index of the step the ticket goes on to when this one is satisfied, or "end"/],
+    [[1, { on_send_back: '0' }], /^step 2: on_send_back must be the index of the step/],
+    [[1, { on_send_back: 9 }], /^step 2: on_send_back must be the index of a step of this pipeline/],
+  ]) {
+    const refused = await human('PUT', '/api/harness/pipeline', { steps: SHAPED.map((step, index) => (index === change[0] ? { ...step, ...change[1] } : step)) });
+    assert.equal(refused.status, 422, JSON.stringify(change));
+    assert.match(refused.data.error, pattern);
+  }
+  await human('PUT', '/api/harness/pipeline', { steps: SHAPED, max_returns: 1 });
+
+  const id = await itemIn('To Do', { title: 'Shaped' });
+  const report = (step, result = 'done') => agent('POST', `/items/${id}/step`, { step, output: `out ${step}`, result });
+  const at = async () => {
+    const { data } = await human('GET', `/api/items/${id}`);
+    return [data.pipeline_step, data.stage_done, data.pipeline_returns];
+  };
+  const last = async (n = 1) => (await human('GET', `/api/items/${id}`)).data.comments.slice(-n).map((comment) => [comment.author, comment.body]);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  await report(0);
+  await report(1);
+  assert.deepEqual(await at(), [2, {}, 0]);
+
+  // Two steps side by side, in either order. The first to report is taken, and the ticket stays.
+  let res = await report(3);
+  assert.deepEqual([res.status, res.data.stage_waiting, res.data.pipeline_done, res.data.sent_back], [200, true, false, false]);
+  assert.deepEqual(await at(), [2, { 3: 'done' }, 0]);
+  assert.deepEqual(await last(), [['aider', '**Step 4/6 · Tests**\n\nout 3']]);
+  res = await report(3);
+  assert.deepEqual([res.status, /^Step 4 of item #\d+ has been reported already\. The ticket waits for the steps that run side by side with it\.$/.test(res.data.error)], [409, true]);
+  res = await report(4);
+  assert.deepEqual([res.status, /is at pipeline step 3 of 6; step 5 cannot be reported now/.test(res.data.error)], [409, true]);
+  // The second completes the stage. Both satisfied: Fix is skipped, as the pipeline says.
+  res = await report(2);
+  assert.deepEqual([res.status, res.data.stage_waiting, res.data.moved_on, res.data.sent_back], [200, false, false, false]);
+  assert.deepEqual(await at(), [5, {}, 0]);
+  assert.deepEqual(await last(2), [['aider', '**Step 3/6 · Review**\n\nout 2'], ['BotTheBuilder', '**Steps 3 to 4 ran side by side · satisfied: on to step 6 (QA)**']]);
+
+  // QA is not satisfied and says where to: back to Build. That is a send-back, and the one the limit allows.
+  res = await report(5, 'send_back');
+  assert.deepEqual([res.data.sent_back, res.data.limit_reached], [true, false]);
+  assert.deepEqual(await at(), [1, {}, 1]);
+  assert.deepEqual(await last(), [['aider', '**Step 6/6 · QA · sent back to step 2 (Build), send-back 1 of 1**\n\nout 5']]);
+  await report(1);
+
+  // Both not satisfied. Each says its own; when the last has reported the ticket goes where "not satisfied" leads:
+  // on to Fix, which is not a send-back and does not count as one.
+  res = await report(2, 'send_back');
+  assert.deepEqual([res.data.stage_waiting, (await last())[0][1]], [true, '**Step 3/6 · Review · NOT SATISFIED**\n\nout 2']);
+  res = await report(3, 'send_back');
+  assert.deepEqual([res.data.stage_waiting, res.data.moved_on, res.data.sent_back, res.data.limit_reached], [false, true, false, false]);
+  assert.deepEqual(await at(), [4, {}, 1]);
+  assert.deepEqual(await last(2), [
+    ['aider', '**Step 4/6 · Tests · NOT SATISFIED**\n\nout 3'],
+    ['BotTheBuilder', '**Steps 3 to 4 ran side by side · not satisfied: on to step 5 (Fix)**\n\nNot satisfied: "Review", "Tests". Their comments above say what has to be put right: address every point of each of them.'],
+  ]);
+  await report(4);
+  assert.deepEqual(await at(), [5, {}, 1]);
+  // QA again, and the limit is used up: the ticket moves on as if satisfied, marked.
+  res = await report(5, 'send_back');
+  assert.deepEqual([res.data.limit_reached, res.data.pipeline_done, res.data.pipeline_unresolved], [true, true, true]);
+  assert.match((await last())[0][1], /^\*\*Step 6\/6 · QA · NOT SATISFIED, but the limit of 1 send-backs is used up: moving on\*\*/);
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+
+  // Sent back by the human to start at a step that runs beside another: it starts with all of them.
+  const moved = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Again.', restart_step: 3 });
+  assert.deepEqual([moved.status, moved.data.resume_step], [200, 2]);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  assert.deepEqual(await at(), [2, {}, 0]);
+  // One of them asks the human something. The ticket waits, but the other can still hand in what it has.
+  const asked = await agent('POST', `/items/${id}/question`, { question: 'Which one?', step: 3 });
+  assert.equal(asked.status, 200);
+  assert.match((await last())[0][1], /^\*\*Step 4\/6 · Tests · QUESTION for the human\*\*/);
+  res = await report(2);
+  assert.deepEqual([res.status, res.data.stage_waiting], [200, true]);
+  res = await report(3);
+  assert.equal(res.status, 409, 'the one that asked waits for the answer; its report would move the ticket');
+  await human('POST', `/api/items/${id}/comments`, { body: 'The first.' });
+  res = await report(3, 'send_back');
+  assert.deepEqual([res.status, res.data.moved_on], [200, true]);
+  assert.deepEqual(await at(), [4, {}, 0]);
+  assert.match((await last())[0][1], /^\*\*Steps 3 to 4 ran side by side · not satisfied: on to step 5 \(Fix\)\*\*\n\nNot satisfied: "Tests"\./);
+
+  // A stage whose steps go back when not satisfied: once, with everything, and it counts.
+  await human('PUT', '/api/harness/pipeline', { steps: [SHAPED[1], { ...SHAPED[2], on_done: undefined, on_send_back: undefined }, SHAPED[3], { name: 'Docs check', kind: 'analyse', prompt: 'p', parallel: true }], max_returns: 2 });
+  const second = await itemIn('To Do', { title: 'Second' });
+  const tell = (step, result = 'done') => agent('POST', `/items/${second}/step`, { step, output: `out ${step}`, result });
+  await agent('POST', `/items/${second}/claim`, { agent: 'aider' });
+  await tell(0);
+  await tell(2, 'send_back');
+  await tell(1);
+  res = await tell(3, 'send_back');
+  assert.deepEqual([res.data.sent_back, res.data.pipeline_step, res.data.pipeline_returns], [true, 0, 1]);
+  assert.equal(res.data.comments.at(-1).body, '**Steps 2 to 4 ran side by side · sent back to step 1 (Build), send-back 1 of 2**\n\nNot satisfied: "Tests", "Docs check". Their comments above say what has to be put right: address every point of each of them.');
+  await tell(0);
+  for (const step of [1, 2, 3]) res = await tell(step);
+  assert.deepEqual([res.data.pipeline_done, res.data.comments.at(-1).body], [true, '**Step 4/4 · Docs check**\n\nout 3'], 'all satisfied and on to what comes next anyway: nothing more to say');
+});
+
+test('the harness starts a container for each step that runs side by side, as far as there is room', async (t) => {
+  const launcher = parallelLauncher(3);
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  // What was started since `from`: the slot, the ticket, and the step the container was told to do (null: it finds out itself).
+  const started = (from = 0) => launcher.starts.slice(from).map((payload) => [payload.slot, Number(payload.env.HARNESS_TICKET), payload.env.HARNESS_STEP ?? null]);
+  const report = (id, step, result = 'done') => agent('POST', `/items/${id}/step`, { step, output: 'out', result });
+  const runsOf = async (id) => (await human('GET', `/api/items/${id}`)).data.runs.map((run) => [run.slot, run.step_name, run.outcome]);
+  await human('PUT', '/api/harness/pipeline', { steps: [SHAPED[1], { name: 'Review', kind: 'analyse', prompt: 'p' }, SHAPED[3], { name: 'Shots', kind: 'screenshot', url: 'http://localhost:1/', parallel: true }] });
+  await human('PATCH', '/api/harness/config', { max_parallel: 3 });
+  const a = await itemIn('To Do', { title: 'A', project: 'alpha' });
+
+  // The first step is one container, as ever, and is told nothing about steps.
+  await next();
+  assert.deepEqual(started(), [[0, a, null]]);
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  await report(a, 0);
+  launcher.exit(0);
+  // Three steps side by side: three containers, each told which step is its own.
+  let view = await next();
+  assert.deepEqual(started(1), [[0, a, '1'], [1, a, '2'], [2, a, '3']]);
+  assert.deepEqual([view.workers.length, view.workers[0].beside, view.workers[0].reported], [1, [1, 2, 3], []]);
+  await next();
+  assert.equal(launcher.starts.length, 4, 'nothing is started twice');
+  // Each run is recorded for its own step, with what that step used and how it ended.
+  assert.deepEqual((await agent('POST', `/items/${a}/usage`, { tokens_sent: 500, tokens_received: 50, step: 1 })).data, { recorded: true });
+  await report(a, 2, 'send_back');
+  launcher.exit(1);
+  view = await next();
+  assert.deepEqual(view.workers[0].reported, [2]);
+  assert.deepEqual(await runsOf(a), [[0, 'Build', 'done'], [0, 'Review', null], [1, 'Tests', 'sent_back'], [2, 'Shots', null]]);
+  assert.equal(launcher.starts.length, 4, 'the step that has reported is not started again while the others are at work');
+  // One of them fails: the ticket is set aside. The third still hands in its result.
+  launcher.exit(0, 1);
+  await next();
+  let ticket = (await human('GET', `/api/items/${a}`)).data;
+  assert.deepEqual([ticket.hold_kind, /Its step 2 \(Review\) failed/.test(ticket.hold_reason)], ['failed', true]);
+  assert.equal((await report(a, 3)).status, 200);
+  launcher.exit(2);
+  await next();
+  assert.equal(launcher.starts.length, 4, 'on hold: nothing is started for it');
+  // Resumed: only the step that failed is done again.
+  assert.equal((await human('POST', `/api/items/${a}/resume`)).status, 200);
+  await next();
+  assert.deepEqual(started(4), [[0, a, '1']]);
+  ticket = (await human('GET', `/api/items/${a}`)).data;
+  assert.deepEqual(ticket.runs.map((run) => [run.step_name, run.outcome, run.tokens_sent]), [['Build', 'done', null], ['Review', 'failed', 500], ['Tests', 'sent_back', null], ['Shots', 'done', null], ['Review', null, null]]);
+  // It reports: the stage is complete, one step was not satisfied, and the ticket goes back to Build.
+  const res = await report(a, 1);
+  assert.deepEqual([res.data.sent_back, res.data.pipeline_step], [true, 0]);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started(5), [[0, a, null]], 'one step again: one container');
+
+  // With room for one container only, steps "side by side" are done one after the other.
+  await human('PATCH', '/api/harness/config', { max_parallel: 1 });
+  await report(a, 0);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started(6), [[0, a, '1']]);
+  await next();
+  assert.equal(launcher.starts.length, 7);
+  await report(a, 1);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started(7), [[0, a, '2']]);
+  await report(a, 2);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started(8), [[0, a, '3']]);
+  // The last one reports: the pipeline is done, and one more container hands the ticket over.
+  assert.equal((await report(a, 3)).data.pipeline_done, true);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started(9), [[0, a, null]]);
+});
+
+test('harness.py does the step it is started for, or the first that is waiting, and words the ways to finish by where they lead', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  // Build; then Review and a command side by side; Fix only if one of them is not satisfied.
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Build', kind: 'code', prompt: 'Build it.' },
+      { name: 'Review', kind: 'analyse', prompt: 'Review it.', on_done: 'end', on_send_back: 3 },
+      { name: 'Tests', kind: 'test', command: 'test -f store.js', parallel: true },
+      { name: 'Fix', kind: 'code', prompt: 'Fix it.' },
+    ],
+    max_returns: 0,
+  });
+  const { runHarness } = longTicketSetup(t, base);
+  const id = await itemIn('To Do', { title: 'Shaped', acceptance_criteria: '- it works' });
+  const item = async (which = id) => (await human('GET', `/api/items/${which}`)).data;
+
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[1, false]]);
+  // Not told which step: it does the first of the two that is waiting. Not satisfied leads on, so the limit of 0 send-backs does not forbid it.
+  run = await runHarness({ STUB_VERDICT: 'NOT SATISFIED' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[2, true]]);
+  assert.match(run.calls[0].prompt, /\nSTEP RESULT: DONE\n {4}if the requirements of this step are met\. The ticket is then handed to the human for review once the steps that run beside this one are done too\.\n/);
+  assert.match(run.calls[0].prompt, /\nSTEP RESULT: NOT SATISFIED\n {4}if they are not met\. Above that line, say precisely what is wrong or missing, so that it can be\n {4}put right\. The ticket then goes on to step 4 \("Fix"\), which is given what you wrote\.\n/);
+  assert.doesNotMatch(run.calls[0].prompt, /STEP RESULT: SEND BACK/);
+  assert.match(run.stdout, /ticket #\d+: step 2\/4 "Review" was not satisfied; the ticket waits for the steps that run beside it\n/);
+  let ticket = await item();
+  assert.deepEqual([ticket.pipeline_step, ticket.stage_done], [1, { 1: 'send_back' }]);
+  // Started for a step that has reported: nothing to do, and nothing is done.
+  run = await runHarness({ HARNESS_STEP: '1' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls, []);
+  assert.match(run.stdout, /Step 1 of ticket #\d+ is not waiting to be done \(the ticket is at step 2\)\. Nothing to do\.\n/);
+  // Started for the other one: the command passes, the stage is complete, and the ticket goes on to Fix.
+  run = await runHarness({ HARNESS_STEP: '2' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /ticket #\d+: step 3\/4 "Tests" done, but a step beside it was not satisfied: the ticket goes on to step 4\n/);
+  ticket = await item();
+  assert.deepEqual([ticket.pipeline_step, ticket.stage_done, ticket.pipeline_returns], [3, {}, 0]);
+  assert.equal(ticket.comments.at(-1).body, '**Steps 2 to 3 ran side by side · not satisfied: on to step 4 (Fix)**\n\nNot satisfied: "Review". Their comments above say what has to be put right: address every point of each of them.');
+  // Fix is the last step: the ticket is handed over.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[4, false]]);
+  assert.match(run.calls[0].prompt, /Steps 2 to 3 ran side by side · not satisfied: on to step 4 \(Fix\)/);
+  assert.equal((await item()).status, 'Review');
+
+  // Another ticket, and both are satisfied: Fix is skipped and the ticket handed over by the step that reports last.
+  const second = await itemIn('To Do', { title: 'Second', acceptance_criteria: '- it works' });
+  run = await runHarness();
+  run = await runHarness({ HARNESS_STEP: '2' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /step 3\/4 "Tests" done; the ticket waits for the steps that run beside it\n/);
+  run = await runHarness({ STUB_VERDICT: 'DONE' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[2, true]]);
+  ticket = await item(second);
+  assert.equal(ticket.status, 'Review', run.stdout);
+  assert.ok(ticket.comments.some((comment) => comment.body === '**Steps 2 to 3 ran side by side · satisfied: the remaining steps are skipped**'));
+  assert.ok(!ticket.comments.some((comment) => /Step 4\/4 · Fix/.test(comment.body)));
+
+  // The Python side has the same rules as the JavaScript side.
+  const shape = harnessEval('[harness.stages_of(data), [list(harness.stage_exits(data, n)) for n in range(len(harness.stages_of(data)))], [harness.send_back_target(data, i) for i in range(len(data))]]', SHAPED);
+  assert.deepEqual(shape, [stagesOf(SHAPED).map((stage) => stage.steps), stageExits(SHAPED).map((exit) => [exit.done, exit.back]), SHAPED.map((step, index) => sendBackTarget(SHAPED, index))]);
+  const line = harnessEval('[[list(harness.stage_exits(data, n)) for n in range(len(data))], [harness.send_back_target(data, i) for i in range(len(data))]]', DEFAULT_PIPELINE);
+  assert.deepEqual(line, [stageExits(DEFAULT_PIPELINE).map((exit) => [exit.done, exit.back]), DEFAULT_PIPELINE.map((step, index) => sendBackTarget(DEFAULT_PIPELINE, index))]);
+});
+
 /** Evaluates a Python expression against harness.py, with `data` as the variable of that name. Sets come back as sorted lists. */
 function harnessEval(expression, data = null, env = {}) {
   const code = `import json, sys, harness\ndata = json.load(sys.stdin)\nprint(json.dumps(${expression}, default=sorted))`;
@@ -5183,7 +5639,7 @@ function longTicketSetup(t, base) {
     } else if (part) {
       say('NOTES-' + part + ': load' + part + '() looks wrong.\\nSTEP RESULT: DONE');
     } else if (ask) {
-      say('REPORT-' + step + ' ' + 'detail '.repeat(100).trim() + '.');
+      say('REPORT-' + step + ' ' + 'detail '.repeat(100).trim() + '.' + (process.env.STUB_VERDICT ? '\\n\\nSTEP RESULT: ' + process.env.STUB_VERDICT : ''));
     } else {
       const lines = (make) => Array.from({ length: 40 }, (_, i) => make(i)).join('');
       writeFileSync('store.js', lines((i) => 'export function load' + i + '(db) {\\n  return db.get(' + i + ');\\n}\\n'));

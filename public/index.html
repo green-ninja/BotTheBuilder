@@ -83,6 +83,45 @@
   </form>
 
   <main id="board" class="board" aria-label="Kanban board"></main>
+
+  <section id="pipeline-view" class="pipeline-view" aria-label="Pipeline editor" hidden>
+    <header class="pipeline-bar">
+      <button type="button" id="pipeline-close" title="Back to the board">&larr; Board</button>
+      <h2>Pipeline</h2>
+      <label id="pipeline-scope-field" class="pipeline-scope">These steps are for
+        <select id="pipeline-scope" name="scope">
+          <option value="shared">All projects</option>
+          <option value="project">Only this project</option>
+        </select>
+      </label>
+      <span id="pipeline-dirty" class="pipeline-dirty" role="status" hidden>Changes not saved</span>
+      <span class="pipeline-spacer"></span>
+      <button type="button" id="pipeline-stats" title="How long each step has taken so far, and how its runs ended">Timings</button>
+      <button type="button" id="pipeline-reset">Reset to the default steps</button>
+      <button type="button" id="pipeline-unset" hidden>Use the shared pipeline for this project again</button>
+      <button type="button" id="pipeline-save" class="primary">Save pipeline</button>
+    </header>
+    <p id="pipeline-scope-hint" class="hint"></p>
+    <p id="pipeline-error" class="form-error" role="alert" hidden></p>
+    <div class="pipeline-body">
+      <div class="pipeline-main">
+        <p class="hint">Every ticket goes through these steps from left to right. Click a step to change it. Drag it
+          to another place, or onto another step to have the two run side by side. Each step runs in its own fresh
+          harness with no memory of the others: what a step produces is posted on the ticket, and that is all the
+          next step knows.</p>
+        <div id="pipeline-canvas" class="pipeline-canvas">
+          <div id="pipeline-flow" class="pipeline-flow"></div>
+        </div>
+        <p class="pipeline-legend hint">
+          <span class="legend-line done"></span> where the ticket goes when a step is satisfied
+          <span class="legend-line back"></span> where it goes when a step is not satisfied
+          <span class="legend-note">Faint lines are what happens anyway; strong ones are what you chose.</span>
+        </p>
+        <ul id="pipeline-problems" class="pipeline-problems"></ul>
+      </div>
+      <aside id="pipeline-inspector" class="pipeline-inspector" aria-label="Settings of the chosen step"></aside>
+    </div>
+  </section>
   </div>
 
   <aside id="panel" class="panel" aria-label="Item details" hidden>
@@ -481,50 +520,6 @@
       <div class="actions">
         <button type="button" id="project-cancel">Cancel</button>
         <button type="submit" class="primary">Create project</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="pipeline-dialog">
-    <form id="pipeline-form">
-      <h2>Pipeline</h2>
-      <p class="hint">Every ticket goes through these steps, top to bottom. Each step runs in its own fresh harness
-        with no memory of the others: what a step produces is posted on the ticket, and that is all the next step
-        knows. A <strong>report</strong> step reads and writes an answer; a <strong>code</strong> step changes the code;
-        a <strong>test</strong> step runs a command (your test suite, say) without the model, and sends the ticket
-        back to the last code step if the command fails.</p>
-      <label id="pipeline-scope-field">These steps are for
-        <select name="scope">
-          <option value="shared">All projects</option>
-          <option value="project">Only this project</option>
-        </select>
-      </label>
-      <p id="pipeline-scope-hint" class="hint"></p>
-      <p id="pipeline-error" class="form-error" role="alert" hidden></p>
-      <label>General instructions for every step
-        <textarea name="general_prompt" rows="5" maxlength="8000" placeholder="For example: You are a senior engineer on this project. Keep changes small and follow the existing style. Answer in English."></textarea>
-      </label>
-      <p class="hint">The model is given this text in every report and code step, followed by that step's own
-        "Instructions for this step". Put here what always applies, and keep the steps for what is specific to
-        each. Leave it empty if you do not need it. Test steps run a command and do not use it.</p>
-      <ol id="pipeline-steps" class="pipeline-steps"></ol>
-      <label>How often a ticket may be sent back a step
-        <input name="max_returns" type="number" min="0" max="20" step="1" required>
-      </label>
-      <p class="hint">Any step after the first can find its requirements unmet and send the ticket back to the step
-        before it, which then runs again. This number is the most send-backs one ticket gets. When it is used up,
-        the ticket moves on anyway and arrives in Review marked "not all steps satisfied". 0 means never send back.</p>
-      <label class="check"><input type="checkbox" name="questions"> Steps may ask me a question when they cannot go on
-        without a decision. The ticket then waits for my answer, and the harness works on other tickets meanwhile.</label>
-      <div class="actions spread">
-        <button type="button" id="pipeline-add">Add step</button>
-        <button type="button" id="pipeline-stats" title="How long each step has taken so far, and how its runs ended">Timings</button>
-        <button type="button" id="pipeline-reset">Reset to the default steps</button>
-        <button type="button" id="pipeline-unset" hidden>Use the shared pipeline for this project again</button>
-      </div>
-      <div class="actions">
-        <button type="button" id="pipeline-close">Close</button>
-        <button type="submit" class="primary">Save pipeline</button>
       </div>
     </form>
   </dialog>

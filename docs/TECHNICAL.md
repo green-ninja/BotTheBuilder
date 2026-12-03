@@ -99,6 +99,7 @@ new database.
 | `retries`, `retry_at` | INTEGER, TEXT | NOT NULL DEFAULT 0; nullable | How often the step the item is on has been tried again after a failure that may pass, and when the next try is due. Reset by a completed step, a claim, a move and a resume |
 | `budget_grants` | INTEGER | NOT NULL DEFAULT 0 | How often the human resumed the item after its budget was used up, since the last claim |
 | `digest`, `digest_upto`, `digest_at` | TEXT, INTEGER, TEXT | nullable | The summary that stands in for the older comments when the item is given to a model, the id of the last comment it covers, and when it was written. In the API one object `digest` (`upto`, `created_at`, `chars`; in the detail also `body` and `comments`), or null |
+| `stage_done` | TEXT | NOT NULL DEFAULT '{}' | JSON: which steps of the stage the item is on have reported, step index to `done` or `send_back`. An object in the API |
 | `digest_wanted` | INTEGER | NOT NULL DEFAULT 0 | 1 while the human has asked for a summary that is not written yet; a boolean in the API |
 
 Index: `items_by_column (status, position)`.
@@ -1261,6 +1262,89 @@ edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
 - Changing the pipeline mid-ticket: the item continues at the same index in
   the new list; if the index is past the end, the harness submits the ticket
   for review.
+
+#### Stages and exits (1.37)
+
+The list of steps can have a shape other than a straight line. The rules are
+in one place, `public/pipeline.js`, which `server.js` imports and the editor
+uses; `harness.py` has the same in Python (`stages_of`, `stage_exits`,
+`automatic_back`, `send_back_target`), and a test compares the two.
+
+- **Stages.** A step with `parallel: true` belongs to the stage of the step
+  before it (`stagesOf`). Without that flag every step is a stage, which is
+  the pipeline as it always was. Only steps that do not change the code may
+  share a stage (`shapeProblems` refuses a `code` step in a stage of
+  several, and `parallel` on the first step).
+- **Exits.** The first step of a stage may carry `on_done` (the index of a
+  step in a later stage, or `"end"`) and `on_send_back` (the index of a step
+  in another stage). `stageExits` resolves them per stage to `done` (a stage
+  number or `"end"`; default the next stage) and `back` (a stage number or
+  -1; default `automaticBack`: a stage with a check or with several steps
+  goes to the nearest `code` step before it, a single model step to the
+  nearest earlier stage that has a model step). `validatePipeline` stores a
+  target as the first step of its stage and drops one that is the default.
+  A stage no exit leads to (`reachableStages`) is a warning in the editor,
+  not an error.
+- **Position.** `items.pipeline_step` is the index of the first step of the
+  stage the item is on. `items.stage_done` (JSON, step index to `"done"` or
+  `"send_back"`) says which steps of that stage have reported; it is `{}`
+  for a stage of one and after every move. `startStep` puts a claim, and a
+  `restart_step`, on the first step of a stage.
+- **Reporting.** `POST /api/agent/items/:id/step` accepts any step of the
+  item's stage that has not reported (409 otherwise) and runs
+  `db.reportStep`, one transaction: the step's comment, and either the
+  result noted in `stage_done` (answer `stage_waiting: true`) or, when it
+  completes the stage, the move. If a step was not satisfied the item goes
+  to `back`: a stage before this one is a send-back (counted, limited by
+  `max_returns`, and past the limit the item takes `done` instead, marked
+  unresolved); a later one is not (`moved_on: true`). A stage of one step
+  says the move in the heading of its comment, as before. A stage of several
+  gets one more comment by `BotTheBuilder` ("Steps 3 to 4 ran side by side ·
+  ...") that names the steps that were not satisfied, so the step the item
+  goes to is told once, with everything.
+- **Questions.** A step of a stage of several may ask while the others go
+  on: the question route takes `step`, the item waits (`question_at`), and
+  `reportStep` still accepts reports from the other steps, but not one that
+  would complete the stage.
+- **The supervisor.** The unit of work is a ticket and a step. `queue` yields,
+  for every ticket under way, each step of its stage that has neither
+  reported nor a run under way (`stageSteps`), then the To Do tickets there
+  is room for. `launch` passes `HARNESS_STEP` when the stage has several
+  steps, `openRun` records one run per step, and `noteRunOutcome` and
+  `noteRunUsage` are told the step. A ticket with a run of a stage it has
+  left that is still ending is left alone until the run is recorded.
+  Containers are limited by `max_parallel` as before, so with 1 the steps of
+  a stage are done one after the other. A step that fails puts the ticket on
+  hold; the others still report, and after Resume only the failed one runs.
+- **The launcher** refuses a second container for a ticket unless each has
+  its own step: `harnessSpec` labels a container `botthebuilder.step` from
+  `HARNESS_STEP`, the status of a slot carries `step`, and `start` refuses
+  the same ticket and step twice, and a container without a step beside one
+  for the same ticket.
+- **The harness** does the step named by `HARNESS_STEP` if it is waiting,
+  else (not told) the first step of the stage that has not reported; told a
+  step that is not waiting, it does nothing. `build_prompt` words the ways
+  to finish by where they lead: "SEND BACK" for an earlier step, "NOT
+  SATISFIED" for a later one (`step_verdict` takes both), and what follows
+  "DONE" when that is not simply the next step (`after_done`).
+
+#### The Pipeline editor
+
+A section of the page (`#pipeline-view`) that takes the place of the board
+(`body.editing-pipeline`), not a dialog. Its draft is a list of columns
+(`toColumns`: one per stage, with ids for steps and columns so that targets
+survive moving things about); `fromColumns` and `storedStep` turn it back
+into the stored list. `renderPipelineFlow` draws blocks, gaps and columns;
+`drawPipelineArrows` lays an SVG over them from where the columns actually
+are (`arrows`, `arrowPath`); `renderPipelineInspector` shows the settings of
+the chosen step, or those of the pipeline. Typing updates the draft and the
+blocks but not the inspector, so the cursor stays; a choice from a list
+redraws both. Drag and drop is the HTML one (`dragstart` on a block; `drop`
+on a gap gives `moveStep(..., { at })`, on a column `{ column }`), and every
+move is also a button or a list in the inspector. Nothing is sent before
+"Save pipeline" (`savePipeline(draftSteps())`); `pipelineChanged` guards
+leaving, switching project and unloading the page. `scripts/ui-smoke.mjs`
+clicks through it on a simulated page against the real server.
 
 ### Harness (`harness.py`, inside the Aider image)
 

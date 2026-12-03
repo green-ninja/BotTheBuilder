@@ -456,6 +456,37 @@ If you want to work step by step, the item tells you where it stands:
 - After the last step, submit the item for review as usual (step 6 of the
   loop). Reporting steps does not hand the item over.
 
+### Pipelines that are not a straight line
+
+The human can give a pipeline a shape. Three optional fields of a step say
+so; a pipeline without them is the straight line described above.
+
+- `parallel: true`: the step runs side by side with the step before it. Such
+  steps form a **stage**. The item is on all of them at once:
+  `pipeline_step` is the index of the first step of the stage, and
+  `stage_done` on the item says which of them have reported (for example
+  `{"3": "done"}`).
+  - Do the steps of the stage that are not in `stage_done`, in any order,
+    and report each. Until the last one is in, the answer has
+    `stage_waiting: true` and the item stays where it is.
+  - If you run several workers, give each one step. Do not start a step
+    twice: a second report of the same step is a `409`.
+  - If one or more steps of a stage report `send_back`, the item takes the
+    "not satisfied" way once, when all have reported. BotTheBuilder adds a
+    comment that names the steps that were not satisfied.
+- `on_done` (on the first step of a stage): where the item goes when the
+  stage is satisfied, if not to the next stage: the index of a later step
+  (the steps between are skipped) or `"end"`.
+- `on_send_back` (on the first step of a stage): where the item goes when a
+  step of the stage is not satisfied. An earlier step is a send-back, as
+  above. A later step is not: the answer then has `moved_on: true`, not
+  `sent_back`, and the item is on a step that is there to deal with what you
+  reported. Without the field, an earlier step is chosen by rule.
+
+In every case, read `pipeline_step` in the answer to a report: it says where
+the item is now. With a `question` or a `usage` report you may pass `step`
+to say which of several steps it is about.
+
 ## Other requests
 
 List items in a column (any column may be read), ordered by priority:

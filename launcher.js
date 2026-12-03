@@ -296,6 +296,8 @@ export function cacheVolume(repoName) {
 export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = null }) {
   // The ticket the container is started for, so that it can be told from the others later.
   const ticket = /^[1-9]\d{0,14}$/.test(env.HARNESS_TICKET ?? '') ? env.HARNESS_TICKET : null;
+  // And the pipeline step, when it is started for one of several that run side by side on that ticket.
+  const step = ticket && /^\d{1,3}$/.test(env.HARNESS_STEP ?? '') ? env.HARNESS_STEP : null;
   const settings = Object.entries({ ...config.forwarded, ...env })
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([name, value]) => `${name}=${value}`);
@@ -308,7 +310,7 @@ export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = nu
     // HARNESS_CACHE_DIR tells the harness that a download cache is mounted, and where. Without the volume it is not
     // set: the folder exists in the image either way, and must not be mistaken for a cache.
     Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`, ...(cache ? ['HARNESS_CACHE_DIR=/cache'] : [])],
-    Labels: { 'botthebuilder.role': 'harness', ...(ticket ? { 'botthebuilder.ticket': ticket } : {}) },
+    Labels: { 'botthebuilder.role': 'harness', ...(ticket ? { 'botthebuilder.ticket': ticket } : {}), ...(step ? { 'botthebuilder.step': step } : {}) },
     HostConfig: {
       // cache: the name of the repository's cache volume, mounted where the harness looks for it.
       Binds: [`${repoPath}:/repo`, ...(cache ? [`${cache}:/cache`] : [])],
@@ -502,6 +504,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     lastError: null, // why the last start failed
     stoppedOnRequest: false, // the current container was stopped through stop()
     ticket: null, // the ticket the start in progress is for
+    step: null, // and the step, if it is one of several that run side by side
   }));
 
   const containerPath = (slot) => `/containers/${containerName(slot)}`;
@@ -705,19 +708,21 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       state: 'idle',
       repo: null, // host path mounted into the current or last harness container of this slot
       ticket: null, // the ticket that container was started for
+      step: null, // and the pipeline step, if it is one of several that run side by side on that ticket
       exit_code: null,
       started_at: null,
       finished_at: null,
       stopped: false,
       detail: own.lastError,
     };
-    if (own.starting) return { ...base, state: 'starting', ticket: own.ticket, detail: own.phase };
+    if (own.starting) return { ...base, state: 'starting', ticket: own.ticket, step: own.step, detail: own.phase };
     const res = await docker.request('GET', `${containerPath(slot)}/json`);
     if (res.status === 404) return base;
     if (res.status !== 200) throw new Error(`Docker: ${dockerMessage(res)}`);
     const { State, HostConfig, Config } = JSON.parse(res.body.toString());
     base.repo = HostConfig?.Binds?.[0]?.replace(/:\/repo$/, '') ?? null;
     base.ticket = Number(Config?.Labels?.['botthebuilder.ticket']) || null;
+    base.step = /^\d+$/.test(Config?.Labels?.['botthebuilder.step'] ?? '') ? Number(Config.Labels['botthebuilder.step']) : null;
     if (State.Running) return { ...base, state: 'running', started_at: State.StartedAt, detail: null };
     if (State.Status === 'created') return { ...base, detail: own.lastError };
     return {
@@ -794,7 +799,8 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
    * Starts a harness in `slot` unless one is already running or starting
    * there. Returns the status. Throws Refused if the request names a
    * repository, a setting or a slot the launcher does not allow, or a ticket
-   * that another harness container is working on already.
+   * that another harness container is working on already (unless each of
+   * them is told a step of its own: HARNESS_STEP).
    */
   async function start({ agentToken, repo, env, slot = 0, cache = false } = {}) {
     if (typeof agentToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(agentToken)) throw new Refused('agent_token is required');
@@ -804,14 +810,20 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     const settings = { agentToken, env: callerEnv(env), repoPath: await resolveRepo(repo), cache: cache ? cacheVolume(repo) : null };
     const current = await status();
     if (['running', 'starting'].includes(current.slots[slot].state)) return current;
-    const ticket = Number(harnessSpec(config, settings).Labels['botthebuilder.ticket']) || null;
-    if (ticket !== null && current.slots.some((other) => other.ticket === ticket && ['running', 'starting'].includes(other.state))) {
-      throw new Refused(`Ticket #${ticket} is already being worked on by another harness container.`);
+    const labels = harnessSpec(config, settings).Labels;
+    const ticket = Number(labels['botthebuilder.ticket']) || null;
+    const step = labels['botthebuilder.step'] === undefined ? null : Number(labels['botthebuilder.step']);
+    // One piece of work is never done by two containers at once. A ticket is one piece of work, unless its
+    // containers are each told a different step: steps that run side by side are a piece of work each.
+    const same = (other) => other.ticket === ticket && (step === null || (other.step ?? null) === null || other.step === step);
+    if (ticket !== null && current.slots.some((other) => same(other) && ['running', 'starting'].includes(other.state))) {
+      throw new Refused(step === null ? `Ticket #${ticket} is already being worked on by another harness container.` : `Step ${step + 1} of ticket #${ticket} is already being worked on by another harness container.`);
     }
     const own = slots[slot];
     own.lastError = null;
     own.stoppedOnRequest = false;
     own.ticket = ticket;
+    own.step = step;
     own.starting = launch(slot, settings)
       .catch((err) => {
         own.lastError = err.message;
