@@ -602,6 +602,19 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   `npm ci && npm test` or `pip install -q -r requirements.txt && pytest`
   installs them each time, which needs network access and time; a project
   without dependencies needs neither.
+- **A download cache makes that fast.** Every step starts in a fresh
+  container, so by default every `npm ci` fetches every package again. Tick
+  "Keep a download cache per project" in Settings and each project gets a
+  Docker volume (`botthebuilder-cache-<project>`) that is mounted into its
+  harness containers at `/cache`; npm, yarn, pnpm, pip, uv, Go and Cargo are
+  pointed at it. The packages are still installed into the fresh working copy
+  each time, only not downloaded again. The cache holds nothing but what
+  those tools put there, is separate for every project, and is the one thing
+  a harness container shares with the next; that is why it is a setting.
+  Empty it with `docker volume rm botthebuilder-cache-<project>` while no
+  harness runs. It needs the harness image built by this version (`docker
+  compose up -d --build`); with an image of your own, create `/cache` there
+  and give it to the user the harness runs as.
 - If your command needs something else, write a Dockerfile that starts
   `FROM botthebuilder-harness:local` and adds it, build it, and set `HARNESS_IMAGE` in
   `.env` to its name.
@@ -670,7 +683,8 @@ most eight.
   **Start**. The Log lets you choose which container's output to read.
 - **Every step starts 100% fresh.** Nothing is shared between steps or
   tickets: each container has a new filesystem, a new clone of the repository
-  and a new Aider process with no chat history, cache or leftover files. A
+  and a new Aider process with no chat history, cache or leftover files. (The
+  one exception is the download cache for packages, if you switch it on.) A
   step sees only the ticket, its comments and the ticket's branch.
 - **Starts and stops by itself.** A container is started whenever there is a
   step to run and none is running. Untick **Auto-start** on the board to start
@@ -725,6 +739,7 @@ database and apply from the next ticket.
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send a ticket back when its checks fail | With pull requests: failing checks reject the ticket by themselves. Off by default |
+| Keep a download cache per project | Harness containers get a Docker volume of their project in which package managers keep what they downloaded. Off by default. See "Test steps and the harness image" |
 | Only take tickets that say enough | The harness leaves To Do tickets alone that have next to no description or no acceptance criteria. Off by default |
 | Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
 | Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |

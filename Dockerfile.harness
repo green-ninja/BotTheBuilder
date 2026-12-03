@@ -23,6 +23,10 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # "latest"); it is downloaded from the npm registry at build time.
 ARG CLAUDE_CODE_VERSION=
 RUN if [ -n "$CLAUDE_CODE_VERSION" ]; then npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && claude --version; fi
+# Where the download cache of a project is mounted, if that is switched on in
+# the board. A new Docker volume takes over the owner of the folder it is
+# mounted on, so this is what lets the unprivileged user write to it.
+RUN mkdir -p /cache && chown appuser:appuser /cache
 USER appuser
 # pytest, in the same Python environment as Aider and `python3`. At this
 # version it adds three packages (pytest, pluggy, iniconfig) and changes none

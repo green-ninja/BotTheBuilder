@@ -115,6 +115,18 @@ COMMAND_OUTPUT_CHARS = 6000
 # What a test step's command gets in its environment. The agent token and the
 # model provider's keys are not passed on to the project's own code.
 COMMAND_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR", "VIRTUAL_ENV")
+# The download cache of the project, if BotTheBuilder mounted one: a folder that outlives this container, in which
+# package managers keep what they have fetched. Each is told through its own variable where to keep it.
+CACHE_DIR = os.environ.get("HARNESS_CACHE_DIR", "/cache")
+CACHE_ENV = {
+    "npm_config_cache": "npm",
+    "YARN_CACHE_FOLDER": "yarn",
+    "npm_config_store_dir": "pnpm",
+    "PIP_CACHE_DIR": "pip",
+    "UV_CACHE_DIR": "uv",
+    "GOMODCACHE": "go",
+    "CARGO_HOME": "cargo",
+}
 # A screenshot step: how long the app may take to answer after it was started, how long one page may take to
 # load, and how many pages one step may take pictures of.
 SHOT_WAIT_SECONDS = float(os.environ.get("HARNESS_SHOT_WAIT_SECONDS", "90"))
@@ -846,14 +858,37 @@ def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), ima
     return result
 
 
+def use_cache():
+    """Points the package managers at the project's download cache, if there is one that can be written to.
+
+    The variables are set for this process, so that everything it starts
+    inherits them: the coding tool and the commands it runs, and (through
+    command_env) the commands of test and screenshot steps.
+    """
+    if not os.path.isdir(CACHE_DIR) or not os.access(CACHE_DIR, os.W_OK):
+        if os.path.isdir(CACHE_DIR):
+            log("the download cache at %s cannot be written to by this user, so it is not used" % CACHE_DIR)
+        return False
+    for name, folder in CACHE_ENV.items():
+        os.environ[name] = os.path.join(CACHE_DIR, folder)
+    log("using the project's download cache at %s" % CACHE_DIR)
+    return True
+
+
+def command_env():
+    """The environment for the commands of test and screenshot steps: a short list, without the token and the keys."""
+    env = {name: os.environ[name] for name in COMMAND_ENV + tuple(CACHE_ENV) if name in os.environ}
+    env["CI"] = "1"
+    return env
+
+
 def run_command(command):
     """Runs the command of a test step in the working copy.
 
     Returns (exit code, or None if it ran out of time and was stopped; the
     last lines it printed).
     """
-    env = {name: os.environ[name] for name in COMMAND_ENV if name in os.environ}
-    env["CI"] = "1"
+    env = command_env()
     process = subprocess.Popen(
         ["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
     )
@@ -951,9 +986,7 @@ def run_screenshots(item, step, index):
     process = None
     if command:
         log("starting the app: " + command)
-        env = {name: os.environ[name] for name in COMMAND_ENV if name in os.environ}
-        env["CI"] = "1"
-        process = subprocess.Popen(["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=open(output_path, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+        process = subprocess.Popen(["sh", "-c", command], cwd=CLONE, env=command_env(), stdin=subprocess.DEVNULL, stdout=open(output_path, "w"), stderr=subprocess.STDOUT, start_new_session=True)
 
     def printed():
         try:
@@ -1451,6 +1484,7 @@ def main():
     if status != 200:
         raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
     prepare_clone()
+    use_cache()
     if PLAN:
         make_plan()
         return

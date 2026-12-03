@@ -15,6 +15,8 @@
 //     with allowed names (model, provider keys, base branch, ...).
 //   - the agent token.
 //   - which slot a harness is started in, by number, within the fixed range.
+//   - whether the harness gets the download cache of its repository: a Docker
+//     volume whose name the launcher derives from the repository's name.
 //   - creating a NEW git repository in the projects folder, by name only. It
 //     can never touch a folder that already exists there.
 //   - merging the branch of one ticket (botthebuilder/<ticket id>-...) into the base
@@ -237,7 +239,7 @@ const LAUNCHER_ONLY = new Set([
 ]);
 // Harness settings that only the host's .env may set: what is executed, and
 // the paths the harness script works in.
-const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD', 'HARNESS_SCREENSHOT_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
+const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD', 'HARNESS_SCREENSHOT_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR', 'HARNESS_CACHE_DIR']);
 
 function isForwardable(name) {
   return /^(AIDER|HARNESS|ANTHROPIC|CLAUDE_CODE)_[A-Z0-9_]+$/.test(name) || /^[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION)$/.test(name);
@@ -280,8 +282,18 @@ export function callerEnv(env) {
   return { ...env };
 }
 
+/**
+ * The name of the Docker volume that holds the download cache of a
+ * repository (what npm, pip and the like have fetched before), so that fresh
+ * containers need not fetch it again. One volume per repository: what one
+ * project's code leaves there never reaches another project.
+ */
+export function cacheVolume(repoName) {
+  return `botthebuilder-cache-${String(repoName || 'pinned').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64)}`;
+}
+
 /** The harness container: the only kind of container this launcher can create for a caller's work. */
-export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
+export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = null }) {
   // The ticket the container is started for, so that it can be told from the others later.
   const ticket = /^[1-9]\d{0,14}$/.test(env.HARNESS_TICKET ?? '') ? env.HARNESS_TICKET : null;
   const settings = Object.entries({ ...config.forwarded, ...env })
@@ -296,7 +308,8 @@ export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
     Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
     Labels: { 'botthebuilder.role': 'harness', ...(ticket ? { 'botthebuilder.ticket': ticket } : {}) },
     HostConfig: {
-      Binds: [`${repoPath}:/repo`],
+      // cache: the name of the repository's cache volume, mounted where the harness looks for it.
+      Binds: [`${repoPath}:/repo`, ...(cache ? [`${cache}:/cache`] : [])],
       NetworkMode: config.network,
       // Lets Aider reach an LLM server running on this computer (needed on Linux; Docker Desktop has it built in).
       ExtraHosts: ['host.docker.internal:host-gateway'],
@@ -781,10 +794,12 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
    * repository, a setting or a slot the launcher does not allow, or a ticket
    * that another harness container is working on already.
    */
-  async function start({ agentToken, repo, env, slot = 0 } = {}) {
+  async function start({ agentToken, repo, env, slot = 0, cache = false } = {}) {
     if (typeof agentToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(agentToken)) throw new Refused('agent_token is required');
     assertSlot(slot);
-    const settings = { agentToken, env: callerEnv(env), repoPath: await resolveRepo(repo) };
+    if (typeof cache !== 'boolean') throw new Refused('cache must be true or false');
+    // The caller only says yes or no; which volume it is follows from the repository.
+    const settings = { agentToken, env: callerEnv(env), repoPath: await resolveRepo(repo), cache: cache ? cacheVolume(repo) : null };
     const current = await status();
     if (['running', 'starting'].includes(current.slots[slot].state)) return current;
     const ticket = Number(harnessSpec(config, settings).Labels['botthebuilder.ticket']) || null;
@@ -857,7 +872,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       }
       if (route === 'POST /start') {
         const body = await readBody(req);
-        return json(200, await start({ agentToken: body.agent_token, repo: body.repo, env: body.env, slot: body.slot ?? 0 }));
+        return json(200, await start({ agentToken: body.agent_token, repo: body.repo, env: body.env, slot: body.slot ?? 0, cache: body.cache ?? false }));
       }
       return json(404, { error: `Not found: ${route}` });
     } catch (err) {

@@ -3,6 +3,39 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) A download cache per project
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Second of the two fixes named with the
+suggestions: fresh containers reinstalled every dependency in every step.
+
+What changed:
+
+- New harness setting `dep_cache` (off by default). With it, the launcher
+  mounts the Docker volume `botthebuilder-cache-<project>` into the project's
+  harness containers at `/cache` (`POST /start` takes `cache: true`; the
+  launcher names the volume, `cacheVolume`).
+- `harness.py` points npm, yarn, pnpm, pip, uv, Go and Cargo at folders in it
+  (`use_cache`), for the coding tool and for the commands of test and
+  screenshot steps (`command_env`). Without a writable `/cache` nothing
+  changes.
+- `Dockerfile.harness` creates `/cache` for the harness's user, so that a new
+  volume is writable. `HARNESS_CACHE_DIR` is a host-only setting.
+- UI: a checkbox in Settings.
+- API version is now 1.35.0.
+
+Files touched:
+
+- `launcher.js` (`cacheVolume`, `harnessSpec`, `start`, `handle`,
+  `HOST_ONLY`), `server.js` (`dep_cache`, `mergeHarnessConfig`, `launch`,
+  `launcherClient`, `getConfig`), `harness.py` (`CACHE_DIR`, `CACHE_ENV`,
+  `use_cache`, `command_env`, `run_command`, `run_screenshots`, `main`),
+  `Dockerfile.harness`
+- `public/index.html`, `public/app.js`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) The board is locked with a key, so that an agent cannot approve its own work
 
 Requested directly by the human ("Implement all of the suggestions one by

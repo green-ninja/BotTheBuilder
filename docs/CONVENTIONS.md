@@ -84,6 +84,8 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
 - A harness container does one pipeline step and exits. Keep it that way: do
   not add loops over steps or tickets to `harness.py`, and pass nothing from
   one step to the next except through the ticket (comments) and its branch.
+  The download cache (`/cache`, if the human switched it on) is for package
+  managers only: never write anything of the harness's own there.
   It must exit with code 0 only after it reported a step or submitted the
   ticket; any other outcome is a non-zero exit, or the supervisor would start
   container after container. The exit code says what kind of failure it was
@@ -104,7 +106,9 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   create, a ticket number and base branch for a merge, a ticket number and a
   GitHub token for a push (which goes only to the repository's own `origin`
   on the GitHub the host names), the number of the slot
-  a harness container is started in (within `HARNESS_MAX_PARALLEL`), and environment
+  a harness container is started in (within `HARNESS_MAX_PARALLEL`), whether
+  the container gets its repository's download cache (yes or no; the launcher
+  names the volume), and environment
   variables that pass `callerEnv`. Never let a caller supply a host path, an image, a
   command, a user or a network; those are host-side settings in `.env`.
 - Every route under `/api` that is not under `/api/agent` is behind the board

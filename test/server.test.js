@@ -13,7 +13,7 @@ import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } f
 import { parsePatch } from '../public/diff.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -3549,6 +3549,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
     delivery: 'merge',
     github_token_set: false,
     pr_ci_reject: false,
+    dep_cache: false,
     require_ready: false,
     retry_limit: 2,
     notify_url_set: false,
@@ -5620,6 +5621,65 @@ test('harness.py does a screenshot step: it starts the app, takes a picture of e
   assert.equal(run.code, 1, run.stdout);
   assert.match((await item(second)).comments.at(-1).body, /A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it\./);
   assert.equal(await answering(), false);
+
+  // The project's download cache: if one is mounted, the package managers are pointed at it, also in the commands
+  // of test steps, which otherwise see next to nothing of the harness's environment.
+  await human('POST', `/api/items/${second}/move`, { status: 'Backlog' });
+  await human('PUT', '/api/harness/pipeline', { steps: [steps[0], { name: 'Tests', kind: 'test', command: 'echo "npm=$npm_config_cache pip=$PIP_CACHE_DIR token=${AGENT_TOKEN:-none}"' }] });
+  const cache = join(dir, 'cache');
+  mkdirSync(cache);
+  const third = await itemIn('To Do', { title: 'Third' });
+  await runHarness({ HARNESS_CACHE_DIR: cache });
+  run = await runHarness({ HARNESS_CACHE_DIR: cache });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /using the project's download cache at /);
+  assert.match((await item(third)).comments.at(-2).body, new RegExp(`npm=${cache}/npm pip=${cache}/pip token=none`), 'the step before the review summary');
+  // Without one, nothing is set.
+  const fourth = await itemIn('To Do', { title: 'Fourth' });
+  await runHarness({ HARNESS_CACHE_DIR: join(dir, 'no-such-folder') });
+  run = await runHarness({ HARNESS_CACHE_DIR: join(dir, 'no-such-folder') });
+  assert.match((await item(fourth)).comments.at(-2).body, /npm= pip= token=none/);
+  assert.doesNotMatch(run.stdout, /download cache/);
+});
+
+test('a project can keep a download cache: a Docker volume of its own, mounted only when the human switched it on', async (t) => {
+  // The launcher: the caller says yes or no; the volume follows from the repository, and no caller can name one.
+  assert.deepEqual([cacheVolume('alpha'), cacheVolume('my.project_2'), cacheVolume(undefined), cacheVolume('../../etc')], ['botthebuilder-cache-alpha', 'botthebuilder-cache-my.project_2', 'botthebuilder-cache-pinned', 'botthebuilder-cache-.._.._etc']);
+  const daemon = await fakeDocker(t);
+  const config = readConfig(LAUNCHER_ENV);
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '' });
+  for (const bad of ['yes', 1, 'my-volume', { name: 'x' }]) await assert.rejects(() => launcher.start({ agentToken: 'tok', cache: bad }), Refused, JSON.stringify(bad));
+  await launcher.start({ agentToken: 'tok', cache: true });
+  await settled(launcher);
+  assert.deepEqual(daemon.created[0].HostConfig.Binds, ['/Users/me/code/project:/repo', 'botthebuilder-cache-pinned:/cache']);
+  await launcher.stop();
+  await launcher.start({ agentToken: 'tok' });
+  await settled(launcher);
+  assert.deepEqual(daemon.created[1].HostConfig.Binds, ['/Users/me/code/project:/repo'], 'not unless asked for');
+  assert.throws(() => callerEnv({ HARNESS_CACHE_DIR: '/repo' }), Refused, 'where it is mounted is not for a caller to say');
+
+  // The board: a setting, off by default, that is passed on with every start.
+  const fake = fakeLauncher();
+  let clock = 1_000_000;
+  const { human, itemIn, harness } = await start(t, { launcher: fake, now: () => clock });
+  assert.equal((await human('PATCH', '/api/harness/config', { dep_cache: 'on' })).status, 422);
+  await itemIn('To Do');
+  clock += 60_000;
+  await harness.tick();
+  assert.equal('cache' in fake.starts[0], false);
+  assert.equal((await human('PATCH', '/api/harness/config', { dep_cache: true })).data.dep_cache, true);
+  await human('POST', '/api/harness/stop');
+  assert.equal((await human('POST', '/api/harness/start')).status, 200);
+  assert.equal(fake.starts.at(-1).cache, true);
+  // Over HTTP it reaches the launcher as a plain yes or no.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  await launcher.stop();
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/start`, { method: 'POST', body: JSON.stringify({ agent_token: 'tok', cache: true }) });
+  assert.equal(res.status, 200);
+  await settled(launcher);
+  assert.deepEqual(daemon.created.at(-1).HostConfig.Binds.at(-1), 'botthebuilder-cache-pinned:/cache');
 });
 
 test('a project learns from rejections: lessons the human keeps are given to every later step', async (t) => {

@@ -774,7 +774,7 @@ export function launcherClient(baseUrl) {
     mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
     pushTicket: ({ repo, ticket, base, token }) => call('POST', '/push', { repo, ticket, base, token }),
     diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
-    start: ({ agentToken, repo, env, slot = 0 }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot }),
+    start: ({ agentToken, repo, env, slot = 0, cache = false }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot, cache }),
     stop: () => call('POST', '/stop'),
     logs: (tail, slot = 0) => call('GET', `/logs?tail=${tail}&slot=${slot}`),
   };
@@ -892,6 +892,7 @@ const HARNESS_DEFAULTS = {
   delivery: 'merge',
   github_token: '', // a GitHub token that may push and open pull requests; a credential, never returned
   pr_ci_reject: false, // whether a pull request whose checks fail sends its ticket back to the agent by itself
+  dep_cache: false, // whether harness containers get their project's download cache (a Docker volume per project)
   require_ready: false, // whether the harness leaves To Do tickets alone that say too little (see readyProblems)
   retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
   notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
@@ -962,6 +963,10 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
   if (body.pr_ci_reject !== undefined) {
     if (typeof body.pr_ci_reject !== 'boolean') throw new HttpError(422, 'pr_ci_reject must be true or false');
     next.pr_ci_reject = body.pr_ci_reject;
+  }
+  if (body.dep_cache !== undefined) {
+    if (typeof body.dep_cache !== 'boolean') throw new HttpError(422, 'dep_cache must be true or false');
+    next.dep_cache = body.dep_cache;
   }
   if (body.require_ready !== undefined) {
     if (typeof body.require_ready !== 'boolean') throw new HttpError(422, 'require_ready must be true or false');
@@ -1565,7 +1570,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     acknowledged.delete(slot);
     try {
       const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), ...imageEnv(config.images, llm), HARNESS_TICKET: String(item.id) };
-      last = await launcher.start({ agentToken: token, repo: item.project || undefined, env, slot });
+      // With the setting on, the container gets its project's download cache, so that tests need not fetch every package again.
+      last = await launcher.start({ agentToken: token, repo: item.project || undefined, env, slot, ...(config.dep_cache ? { cache: true } : {}) });
       refusal = null;
       openRun(item, slot);
     } catch (err) {
@@ -1772,6 +1778,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       // The token is a credential: only whether one is stored is told.
       github_token_set: Boolean(config.github_token),
       pr_ci_reject: config.pr_ci_reject,
+      dep_cache: config.dep_cache,
       require_ready: config.require_ready,
       retry_limit: config.retry_limit,
       // The address itself is a credential (whoever has it can post there): only whether one is set is told.

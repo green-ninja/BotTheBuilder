@@ -240,7 +240,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, delivery?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit), `retry_limit` (default 2), `notify_url` (a credential: stored, never returned) and `notify_events`, `delivery` (`merge` or `pr`), `github_token` (a credential too) and `pr_ci_reject`, and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit), `dep_cache` and `require_ready` (both off by default), `retry_limit` (default 2), `notify_url` (a credential: stored, never returned) and `notify_events`, `delivery` (`merge` or `pr`), `github_token` (a credential too) and `pr_ci_reject`, and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -974,8 +974,21 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
   once. `POST /stop` stops all of them; `GET /logs?slot=n` reads one.
   `GET /status` answers with the first slot's state at the top level, as when
   there was only one, and every slot under `slots`.
+- Download cache: with `cache: true` in a start request (the board's setting
+  `dep_cache`), `harnessSpec` adds a second mount, the Docker volume
+  `botthebuilder-cache-<repository name>` (`cacheVolume`; `pinned` for the
+  repository of `HARNESS_REPO`) at `/cache`. Docker creates the volume on
+  first use and gives it the owner of `/cache` in the image, which
+  `Dockerfile.harness` creates for the harness's user. In the container,
+  `use_cache` in `harness.py` sets `npm_config_cache`, `YARN_CACHE_FOLDER`,
+  `npm_config_store_dir`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `GOMODCACHE` and
+  `CARGO_HOME` to folders below it, for the coding tool and (through
+  `command_env`) for the commands of test and screenshot steps. If the folder
+  is missing or not writable, nothing is set. A caller can only say yes or
+  no; the volume's name follows from the repository, so one project's cache
+  is never mounted for another.
 - Fixed shape: `harnessSpec` builds the container from the launcher's own
-  configuration: image `HARNESS_IMAGE`, exactly one bind mount (the
+  configuration: image `HARNESS_IMAGE`, one bind mount (the
   repository, at `/repo`), network `agent-net`, all capabilities dropped,
   `no-new-privileges`, not privileged, no restart policy, an init process so
   that stop is prompt.
@@ -1644,6 +1657,7 @@ README.
 | Notes are drafts until the rejection | A reviewer reads the whole change before deciding. Sending each note as it is written would start the agent on half a review. |
 | The human's side is locked with one key, in a cookie | The agent's containers can reach the server, by its name on their network and through the host, and no property of a request tells them from the human's browser. Only a secret they are not given does. One key, shown in the log and remembered by the browser, keeps "no users, no login" in every way that matters to one person at one machine: there is nothing to create or to type more than once. |
 | Static files are served without the key | The page has to load before it can ask for the key, and holds nothing that is not in the repository. Everything that is data or an action is under `/api`. |
+| The download cache is the one thing that outlives a container, it is per project, and it is off unless asked for | Fresh containers are what keeps steps and tickets from influencing each other, and a shared folder is a hole in that: code a ticket runs can write to it. Limiting it to what package managers cache (which they verify against lock files, npm strictly, pip less so), to one project, and to people who chose it keeps the hole small and known. The gain is real: without it every test step downloads every dependency again. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

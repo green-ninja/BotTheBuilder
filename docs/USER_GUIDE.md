@@ -321,6 +321,7 @@ The other fields are optional:
 | Coding tool | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
 | Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
 | Delivery of approved work, GitHub token, checks | Review and merge on GitHub instead of on your machine. See "Reviewing on GitHub instead" below. |
+| Keep a download cache per project | Make test steps faster: packages your project installs (with `npm ci`, `pip install` and the like) are downloaded once and kept, instead of once per step. |
 | Try a step again by itself... | How often a step is repeated without you when the model provider had trouble. See "When a step fails" below. |
 | Send a message to this address... | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |

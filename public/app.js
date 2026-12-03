@@ -1451,6 +1451,7 @@ function renderSettings(config, { full }) {
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
   if (full) settingsForm.elements.require_ready.checked = config.require_ready;
+  if (full) settingsForm.elements.dep_cache.checked = config.dep_cache;
   if (full) settingsForm.elements.max_parallel.value = config.max_parallel;
   settingsForm.elements.max_parallel.max = config.max_parallel_limit;
   $('#settings-parallel-hint').textContent =
@@ -2164,6 +2165,7 @@ settingsForm.addEventListener('submit', async (event) => {
       aider_args: fields.aider_args.value,
       merge_on_done: fields.merge_on_done.checked,
       require_ready: fields.require_ready.checked,
+      dep_cache: fields.dep_cache.checked,
       images: fields.images.value,
     },
     { full: true },
