@@ -9,6 +9,11 @@ services:
       # let the app generate a token on first run and keep it in the volume;
       # `docker compose logs botthebuilder` shows it.
       AGENT_TOKEN: ${AGENT_TOKEN:-}
+      # The key the board asks for once per browser, so that agent containers
+      # cannot act as you. Unset: generated on first run and kept in the
+      # volume; `docker compose logs botthebuilder` shows it, with a link that
+      # unlocks a browser. "off" switches the lock off.
+      BOARD_KEY: ${BOARD_KEY:-}
       # Where botthebuilder asks for the Aider harness to be started and stopped.
       LAUNCHER_URL: http://harness-launcher:8001
       # An LLM server address given as "localhost" in the board means this

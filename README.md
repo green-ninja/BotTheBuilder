@@ -5,7 +5,8 @@ AI coding agent. The human writes and grooms tickets and reviews the results in
 a browser; the agent picks tickets up, works on them and submits them for
 review through a small HTTP API. The workflow rules are enforced by the server.
 
-There are no users, no login and no cloud. One board, one SQLite file.
+There are no users and no cloud. One board, one SQLite file, and one key
+that unlocks the board in your browser.
 
 Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
 
@@ -60,10 +61,19 @@ cp .env.example .env        # optional: set AGENT_TOKEN, or leave it empty
 docker compose up -d
 ```
 
-Open <http://127.0.0.1:8000>. Data is kept in the named volume `botthebuilder-data`.
+The board is locked with a key, so that only you can approve work. The server
+prints the key and a link that carries it when it starts:
 
 ```sh
-docker compose logs botthebuilder   # startup log, including a generated agent token
+docker compose logs botthebuilder | grep "Open the board"
+```
+
+Open that link once; the browser remembers the key for a year. Without the
+link, <http://127.0.0.1:8000> asks for the key (see [The board key](#the-board-key)).
+Data is kept in the named volume `botthebuilder-data`.
+
+```sh
+docker compose logs botthebuilder   # startup log, including the board key and a generated agent token
 docker compose down           # stop (the volume and its data are kept)
 ```
 
@@ -76,7 +86,8 @@ npm ci
 npm start
 ```
 
-Open <http://127.0.0.1:8000>. Data is kept in `./data.db`.
+Open the link that `npm start` prints ("Open the board with this link"). Data
+is kept in `./data.db`.
 
 ## Upgrading
 
@@ -94,6 +105,7 @@ All configuration is through environment variables.
 | `PORT` | `8000` | `8000` | Port the server listens on |
 | `DB_PATH` | `./data.db` | `/data/data.db` | SQLite database file |
 | `AGENT_TOKEN` | not set | from `.env` | Bearer token for `/api/agent/*` |
+| `BOARD_KEY` | not set | from `.env` | The key the human's side of the API asks for. Unset: generated on first run and stored. `off`: no lock |
 | `LAUNCHER_URL` | not set | `http://harness-launcher:8001` | Where BotTheBuilder asks for the Aider harness to be started. Unset means no harness control. |
 
 The Aider harness is set up in the board itself; its settings, and the few
@@ -101,6 +113,35 @@ that live in `.env`, are listed under [The Aider harness](#the-aider-harness).
 
 With Docker Compose, put `AGENT_TOKEN` in `.env` (see `.env.example`; `.env` is
 gitignored). Compose publishes the port on `127.0.0.1` only.
+
+## The board key
+
+Everything the board does on your behalf (creating and moving tickets,
+approving work, changing settings) goes through routes under `/api` that only
+answer to the board key. The reason is that you are not the only one who can
+reach the server: the agent's containers can too, and an agent that could
+call those routes could approve its own work.
+
+- If `BOARD_KEY` is set, that value is the key.
+- If it is not set, the app generates a key on first run, stores it in the
+  database and prints it in the startup log on every start, with a link:
+
+  ```text
+  Board key (stored in the database): 5d0e...
+  Open the board with this link once per browser: http://127.0.0.1:8000/?key=5d0e...
+  ```
+
+- Opening the link stores the key in that browser as a cookie (for a year,
+  not readable by scripts, not sent from other sites) and removes it from the
+  address. A browser without it is shown a dialog that asks for the key.
+- Scripts send it in a header: `curl -H "X-Board-Key: $BOARD_KEY" ...`
+  (`Authorization: Bearer <key>` works too).
+- `BOARD_KEY=off` switches the lock off. Then anything that can reach the
+  server, including every agent container, can act as you.
+
+The agent token and the board key are different things and do not open each
+other's routes. The agent is given the token and never the key; the key is
+not passed to the launcher or to any harness container.
 
 ## The agent token
 
@@ -806,9 +847,11 @@ loading them at the start of each run:
 curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://botthebuilder:8000/api/agent/instructions
 ```
 
-Note: only the `/api/agent` endpoints require the token. The human endpoints
-(`/api/items`) have no auth and are reachable from `agent-net` too; see the
-security model in [docs/TECHNICAL.md](docs/TECHNICAL.md#security-model).
+Note: the agent token opens the `/api/agent` endpoints only. The human's
+endpoints (`/api/items` and the rest) are reachable from `agent-net` too, but
+they answer only to [the board key](#the-board-key), which agents are not
+given. See the security model in
+[docs/TECHNICAL.md](docs/TECHNICAL.md#security-model).
 
 ## Importing tickets in bulk
 
@@ -820,7 +863,7 @@ in Backlog. The first line names the columns: `title` (required),
 The same import is available over the API, as text in a JSON body:
 
 ```sh
-curl -s -X POST -H 'Content-Type: application/json' \
+curl -s -X POST -H 'Content-Type: application/json' -H "X-Board-Key: $BOARD_KEY" \
   -d '{"csv": "title,priority\nAdd CSV export,1\nFix login redirect,2\n"}' \
   http://127.0.0.1:8000/api/items/import
 ```

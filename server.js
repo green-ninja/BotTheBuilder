@@ -124,6 +124,26 @@ export function resolveToken(db, envToken) {
   return { token, source: 'generated' };
 }
 
+/**
+ * The board key: what the human's side of the API asks for, so that an agent
+ * container, which can reach the server too, cannot act as the human (approve
+ * its own work, change the settings). BOARD_KEY from the environment wins;
+ * "off" switches the lock off. Otherwise the key stored in the database is
+ * used, and one is generated and stored on first run. Returns { key, source }
+ * with key null if the lock is off.
+ */
+export function resolveBoardKey(db, envKey) {
+  if (['off', 'none', 'false', '0'].includes(String(envKey ?? '').toLowerCase())) return { key: null, source: 'off' };
+  if (envKey) return { key: envKey, source: 'env' };
+  const stored = db.getSetting('board_key');
+  if (stored) return { key: stored, source: 'db' };
+  const key = randomBytes(24).toString('hex');
+  db.setSetting('board_key', key);
+  return { key, source: 'generated' };
+}
+
+const BOARD_COOKIE = 'btb_key';
+
 function sha256(text) {
   return createHash('sha256').update(text).digest();
 }
@@ -2030,9 +2050,13 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 // App
 // ---------------------------------------------------------------------------
 
-export function createApp({ db, token, harness = createHarnessControl({ db, token }) }) {
+export function createApp({ db, token, harness = createHarnessControl({ db, token }), boardKey = null }) {
   const app = express();
   const expectedToken = sha256(token);
+  const expectedKey = boardKey ? sha256(boardKey) : null;
+  const isKey = (value) => typeof value === 'string' && value !== '' && expectedKey !== null && timingSafeEqual(sha256(value), expectedKey);
+  // A year: the human unlocks a browser once.
+  const keyCookie = () => `${BOARD_COOKIE}=${boardKey}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
   app.disable('x-powered-by');
 
   /** Merges a ticket's branch and records it on the ticket. `consequence` completes the error message if it fails. */
@@ -2078,7 +2102,34 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.set('Content-Security-Policy', DOCS_CSP).sendFile('public/docs.html', { root: ROOT });
   });
 
-  // --- Human / UI endpoints (no auth) ---------------------------------------
+  // --- The lock on the human's side ---------------------------------------------
+
+  // The link from the server's log unlocks the browser it is opened in: the key becomes a cookie and leaves the address.
+  app.get('/', (req, res, next) => {
+    if (!isKey(req.query.key)) return next();
+    return res.set('Set-Cookie', keyCookie()).redirect(302, '/');
+  });
+
+  // Typed into the board instead: the same cookie, if the key is right.
+  app.post('/api/unlock', (req, res) => {
+    if (expectedKey === null) return res.json({ locked: false });
+    if (!isKey(bodyOf(req).key)) throw Object.assign(new HttpError(401, 'That is not the board key. It is printed when the server starts: see "docker compose logs botthebuilder".'), { locked: true });
+    return res.set('Set-Cookie', keyCookie()).json({ locked: false });
+  });
+
+  // Everything under /api that is not the agent's needs the key: as the cookie the board has, or in a header for scripts.
+  app.use('/api', (req, res, next) => {
+    if (expectedKey === null || req.path.startsWith('/agent/') || req.path === '/agent') return next();
+    const cookie = (req.get('cookie') ?? '')
+      .split(';')
+      .map((part) => part.trim().split('='))
+      .find(([name]) => name === BOARD_COOKIE)?.[1];
+    const [scheme, bearer] = (req.get('authorization') ?? '').split(' ');
+    if (isKey(cookie) || isKey(req.get('x-board-key')) || (scheme?.toLowerCase() === 'bearer' && isKey(bearer))) return next();
+    throw Object.assign(new HttpError(401, 'This board is locked. Open the link that the server printed when it started (see "docker compose logs botthebuilder"), or send the board key in the header X-Board-Key.'), { locked: true });
+  });
+
+  // --- Human / UI endpoints (the board key, if the lock is on) -----------------
 
   app.get('/api/projects', async (req, res) => {
     res.json(await harness.projects());
@@ -2817,7 +2868,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
     else if (err.type === 'entity.too.large') message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
     // conflict: true marks a merge refused because of conflicts, which the board offers to hand back to the agent.
-    res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}) });
+    // locked: true marks an answer that only the board key changes, so that the board can ask for it.
+    res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}), ...(err.locked === true ? { locked: true } : {}) });
   });
 
   return app;
@@ -2833,6 +2885,7 @@ if (import.meta.main) {
   const dbPath = process.env.DB_PATH || './data.db';
   const db = openDb(dbPath);
   const { token, source } = resolveToken(db, process.env.AGENT_TOKEN);
+  const board = resolveBoardKey(db, process.env.BOARD_KEY);
   const launcherUrl = process.env.LAUNCHER_URL;
   const harness = createHarnessControl({
     db,
@@ -2847,12 +2900,18 @@ if (import.meta.main) {
     setInterval(() => harness.tick().catch((err) => console.error(err)), HARNESS_TICK_MS).unref();
   }
 
-  const server = createApp({ db, token, harness }).listen(port, host, (err) => {
+  const server = createApp({ db, token, harness, boardKey: board.key }).listen(port, host, (err) => {
     if (err) throw err;
     console.log(`BotTheBuilder listening on http://${host}:${port} (database: ${dbPath})`);
     if (source === 'env') console.log('Agent token: using AGENT_TOKEN from the environment');
     else console.log(`Agent token (${source === 'generated' ? 'newly generated and ' : ''}stored in the database): ${token}`);
     console.log(launcherUrl ? `Harness launcher: ${launcherUrl}` : 'Harness launcher: not configured (LAUNCHER_URL is not set)');
+    if (board.key === null) console.log('Board key: off (BOARD_KEY=off). Anything that can reach this server can act as the human.');
+    else {
+      // Printed on every start, like the agent token: the log is where the human finds it again.
+      console.log(`Board key (${board.source === 'env' ? 'from BOARD_KEY' : 'stored in the database'}): ${board.key}`);
+      console.log(`Open the board with this link once per browser: http://127.0.0.1:${port}/?key=${board.key}`);
+    }
   });
 
   for (const signal of ['SIGINT', 'SIGTERM']) {

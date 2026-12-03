@@ -59,6 +59,7 @@ async function api(method, path, body) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && data?.locked && path !== '/api/unlock') askForKey();
   // The answer travels with the error: some refusals carry more than a message.
   if (!res.ok) throw Object.assign(new Error(data?.error ?? `Request failed (${res.status})`), { data });
   return data;
@@ -1657,8 +1658,31 @@ function projectOptions(always) {
   return names.map((name) => el('option', { value: name, textContent: name === '' ? '(no project)' : name }));
 }
 
+/** The board is locked in this browser: asks for the key (once; the dialog stays until it is right). */
+function askForKey() {
+  const dialog = $('#unlock-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+async function unlock(event) {
+  event.preventDefault();
+  const form = $('#unlock-form');
+  const error = $('#unlock-error');
+  error.hidden = true;
+  try {
+    await api('POST', '/api/unlock', { key: form.elements.key.value.trim() });
+    form.reset();
+    $('#unlock-dialog').close();
+    refresh();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
 async function refreshProjects() {
   const res = await fetch('/api/projects');
+  if (res.status === 401) askForKey();
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
   const text = await res.text();
   if (text === projectsText) return;
@@ -1985,7 +2009,8 @@ async function refresh() {
     }
     await refreshPanel();
   } catch {
-    $('#offline').hidden = false;
+    // A locked board is not an unreachable one: the dialog that asks for the key says what is the matter.
+    $('#offline').hidden = $('#unlock-dialog').open;
   }
   refreshHarness();
 }
@@ -2177,6 +2202,9 @@ $('#diff-reject').addEventListener('click', () => {
   $('#diff-dialog').close();
   if (open?.detail) requestMove(open.detail, 'To Do');
 });
+$('#unlock-form').addEventListener('submit', unlock);
+// The key cannot be skipped: Escape would only bring the dialog back at the next poll.
+$('#unlock-dialog').addEventListener('cancel', (event) => event.preventDefault());
 $('#lessons-open').addEventListener('click', showLessons);
 $('#lessons-close').addEventListener('click', () => $('#lessons-dialog').close());
 $('#lesson-form').addEventListener('submit', submitLesson);

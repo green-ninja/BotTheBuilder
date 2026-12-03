@@ -252,7 +252,7 @@ Full reference: `openapi.json`, rendered at `/docs`.
   allow the move, 422 a field is missing or invalid.
 - Two surfaces with different rights:
   - `/api/items` for the human and the UI: CRUD, `import`, `move`, `reorder`,
-    `merge`, `archive`, `unarchive`, `comments`. No auth. Comments and moves are attributed to `human`.
+    `merge`, `archive`, `unarchive`, `comments`. Behind the board key (see the security model). Comments and moves are attributed to `human`.
   - `/api/agent` for the agent: `next`, `items`, `items/:id`, `claim`,
     `comment`, `step`, `review`, `pipeline`, `instructions`. Bearer token. There are deliberately
     no edit, delete or general move routes.
@@ -1431,9 +1431,26 @@ Aider harness:
   never returned by any route, and is not given to the harness container.
   Anyone who can reach the board's API can publish a ticket's branch to its
   repository that way, which is what the feature is.
+- **The board key.** Every route under `/api` except `/api/agent/...` and
+  `/api/unlock` is answered only with the board key (the middleware in
+  `createApp`; `resolveBoardKey`): `BOARD_KEY`, else a 192-bit random value
+  generated on first run and stored in `settings` (`board_key`), printed in
+  the startup log on every start together with a link `/?key=...`. It is
+  accepted as the cookie `btb_key` (set by `POST /api/unlock` and by the
+  link; `HttpOnly`, `SameSite=Strict`, one year), in the header
+  `X-Board-Key`, or as a bearer token, and compared in constant time. A
+  request without it gets 401 with `locked: true`, which makes the board ask
+  for the key. Static files, `/healthz`, `/docs` and `/openapi.json` need no
+  key; they hold nothing secret. The key is never sent to the launcher or
+  put into a harness container, so code running there, which can reach the
+  server by its name on `agent-net` and through the host, cannot use the
+  human routes: it cannot approve its own work, change settings, read the
+  board's data or publish to GitHub. `BOARD_KEY=off` removes the lock, and
+  with it this guarantee.
 - **What the board can decide.** The harness settings are changed through
-  BotTheBuilder's unauthenticated API, which agent containers can reach too. So
-  the rule is: whatever the board may set, a misbehaving agent may set. The
+  the human routes. They are behind the board key, but the lock can be
+  switched off, so the launcher keeps to the rule: whatever the board may
+  set, a misbehaving agent may set. The
   launcher therefore limits callers to (a) a repository chosen by name among
   the git repositories directly inside the projects folder, (b) environment
   variables with allowed names, (c) creating a new, empty repository under a
@@ -1476,8 +1493,9 @@ Aider harness:
   socket, no capabilities and no published ports. It has read-write access to
   the selected repository (it must push branches into it), the model
   credentials, the agent token, and outbound network access to call the model
-  provider. It can also reach BotTheBuilder's unauthenticated human API, like any
-  container on `agent-net`.
+  provider. It can reach BotTheBuilder's server like any container on
+  `agent-net`, but has only the agent token, which opens the agent routes
+  and not the human ones.
 - **What leaves the machine.** Ticket text and repository content are sent to
   the model provider configured for Aider.
 - **Unattended execution.** Aider is run with shell-command suggestions and
@@ -1491,13 +1509,15 @@ Aider harness:
 
 Known limits, accepted for a local tool:
 
-- **The human endpoints have no auth.** Anything that can reach port 8000 can
-  use `/api/items`, including a container on `agent-net`. The token keeps
-  strangers out of the agent API; it does not stop an agent that ignores its
-  instructions from calling the human API. The agent-side workflow rules are a
-  guarantee for requests made through `/api/agent`.
-- There is no Host header check, so the usual DNS-rebinding caveat for
-  unauthenticated localhost services applies.
+- **One key, no users.** Whoever has the board key is the human. It is
+  printed in the server's log and kept unencrypted in the database, so
+  anyone who can read either (anyone with access to Docker on the machine)
+  has it. That is the same trust as before, minus the agent's containers.
+- **With `BOARD_KEY=off`** the human endpoints have no auth: anything that
+  can reach port 8000 can use them, including a container on `agent-net`,
+  and the usual DNS-rebinding caveat for unauthenticated localhost services
+  applies. The agent-side workflow rules are then a guarantee only for
+  requests made through `/api/agent`.
 - The token is static and shared by all agents; agent names are self-declared.
 
 ## Deployment and network model
@@ -1622,6 +1642,8 @@ README.
 | A replay is an ordinary item with its own branch | Comparing two approaches needs nothing new if the second attempt is simply another ticket: the board, the pipeline, the runs and the diff all work as they are. Only the link (`replay_of`) and the override (`run_model`, `run_tool`) are added. |
 | Notes on lines travel inside the rejection comment | The comment history is already how a rejection reaches every later step, with any agent. Putting file, line and the quoted line into that text gives the agent the precision of an inline review without a second channel to implement, and the human can read back exactly what was sent. |
 | Notes are drafts until the rejection | A reviewer reads the whole change before deciding. Sending each note as it is written would start the agent on half a review. |
+| The human's side is locked with one key, in a cookie | The agent's containers can reach the server, by its name on their network and through the host, and no property of a request tells them from the human's browser. Only a secret they are not given does. One key, shown in the log and remembered by the browser, keeps "no users, no login" in every way that matters to one person at one machine: there is nothing to create or to type more than once. |
+| Static files are served without the key | The page has to load before it can ask for the key, and holds nothing that is not in the repository. Everything that is data or an action is under `/api`. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

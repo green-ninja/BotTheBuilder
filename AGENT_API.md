@@ -447,8 +447,9 @@ The full API reference is at `$BOARD/openapi.json`.
 
 ## What you are NOT allowed to do
 
-- Do not use any endpoint outside `/api/agent/`. The `/api/items` endpoints are
-  for the human only, even though they answer without a token.
+- Do not use any endpoint outside `/api/agent/`. The `/api/items` endpoints
+  and the other human routes are for the human only; they are locked with a
+  key you do not have and answer you with 401.
 - Do not create, edit or delete items. If you find follow-up work, do not do
   it as part of your item: suggest it (see "Suggesting follow-up work"). The
   human decides whether it becomes a ticket.

@@ -14,7 +14,7 @@ import { parsePatch } from '../public/diff.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -113,6 +113,88 @@ test('agent endpoints require the bearer token; human endpoints do not', async (
   assert.equal(instructions.status, 200);
   assert.match(instructions.headers.get('content-type'), /^text\/plain/);
   assert.equal(instructions.data, readFileSync(join(ROOT, 'AGENT_API.md'), 'utf8'));
+});
+
+test('the human\'s side of the API is locked with a board key, so that an agent cannot act as the human', async (t) => {
+  // The key: from the environment, else generated once and kept; "off" switches the lock off.
+  const store = openDb(':memory:');
+  assert.deepEqual(resolveBoardKey(store, 'my-own-key'), { key: 'my-own-key', source: 'env' });
+  assert.deepEqual(resolveBoardKey(store, 'off'), { key: null, source: 'off' });
+  const generated = resolveBoardKey(store, undefined);
+  assert.deepEqual([generated.source, /^[0-9a-f]{48}$/.test(generated.key)], ['generated', true]);
+  assert.deepEqual(resolveBoardKey(store, ''), { key: generated.key, source: 'db' }, 'the same one at every later start');
+  store.close();
+
+  const KEY = 'board-key-for-the-test';
+  const db = openDb(':memory:');
+  const server = await new Promise((resolve) => {
+    const s = createApp({ db, token: TOKEN, boardKey: KEY }).listen(0, '127.0.0.1', () => resolve(s));
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, { body, headers = {} } = {}) => {
+    const res = await fetch(base + path, { method, redirect: 'manual', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let data = text;
+    try {
+      data = JSON.parse(text);
+    } catch {}
+    return { status: res.status, data, headers: res.headers };
+  };
+  const asAgent = { Authorization: `Bearer ${TOKEN}` };
+  const asHuman = { 'X-Board-Key': KEY };
+
+  // Without the key, nothing of the human's side answers. What is not secret still does.
+  for (const [method, path] of [['GET', '/api/items'], ['POST', '/api/items'], ['GET', '/api/projects'], ['GET', '/api/harness'], ['PATCH', '/api/harness/config'], ['GET', '/api/plans'], ['GET', '/api/lessons'], ['GET', '/api/no-such-route']]) {
+    const res = await call(method, path);
+    assert.deepEqual([res.status, res.data.locked], [401, true], `${method} ${path}`);
+    assert.match(res.data.error, /This board is locked\. Open the link that the server printed/);
+  }
+  for (const path of ['/healthz', '/', '/app.js', '/openapi.json', '/docs']) assert.equal((await call('GET', path)).status, 200, path);
+
+  // With it: as a header for scripts, as a bearer token, or as the cookie the board gets.
+  const created = await call('POST', '/api/items', { body: { title: 'Mine' }, headers: asHuman });
+  assert.equal(created.status, 201);
+  const id = created.data.id;
+  assert.equal((await call('GET', '/api/items', { headers: { Authorization: `Bearer ${KEY}` } })).status, 200);
+  assert.equal((await call('GET', '/api/items', { headers: { 'X-Board-Key': 'wrong' } })).status, 401);
+  const wrong = await call('POST', '/api/unlock', { body: { key: 'guess' } });
+  assert.deepEqual([wrong.status, wrong.data.locked, wrong.headers.get('set-cookie')], [401, true, null]);
+  const unlocked = await call('POST', '/api/unlock', { body: { key: KEY } });
+  assert.deepEqual([unlocked.status, unlocked.data], [200, { locked: false }]);
+  const cookie = unlocked.headers.get('set-cookie');
+  assert.match(cookie, /^btb_key=board-key-for-the-test; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Strict$/, 'kept for a year, out of reach of scripts and of other sites');
+  assert.equal((await call('GET', '/api/items', { headers: { Cookie: 'other=1; btb_key=board-key-for-the-test' } })).status, 200);
+  assert.equal((await call('GET', '/api/items', { headers: { Cookie: 'btb_key=nope' } })).status, 401);
+  // The link from the log does the same and takes the key out of the address.
+  const link = await call('GET', `/?key=${KEY}`);
+  assert.deepEqual([link.status, link.headers.get('location'), link.headers.get('set-cookie')], [302, '/', cookie]);
+  const badLink = await call('GET', '/?key=guess');
+  assert.deepEqual([badLink.status, badLink.headers.get('set-cookie')], [200, null]);
+
+  // The point of it: an agent has its token, which opens the agent's routes and nothing else.
+  await call('POST', `/api/items/${id}/move`, { body: { status: 'To Do' }, headers: asHuman });
+  assert.equal((await call('POST', `/api/agent/items/${id}/claim`, { body: { agent: 'aider' }, headers: asAgent })).status, 200);
+  assert.equal((await call('POST', `/api/agent/items/${id}/review`, { body: GOOD_REVIEW, headers: asAgent })).status, 200);
+  for (const headers of [asAgent, {}, { 'X-Board-Key': TOKEN }, { Cookie: `btb_key=${TOKEN}` }]) {
+    const approve = await call('POST', `/api/items/${id}/move`, { body: { status: 'Done' }, headers });
+    assert.equal(approve.status, 401, 'it cannot approve its own work');
+    assert.equal((await call('PATCH', '/api/harness/config', { body: { merge_on_done: false }, headers })).status, 401, 'nor change the settings');
+  }
+  assert.equal((await call('GET', `/api/items/${id}`, { headers: asHuman })).data.status, 'Review');
+  // And the board key is not an agent token.
+  assert.equal((await call('GET', '/api/agent/next', { headers: asHuman })).status, 401);
+  assert.equal((await call('GET', '/api/agent/next', { headers: { Authorization: `Bearer ${KEY}` } })).status, 401);
+  assert.equal((await call('POST', `/api/items/${id}/move`, { body: { status: 'Done' }, headers: asHuman })).data.status, 'Done');
+
+  // With the lock switched off (no key), everything is as open as it used to be.
+  const open = await start(t);
+  assert.equal((await open.human('GET', '/api/items')).status, 200);
+  assert.deepEqual((await open.human('POST', '/api/unlock', { key: 'anything' })).data, { locked: false });
 });
 
 test('agent token: env wins, otherwise generated once and persisted', () => {

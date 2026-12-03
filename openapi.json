@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.33.0",
+    "version": "1.34.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -11,11 +11,32 @@
   ],
   "tags": [
     { "name": "System", "description": "Health check and API documentation. No auth." },
-    { "name": "Items (human)", "description": "Used by the board UI. No auth. The human is the admin of the board." },
+    { "name": "Items (human)", "description": "Used by the board UI. The human is the admin of the board. These routes need the board key (see POST /api/unlock), unless the lock is switched off." },
     { "name": "Harness", "description": "Used by the board UI to watch and control the Aider harness: one container at a time by default, several side by side if the setting `max_parallel` allows it. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
     { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
   ],
   "paths": {
+    "/": {
+      "get": {
+        "tags": ["System"],
+        "summary": "The board",
+        "description": "The board's page. With `?key=<board key>` (the link the server prints when it starts) the answer is a redirect to `/` that sets the board key as a cookie, which unlocks the browser; with a wrong key, or none, the page is served as it is and asks for the key itself if the board is locked.",
+        "parameters": [{ "name": "key", "in": "query", "required": false, "description": "The board key", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "The page", "content": { "text/html": {} } }, "302": { "description": "The key was right: the cookie is set, and the browser is sent to the page without the key in the address" } }
+      }
+    },
+    "/api/unlock": {
+      "post": {
+        "tags": ["System"],
+        "summary": "Unlock a browser with the board key",
+        "description": "Every route under /api that is not the agent's (`/api/agent/...`) needs the board key, unless the lock is switched off (BOARD_KEY=off): agent containers can reach the server too, and without the key they cannot act as the human, for example approve their own work. The key is generated on first run, kept in the database and printed in the server's log on every start (or set with BOARD_KEY). It is accepted as the cookie `btb_key`, which this route sets, in the header `X-Board-Key`, or as `Authorization: Bearer <key>`. A request without it is answered with 401 and `\"locked\": true`. The agent token is not a board key, and the board key does not open the agent's routes.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }, "example": { "key": "3f1c..." } } } },
+        "responses": {
+          "200": { "description": "Unlocked: the cookie is set (or the lock is off)", "content": { "application/json": { "schema": { "type": "object", "properties": { "locked": { "type": "boolean" } } }, "example": { "locked": false } } } },
+          "401": { "description": "Not the board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "That is not the board key. It is printed when the server starts: see \"docker compose logs botthebuilder\".", "locked": true } } } }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": ["System"],
@@ -37,7 +58,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.33.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.34.0" }, "paths": {} } } }
           }
         }
       }

@@ -24,6 +24,14 @@ hand it over to Review.
 
 Start the tool (see the README) and open <http://127.0.0.1:8000>.
 
+The first time in a browser, the board says it is locked and asks for its
+key. That is on purpose: the agent's own programs can reach the board too,
+and the key is what keeps them from approving their own work. The key is
+printed when the tool starts. In the BotTheBuilder folder, run
+`docker compose logs botthebuilder` and either open the link in the line
+"Open the board with this link once per browser", or copy the key from the
+line "Board key" into the dialog. The browser then remembers it for a year.
+
 The board refreshes every few seconds, so cards move on their own when the
 agent claims or submits something. You never need to reload.
 
@@ -1096,6 +1104,7 @@ Add a comment that explains why.
 | The agent reports "401" or "invalid token" | The agent's token does not match. The README explains where to find the current token. |
 | A card says "on hold" | Open it: the note above the comments says why (a failed step, a used-up budget, a run that got nowhere). Read the last comment, put right what you can, and press **Resume**. |
 | Harness says "stopped with an error" | Read the yellow line and press **Log**. Either the setup is wrong (a repository or branch that is not there), or three runs in a row failed, which points at the model or an API key. Fix the cause, then press **Start**. |
+| The board says it is locked | This browser has not been given the board key yet, or its cookies were cleared. Run `docker compose logs botthebuilder` in the BotTheBuilder folder and open the link in the line "Open the board with this link", or paste the key from the line "Board key". |
 | Harness says "waiting" | Nothing to do: it goes on by itself when the pause or the 24 hours are over. **Start** ends a pause before a retry at once; a used-up daily budget has to be raised in **Settings**. |
 | Creating a repository fails with "Permission denied" | The folder could not be written with the user the harness runs as. This can happen on Linux; the README explains the `HARNESS_USER` setting. |
 | I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back with **Project** in the top bar. The number next to each project says how many open tickets it has. |

@@ -3,6 +3,44 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) The board is locked with a key, so that an agent cannot approve its own work
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. First of the two fixes named with the
+suggestions: the human endpoints had no auth and were reachable from the
+agent's network, so a container there could move a ticket to Done.
+
+What changed:
+
+- Every route under `/api` that is not under `/api/agent` now needs the
+  board key. Without it the answer is 401 with `locked: true`.
+- The key is `BOARD_KEY`, or is generated on first run, stored in the
+  database (`board_key`) and printed in the startup log on every start,
+  together with a link `http://127.0.0.1:8000/?key=...`. `BOARD_KEY=off`
+  switches the lock off.
+- It is accepted as the cookie `btb_key`, in the header `X-Board-Key`, or as
+  a bearer token. New endpoint `POST /api/unlock` sets the cookie; `GET
+  /?key=...` does too and redirects to `/`.
+- The agent token does not open the human routes, and the board key does not
+  open the agent routes. The key is not given to the launcher or to harness
+  containers.
+- UI: a locked board shows a dialog that asks for the key.
+- API version is now 1.34.0.
+
+After upgrading, open the link from `docker compose logs botthebuilder` once
+in each browser. Scripts that use the human API need the header.
+
+Files touched:
+
+- `server.js` (`resolveBoardKey`, the lock in `createApp`, the two routes,
+  the error handler, startup)
+- `public/index.html`, `public/app.js` (`askForKey`, `unlock`, `api`,
+  `refreshProjects`, `refresh`)
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Notes on single lines of a ticket's changes
 
 Requested directly by the human ("Implement all of the suggestions one by

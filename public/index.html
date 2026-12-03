@@ -515,6 +515,22 @@
     </div>
   </dialog>
 
+  <dialog id="unlock-dialog">
+    <form id="unlock-form">
+      <h2>This board is locked</h2>
+      <p class="hint">So that only you can approve work and change settings, the board asks for its key once in every
+        browser. The key, and a link that carries it, are printed when the server starts: run
+        <code>docker compose logs botthebuilder</code> in the BotTheBuilder folder and look for "Board key".</p>
+      <label>Board key
+        <input name="key" type="password" required autocomplete="off" spellcheck="false">
+      </label>
+      <p id="unlock-error" class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="submit" class="primary">Unlock</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="lessons-dialog">
     <h2>Lessons of this project</h2>
     <p class="hint">Short rules this project has learned, usually from work you rejected. Every one that is in force is

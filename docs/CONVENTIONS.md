@@ -97,8 +97,9 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   carries ticket titles and text). Do not add another outbound call without
   the same kind of explicit setting.
 - Only `launcher.js` may talk to Docker. `server.js` asks the launcher.
-- The launcher treats its callers as untrusted, because the board's API has no
-  login and agent containers can reach it. A caller may supply the agent
+- The launcher treats its callers as untrusted. The board's human routes are
+  locked with the board key, but the lock can be switched off, and the
+  launcher must not depend on it. A caller may supply the agent
   token, a repository name from `listRepos`, the name of a new repository to
   create, a ticket number and base branch for a merge, a ticket number and a
   GitHub token for a push (which goes only to the repository's own `origin`
@@ -106,6 +107,10 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   a harness container is started in (within `HARNESS_MAX_PARALLEL`), and environment
   variables that pass `callerEnv`. Never let a caller supply a host path, an image, a
   command, a user or a network; those are host-side settings in `.env`.
+- Every route under `/api` that is not under `/api/agent` is behind the board
+  key (the middleware in `createApp`). A new human route needs nothing extra;
+  never put a route that changes anything outside `/api`, and never hand the
+  board key to the launcher, a harness container or the agent API.
 - Never return stored credentials from any route.
 - Prefer Node built-ins (`node:sqlite`, `node:test`, `node:crypto`, `fetch`).
   The only runtime dependency is Express; do not add another without a strong
