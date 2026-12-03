@@ -1,8 +1,11 @@
 // Harness launcher: the only part of the system that holds the Docker socket.
 //
 // It runs as its own container on a private network that only botthebuilder shares.
-// It can do exactly three things to exactly one container, the Aider harness
-// named `botthebuilder-harness`: start it, stop it, and report on it (state and logs).
+// It can do exactly three things to the Aider harness containers: start one,
+// stop them, and report on them (state and logs). There is a fixed number of
+// them at most (HARNESS_MAX_PARALLEL, set on the host), each in a numbered
+// slot with a fixed name: `botthebuilder-harness` for the first,
+// `botthebuilder-harness-2` and so on for the others.
 //
 // What a caller may decide is deliberately narrow:
 //   - which repository the harness works on, but only by NAME, and only among
@@ -11,6 +14,7 @@
 //   - settings for Aider and the harness script, as environment variables
 //     with allowed names (model, provider keys, base branch, ...).
 //   - the agent token.
+//   - which slot a harness is started in, by number, within the fixed range.
 //   - creating a NEW git repository in the projects folder, by name only. It
 //     can never touch a folder that already exists there.
 //   - merging the branch of one ticket (botthebuilder/<ticket id>-...) into the base
@@ -32,6 +36,13 @@ const REPO_DIFF_CONTAINER = 'botthebuilder-repo-diff';
 const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DEFAULT_MAX_SLOTS = 8; // how many harness containers may exist at a time unless the host says otherwise
+const MAX_SLOTS_LIMIT = 16;
+
+/** The name of the harness container in a slot. The first keeps the plain name; the others are numbered from 2. */
+export function containerName(slot) {
+  return slot === 0 ? CONTAINER : `${CONTAINER}-${slot + 1}`;
+}
 
 /**
  * What the one-off container runs to create a repository. The name arrives in
@@ -147,6 +158,9 @@ export function readConfig(env = process.env) {
     user: env.HARNESS_USER || '', // optional "uid:gid" for the harness process
     boardUrl: env.BOTTHEBUILDER_URL || 'http://botthebuilder:8000',
     agentName: env.AGENT_NAME || 'aider',
+    // The most harness containers that may run side by side. How many of them
+    // are used is the board's setting; this is the ceiling it cannot exceed.
+    maxSlots: Math.min(Math.max(Number.parseInt(env.HARNESS_MAX_PARALLEL, 10) || DEFAULT_MAX_SLOTS, 1), MAX_SLOTS_LIMIT),
     forwarded: forwardedEnv(env),
   };
 }
@@ -157,6 +171,7 @@ const LAUNCHER_ONLY = new Set([
   'HARNESS_IMAGE',
   'HARNESS_NETWORK',
   'HARNESS_USER',
+  'HARNESS_MAX_PARALLEL',
   'HARNESS_FORWARD_ENV',
   'HARNESS_HELPER_IMAGE',
   'HARNESS_PROJECTS_DIR',
@@ -207,8 +222,10 @@ export function callerEnv(env) {
   return { ...env };
 }
 
-/** The one container this launcher is able to create. */
+/** The harness container: the only kind of container this launcher can create for a caller's work. */
 export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
+  // The ticket the container is started for, so that it can be told from the others later.
+  const ticket = /^[1-9]\d{0,14}$/.test(env.HARNESS_TICKET ?? '') ? env.HARNESS_TICKET : null;
   const settings = Object.entries({ ...config.forwarded, ...env })
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([name, value]) => `${name}=${value}`);
@@ -219,7 +236,7 @@ export function harnessSpec(config, { agentToken, repoPath, env = {} }) {
     WorkingDir: '/tmp',
     ...(config.user ? { User: config.user } : {}),
     Env: [...settings, `BOTTHEBUILDER_URL=${config.boardUrl}`, `AGENT_NAME=${config.agentName}`, `AGENT_TOKEN=${agentToken}`],
-    Labels: { 'botthebuilder.role': 'harness' },
+    Labels: { 'botthebuilder.role': 'harness', ...(ticket ? { 'botthebuilder.ticket': ticket } : {}) },
     HostConfig: {
       Binds: [`${repoPath}:/repo`],
       NetworkMode: config.network,
@@ -387,12 +404,22 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   let projectsHostDir = config.projectsHostDir; // looked up once if not configured
   let self = null; // this launcher's own container, as Docker describes it (looked up once)
   let helperBusy = false; // one one-off container (create a repository, merge a branch) at a time
-  let starting = null; // promise while a start is in progress
-  let phase = ''; // what that start is doing right now
-  let lastError = null; // why the last start failed
-  let stoppedOnRequest = false; // the current container was stopped through stop()
+  const maxSlots = config.maxSlots ?? 1;
+  // What the launcher itself knows about each slot, beyond what Docker reports.
+  const slots = Array.from({ length: maxSlots }, () => ({
+    starting: null, // promise while a start is in progress
+    phase: '', // what that start is doing right now
+    lastError: null, // why the last start failed
+    stoppedOnRequest: false, // the current container was stopped through stop()
+    ticket: null, // the ticket the start in progress is for
+  }));
 
-  const containerPath = `/containers/${CONTAINER}`;
+  const containerPath = (slot) => `/containers/${containerName(slot)}`;
+  function assertSlot(slot) {
+    if (!Number.isInteger(slot) || slot < 0 || slot >= maxSlots) {
+      throw new Refused(`slot must be a whole number from 0 to ${maxSlots - 1}: this installation runs at most ${maxSlots} harness container(s) at a time (HARNESS_MAX_PARALLEL).`);
+    }
+  }
 
   /**
    * The git repositories a caller may choose from: real directories (no
@@ -552,44 +579,63 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   }
 
   /**
-   * state: idle | starting | running | exited
-   * (idle = no harness container exists; exited keeps exit_code for the caller).
+   * One slot. state: idle | starting | running | exited
+   * (idle = the slot has no harness container; exited keeps exit_code for the caller).
    */
-  async function status() {
+  async function slotStatus(slot) {
+    const own = slots[slot];
     const base = {
+      slot,
       state: 'idle',
-      image: config.image,
-      agent: config.agentName,
-      default_repo: config.repo || null, // repository pinned in the launcher's configuration
-      env_names: Object.keys(config.forwarded), // settings the host's .env already provides (names only)
-      repo: null, // host path mounted into the current or last harness container
+      repo: null, // host path mounted into the current or last harness container of this slot
+      ticket: null, // the ticket that container was started for
       exit_code: null,
       started_at: null,
       finished_at: null,
       stopped: false,
-      detail: lastError,
+      detail: own.lastError,
     };
-    if (starting) return { ...base, state: 'starting', detail: phase };
-    const res = await docker.request('GET', `${containerPath}/json`);
+    if (own.starting) return { ...base, state: 'starting', ticket: own.ticket, detail: own.phase };
+    const res = await docker.request('GET', `${containerPath(slot)}/json`);
     if (res.status === 404) return base;
     if (res.status !== 200) throw new Error(`Docker: ${dockerMessage(res)}`);
-    const { State, HostConfig } = JSON.parse(res.body.toString());
+    const { State, HostConfig, Config } = JSON.parse(res.body.toString());
     base.repo = HostConfig?.Binds?.[0]?.replace(/:\/repo$/, '') ?? null;
+    base.ticket = Number(Config?.Labels?.['botthebuilder.ticket']) || null;
     if (State.Running) return { ...base, state: 'running', started_at: State.StartedAt, detail: null };
-    if (State.Status === 'created') return { ...base, detail: lastError };
+    if (State.Status === 'created') return { ...base, detail: own.lastError };
     return {
       ...base,
       state: 'exited',
       exit_code: State.ExitCode,
       started_at: State.StartedAt,
       finished_at: State.FinishedAt,
-      stopped: stoppedOnRequest,
+      stopped: own.stoppedOnRequest,
       detail: State.Error || null,
     };
   }
 
-  async function pullImage() {
-    phase = `pulling image ${config.image} (this can take several minutes the first time)`;
+  /**
+   * Everything about the harness: what is the same for all containers, the
+   * first slot's state at the top level (which is all there is with one
+   * container), and every slot under `slots`.
+   */
+  async function status() {
+    const all = await Promise.all(slots.map((own, slot) => slotStatus(slot)));
+    const { slot, ticket, ...first } = all[0];
+    return {
+      ...first,
+      image: config.image,
+      agent: config.agentName,
+      default_repo: config.repo || null, // repository pinned in the launcher's configuration
+      env_names: Object.keys(config.forwarded), // settings the host's .env already provides (names only)
+      max_slots: maxSlots,
+      slots: all,
+    };
+  }
+
+  async function pullImage(own) {
+    own.phase = `pulling image ${config.image} (this can take several minutes the first time)`;
     // Without an explicit tag Docker would pull every tag of the repository.
     const tagged = /:[^/]+$/.test(config.image) || config.image.includes('@') ? config.image : `${config.image}:latest`;
     const res = await docker.request('POST', `/images/create?fromImage=${encodeURIComponent(tagged)}`);
@@ -599,68 +645,84 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (failure) throw new Error(`Could not pull ${tagged}: ${failure.error}`);
   }
 
-  async function launch(settings) {
-    phase = 'removing the previous harness container';
-    const removed = await docker.request('DELETE', `${containerPath}?force=true`);
+  async function launch(slot, settings) {
+    const own = slots[slot];
+    const path = containerPath(slot);
+    own.phase = 'removing the previous harness container';
+    const removed = await docker.request('DELETE', `${path}?force=true`);
     if (![204, 404].includes(removed.status)) throw new Error(`Docker: ${dockerMessage(removed)}`);
 
-    phase = 'creating the harness container';
-    const create = () => docker.request('POST', `/containers/create?name=${CONTAINER}`, { body: harnessSpec(config, settings) });
+    own.phase = 'creating the harness container';
+    const create = () => docker.request('POST', `/containers/create?name=${containerName(slot)}`, { body: harnessSpec(config, settings) });
     let created = await create();
     if (created.status === 404) {
       // An image that is built here cannot be pulled from anywhere, and must not be looked for on a registry.
       if (config.image === LOCAL_HARNESS_IMAGE) {
         throw new Error(`The harness image ${LOCAL_HARNESS_IMAGE} has not been built yet. Run "docker compose up -d --build" in the BotTheBuilder folder.`);
       }
-      await pullImage();
-      phase = 'creating the harness container';
+      await pullImage(own);
+      own.phase = 'creating the harness container';
       created = await create();
     }
     if (created.status !== 201) throw new Error(`Could not create the harness container: ${dockerMessage(created)}`);
 
-    const copied = await docker.request('PUT', `${containerPath}/archive?path=/`, { body: tarWithFile('harness', 'harness.py', script()), type: 'application/x-tar' });
+    const copied = await docker.request('PUT', `${path}/archive?path=/`, { body: tarWithFile('harness', 'harness.py', script()), type: 'application/x-tar' });
     if (copied.status !== 200) throw new Error(`Could not copy the harness into the container: ${dockerMessage(copied)}`);
 
-    phase = 'starting the harness container';
-    const started = await docker.request('POST', `${containerPath}/start`);
+    own.phase = 'starting the harness container';
+    const started = await docker.request('POST', `${path}/start`);
     if (![204, 304].includes(started.status)) throw new Error(`Could not start the harness container: ${dockerMessage(started)}`);
   }
 
   /**
-   * Starts the harness unless it is already running or starting. Returns the
-   * status. Throws Refused if the request names a repository or a setting the
-   * launcher does not allow.
+   * Starts a harness in `slot` unless one is already running or starting
+   * there. Returns the status. Throws Refused if the request names a
+   * repository, a setting or a slot the launcher does not allow, or a ticket
+   * that another harness container is working on already.
    */
-  async function start({ agentToken, repo, env } = {}) {
+  async function start({ agentToken, repo, env, slot = 0 } = {}) {
     if (typeof agentToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(agentToken)) throw new Refused('agent_token is required');
+    assertSlot(slot);
     const settings = { agentToken, env: callerEnv(env), repoPath: await resolveRepo(repo) };
     const current = await status();
-    if (current.state === 'running' || current.state === 'starting') return current;
-    lastError = null;
-    stoppedOnRequest = false;
-    starting = launch(settings)
+    if (['running', 'starting'].includes(current.slots[slot].state)) return current;
+    const ticket = Number(harnessSpec(config, settings).Labels['botthebuilder.ticket']) || null;
+    if (ticket !== null && current.slots.some((other) => other.ticket === ticket && ['running', 'starting'].includes(other.state))) {
+      throw new Refused(`Ticket #${ticket} is already being worked on by another harness container.`);
+    }
+    const own = slots[slot];
+    own.lastError = null;
+    own.stoppedOnRequest = false;
+    own.ticket = ticket;
+    own.starting = launch(slot, settings)
       .catch((err) => {
-        lastError = err.message;
+        own.lastError = err.message;
         console.error(`start failed: ${err.message}`);
       })
       .finally(() => {
-        starting = null;
-        phase = '';
+        own.starting = null;
+        own.phase = '';
       });
     return status();
   }
 
+  /** Stops every harness container that is running. */
   async function stop() {
-    if (starting) await starting;
-    const res = await docker.request('POST', `${containerPath}/stop?t=10`);
-    if (res.status === 204) stoppedOnRequest = true;
-    else if (![304, 404].includes(res.status)) throw new Error(`Docker: ${dockerMessage(res)}`);
+    await Promise.all(
+      slots.map(async (own, slot) => {
+        if (own.starting) await own.starting;
+        const res = await docker.request('POST', `${containerPath(slot)}/stop?t=10`);
+        if (res.status === 204) own.stoppedOnRequest = true;
+        else if (![304, 404].includes(res.status)) throw new Error(`Docker: ${dockerMessage(res)}`);
+      }),
+    );
     return status();
   }
 
-  async function logs(tail = 200) {
+  async function logs(tail = 200, slot = 0) {
+    assertSlot(slot);
     const lines = Math.min(Math.max(Number.parseInt(tail, 10) || 200, 1), 5000);
-    const res = await docker.request('GET', `${containerPath}/logs?stdout=1&stderr=1&tail=${lines}`);
+    const res = await docker.request('GET', `${containerPath(slot)}/logs?stdout=1&stderr=1&tail=${lines}`);
     if (res.status === 404) return '';
     if (res.status !== 200) throw new Error(`Docker: ${dockerMessage(res)}`);
     return demuxLogs(res.body);
@@ -688,11 +750,12 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       if (route === 'POST /diff') return json(200, await diffTicket(await readBody(req)));
       if (route === 'POST /stop') return json(200, await stop());
       if (route === 'GET /logs') {
-        return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(await logs(url.searchParams.get('tail') ?? undefined));
+        const slot = url.searchParams.has('slot') ? Number(url.searchParams.get('slot')) : 0;
+        return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(await logs(url.searchParams.get('tail') ?? undefined, slot));
       }
       if (route === 'POST /start') {
         const body = await readBody(req);
-        return json(200, await start({ agentToken: body.agent_token, repo: body.repo, env: body.env }));
+        return json(200, await start({ agentToken: body.agent_token, repo: body.repo, env: body.env, slot: body.slot ?? 0 }));
       }
       return json(404, { error: `Not found: ${route}` });
     } catch (err) {
@@ -716,7 +779,7 @@ if (import.meta.main) {
 
   const server = http.createServer(launcher.handle).listen(port, host, () => {
     console.log(`harness launcher listening on http://${host}:${port} (docker: ${socketPath})`);
-    console.log(`harness: image ${config.image}, network ${config.network}, projects folder mounted at ${config.projectsMount}${config.repo ? `, pinned repository ${config.repo}` : ''}`);
+    console.log(`harness: image ${config.image}, at most ${config.maxSlots} at a time, network ${config.network}, projects folder mounted at ${config.projectsMount}${config.repo ? `, pinned repository ${config.repo}` : ''}`);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {

@@ -16,7 +16,8 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
   automatically while To Do has tickets. Each ticket goes through a pipeline
   of steps that you define (by default: plan, check the plan, write the code,
   review, fix, quality assurance), and every step runs in its own brand-new
-  container, one after the other, never two at once. A step that is not
+  container. By default one ticket is worked on at a time; a setting lets
+  several be worked on side by side. A step that is not
   satisfied sends the ticket back a step, so work loops until every step is
   satisfied before it reaches you.
 - Tickets belong to a project, which is a folder (a git repository). The
@@ -330,13 +331,24 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
 
 ### What it does
 
-- **One container at a time, one step per container.** The harness container
-  is called `botthebuilder-harness`, and there is never a second one. A container is
+- **One ticket at a time, one step per container.** The harness container
+  is called `botthebuilder-harness`. A container is
   started for one ticket: the most urgent To Do ticket of any project, or the
   ticket already under way. It mounts that ticket's project folder, runs the
   ticket's next pipeline step and exits. BotTheBuilder then starts a new container
   for the next step. Only when a ticket has been handed over for review does
   the next ticket begin.
+- **Or several tickets at a time, if you say so.** The setting **Tickets
+  worked on at the same time** is 1 unless you change it. With 2 or more,
+  that many tickets are under way at once, each in a harness container of its
+  own (`botthebuilder-harness`, `botthebuilder-harness-2`, ...), each on its
+  own branch and in its own copy of the repository, so they do not get in each
+  other's way; tickets that build on each other should still be linked with
+  "Blocked by". Every container uses your model at the same time: a local LLM
+  server must be able to serve that many requests at once, and a hosted model
+  costs correspondingly more per hour. If one container stops with an error,
+  the others finish their step, and nothing new is started until you press
+  **Start**. The Log lets you choose which container's output to read.
 - **Every step starts 100% fresh.** Nothing is shared between steps or
   tickets: each container has a new filesystem, a new clone of the repository
   and a new Aider process with no chat history, cache or leftover files. A
@@ -388,6 +400,7 @@ database and apply from the next ticket.
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | Aider's model, for example `sonnet`, when no local LLM server is set |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
 | Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
 | Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
@@ -407,6 +420,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
+| `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
 | `LLM_URL` | not set | Default for the **Local LLM server** setting, used until one is saved in the board |
@@ -427,7 +441,9 @@ is saved in the board takes precedence. In `.env`, put values that contain a
 - `botthebuilder`, the board. Unchanged: no Docker socket, read-only, no privileges.
 - `harness-launcher`, a small sidecar that holds the Docker socket. It accepts
   requests only from `botthebuilder` over a private network and can only start, stop
-  and inspect the one `botthebuilder-harness` container, plus run a short-lived helper
+  and inspect the harness containers (`botthebuilder-harness`, and
+  `botthebuilder-harness-2` and so on up to `HARNESS_MAX_PARALLEL` of them
+  when several tickets are worked on at a time), plus run a short-lived helper
   container without network that creates a new repository
   (`botthebuilder-repo-init`), merges an approved ticket's branch (`botthebuilder-repo-merge`) or
   reads what a ticket's branch changes (`botthebuilder-repo-diff`, repository mounted
@@ -439,9 +455,10 @@ is saved in the board takes precedence. In `.env`, put values that contain a
   directly inside the projects folder; it refuses any other path. Image, user,
   command and network come from its own configuration. It publishes no port.
 
-The `botthebuilder-harness` container is created by the launcher, not by Compose, so
-`docker compose down` does not remove it. Press **Stop** first, or remove it
-with `docker rm -f botthebuilder-harness`.
+The harness containers are created by the launcher, not by Compose, so
+`docker compose down` does not remove them. Press **Stop** first, or remove
+them with `docker rm -f botthebuilder-harness` (and `botthebuilder-harness-2`
+and so on, if you let several tickets be worked on at a time).
 
 The harness container gets read-write access to the chosen repository (to
 deliver branches) and your model credentials, and the ticket text and

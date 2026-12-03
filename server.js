@@ -620,9 +620,9 @@ export function launcherClient(baseUrl) {
     createRepo: (name) => call('POST', '/repos', { name }),
     mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
     diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
-    start: ({ agentToken, repo, env }) => call('POST', '/start', { agent_token: agentToken, repo, env }),
+    start: ({ agentToken, repo, env, slot = 0 }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot }),
     stop: () => call('POST', '/stop'),
-    logs: (tail) => call('GET', `/logs?tail=${tail}`),
+    logs: (tail, slot = 0) => call('GET', `/logs?tail=${tail}&slot=${slot}`),
   };
 }
 
@@ -724,6 +724,7 @@ const HARNESS_DEFAULTS = {
   read_files: 'docs/CONVENTIONS.md',
   aider_args: '',
   timeout_minutes: 60,
+  max_parallel: 1, // how many tickets the harness works on at the same time, each in a container of its own
   merge_on_done: true, // moving a ticket to Done merges its branch into the base branch
   images: 'auto', // whether images attached to tickets are given to the model: auto, on or off (see imageEnv)
   variables: {}, // provider keys and endpoints, and any other AIDER_* option
@@ -740,7 +741,7 @@ function singleLine(value, name, max, pattern) {
 }
 
 /** Applies a PATCH body to the stored harness settings and returns the new settings. */
-export function mergeHarnessConfig(current, body, { repos }) {
+export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
   const next = { ...current, variables: { ...current.variables } };
   if (body.repo !== undefined) {
     if (body.repo !== '' && !repos.includes(body.repo)) {
@@ -766,6 +767,13 @@ export function mergeHarnessConfig(current, body, { repos }) {
       throw new HttpError(422, 'timeout_minutes must be a whole number between 1 and 1440');
     }
     next.timeout_minutes = body.timeout_minutes;
+  }
+  if (body.max_parallel !== undefined) {
+    // `slots` is how many harness containers the launcher runs at most (HARNESS_MAX_PARALLEL on the host).
+    if (!Number.isInteger(body.max_parallel) || body.max_parallel < 1 || body.max_parallel > slots) {
+      throw new HttpError(422, `max_parallel must be a whole number from 1 to ${slots}: this installation runs at most ${slots} harness container${slots === 1 ? '' : 's'} at a time (HARNESS_MAX_PARALLEL in .env)`);
+    }
+    next.max_parallel = body.max_parallel;
   }
   if (body.merge_on_done !== undefined) {
     if (typeof body.merge_on_done !== 'boolean') throw new HttpError(422, 'merge_on_done must be true or false');
@@ -805,18 +813,21 @@ export function harnessEnv(config) {
 }
 
 /**
- * Supervises the single Aider harness container through the launcher.
- * `tick()` refreshes its state and, with auto-start on, starts it when To Do
- * has tickets and no harness is running. A harness container does one ticket
- * and exits, so working through To Do is this loop starting a fresh container
- * per ticket, one after the other. It also keeps the harness settings the
- * human edits in the board and hands them to the launcher at each start.
- * Without a launcher (`launcher` is undefined) the feature is off and the
- * actions answer 409.
+ * Supervises the Aider harness containers through the launcher. `tick()`
+ * refreshes their state and, with auto-start on, starts one for every ticket
+ * there is room for: the next pipeline step of a ticket that is under way, or
+ * a ticket from To Do. A harness container does one pipeline step of one
+ * ticket and exits, so working through To Do is this loop starting a fresh
+ * container per step. By default one ticket is worked on at a time; the
+ * setting `max_parallel` allows several, each in a container of its own (a
+ * "slot" of the launcher). It also keeps the harness settings the human edits
+ * in the board and hands them to the launcher at each start. Without a
+ * launcher (`launcher` is undefined) the feature is off and the actions
+ * answer 409.
  */
 export function createHarnessControl({ db, token, launcher, now = Date.now, detect = detectLlm, localhostAlias = '', defaultLlmUrl = '' }) {
-  let last = { state: 'unknown' }; // until the first tick has asked the launcher
-  let lastAutoStart = -Infinity;
+  let last = { state: 'unknown' }; // the launcher's answer; until the first tick has asked, nothing is known
+  const lastStart = new Map(); // slot -> when a harness was last started in it
   let refusal = null; // why the launcher refused the last start; cleared by new settings or a manual start
   let llm = null; // the local LLM server as last detected, or null if none is configured
   let llmCheckedAt = -Infinity;
@@ -825,39 +836,84 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // container that is a different name (host.docker.internal with Docker).
   const fromContainer = (url) => (localhostAlias ? url.replace(/^(https?:\/\/)(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)/i, `$1${localhostAlias}`) : url);
 
-  let lastLaunchKey = null; // what the last automatic start was meant to work on (see workKey)
+  const launched = new Map(); // ticket id -> { key, slot }: what the last automatic start for it was meant to work on (see workKey)
   let stalled = null; // set when a harness run ended cleanly but nothing moved forward
+  const acknowledged = new Map(); // slot -> the failed run in it that the human has seen and answered by pressing Start
+
+  // --- The harness containers ("slots") ---------------------------------------
+
+  const reachable = () => !['unknown', 'unreachable'].includes(last.state);
+  // Every slot the launcher has. A launcher that knows only one container reports no list: it is the one slot.
+  const slots = () => (!reachable() ? [] : Array.isArray(last.slots) ? last.slots : [{ ...last, slot: 0 }]);
+  const active = (slot) => slot.state === 'running' || slot.state === 'starting';
+  const failed = (slot) => slot.state === 'exited' && slot.exit_code !== 0;
+  const signature = (slot) => `${slot.started_at ?? ''}|${slot.finished_at ?? ''}|${slot.exit_code}`;
+  // A harness that stopped with an error, or that the human stopped, keeps
+  // everything stopped until the human presses Start. This keeps a failing
+  // ticket from being retried (and paid for) in a loop.
+  const holding = (slot) => failed(slot) && acknowledged.get(slot.slot) !== signature(slot);
+  const held = () => slots().some(holding);
+  // How many tickets may be worked on at the same time: the setting, within what the launcher can run.
+  const maxParallel = () => Math.max(1, Math.min(loadConfig().max_parallel, last.max_slots ?? (slots().length || 1)));
+  // The slot the outside world is told about when it asks for "the" harness:
+  // one that is at work, else one that needs attention, else the one that finished last.
+  function focus() {
+    const all = slots();
+    const ended = all.filter((slot) => slot.state === 'exited').sort((a, b) => String(b.finished_at ?? '').localeCompare(String(a.finished_at ?? '')));
+    return all.find((slot) => slot.state === 'running') ?? all.find((slot) => slot.state === 'starting') ?? all.find(holding) ?? ended[0] ?? all[0];
+  }
+
+  // --- The work ---------------------------------------------------------------
 
   const autoStart = () => db.getSetting('harness_auto_start') !== '0';
   // A ticket that waits for another ticket to be Done is not taken.
   const ready = (item) => item.blockers_open.length === 0;
   // How many To Do tickets could be taken now.
   const waiting = () => db.listItems({ status: 'To Do' }).filter(ready).length;
-  // The ticket the harness is in the middle of: In Progress and claimed by the
+  // The tickets the harness is in the middle of: In Progress and claimed by the
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
   // A ticket that waits for the human's answer to a question is set aside until the answer is there.
-  const working = () => (last.agent ? db.listItems({ status: 'In Progress' }).find((item) => item.claimed_by === last.agent && !item.question_at) : undefined);
+  const workers = () => (last.agent ? db.listItems({ status: 'In Progress' }).filter((item) => item.claimed_by === last.agent && !item.question_at) : []);
   // The tickets on which an agent is waiting for the human's answer.
   const questions = () => db.listItems({ status: 'In Progress' }).filter((item) => item.question_at).map((item) => ({ id: item.id, title: item.title, project: item.project }));
   // A ticket is worked on in its own project's folder. It can be worked on if
   // it has a project, or if a repository is pinned on the host for tickets
   // that have none.
   const runnable = (item) => item.project !== '' || Boolean(last.default_repo);
+  // The tickets a harness container is at work on right now (or is being started for).
+  const busy = () => new Set([...db.openRuns().map((run) => run.item_id), ...slots().filter(active).map((slot) => slot.ticket).filter(Boolean)]);
   /**
-   * The next piece of work, across all projects: the ticket the harness is in
-   * the middle of, else the most urgent To Do ticket that has a folder.
+   * The work that could be started now, across all projects, in the order it
+   * should be: first the tickets the harness is in the middle of (their next
+   * step), then the most urgent To Do tickets that have a folder, as many as
+   * there is room for. Tickets a container is working on are left out.
    */
-  function nextWork() {
-    return working() ?? db.listItems({ status: 'To Do', byPriority: true }).find((item) => ready(item) && runnable(item));
+  function queue() {
+    const taken = busy();
+    const underWay = workers();
+    const todo = db.listItems({ status: 'To Do', byPriority: true }).filter((item) => ready(item) && runnable(item));
+    // A To Do ticket whose container is starting has not been claimed yet, but its place is taken.
+    const room = maxParallel() - underWay.length - todo.filter((item) => taken.has(item.id)).length;
+    return [...underWay, ...todo.filter((item) => !taken.has(item.id)).slice(0, Math.max(0, room))].filter((item) => !taken.has(item.id));
   }
-  // Identifies the next piece of work. If a harness run ends cleanly and this
-  // has not changed, that run achieved nothing and must not be repeated blindly.
-  function workKey() {
-    const item = nextWork();
-    if (!item) return null;
-    // The newest comment is part of it, so that a ticket whose question the human has answered counts as new work.
-    return item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`;
+  // Identifies a piece of work. If a harness run ends cleanly and this has not
+  // changed, that run achieved nothing and must not be repeated blindly.
+  // The newest comment is part of it, so that a ticket whose question the human has answered counts as new work.
+  const workKey = (item) => (item.status === 'In Progress' ? `${item.id}:${item.pipeline_step ?? 0}:${item.pipeline_returns}:${db.lastCommentId(item.id)}` : `todo:${item.id}:${item.updated_at}`);
+  /**
+   * Which ticket to start in which slot: the work at the front of the queue,
+   * for as many containers as may still be started, each in a slot that is
+   * free. An automatic start leaves a slot alone for a few seconds after the
+   * last start in it.
+   */
+  function assignments({ manual = false } = {}) {
+    const recording = new Set(db.openRuns().map((run) => run.slot));
+    const free = slots().filter((slot) => !active(slot) && !recording.has(slot.slot) && (manual || now() - (lastStart.get(slot.slot) ?? -Infinity) >= AUTO_START_GAP_MS));
+    const capacity = Math.max(0, maxParallel() - slots().filter(active).length);
+    return queue()
+      .slice(0, Math.min(capacity, free.length))
+      .map((item, index) => ({ item, slot: free[index].slot }));
   }
 
   function loadConfig() {
@@ -905,29 +961,25 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     llm = { url, wanted, ok: found.ok, kind: found.kind, models: found.models, model, vision: Boolean(model) && (found.vision ?? []).includes(model), problem };
   }
 
-  // The harness can be started when none is running and the last one, if any, ended cleanly.
-  const free = () => last.state === 'idle' || (last.state === 'exited' && last.exit_code === 0);
-  // A harness that stopped with an error, or that the human stopped, stays
-  // stopped until the human presses Start. This keeps a failing ticket from
-  // being retried (and paid for) in a loop.
-  const held = () => last.state === 'exited' && last.exit_code !== 0;
   // The project the board shows and new tickets go to: a repository name, or '' for none.
   const currentProject = () => loadConfig().repo;
   // Tickets are waiting, but none of them has a folder to be worked on in.
   const homeless = () =>
-    waiting() > 0 && !nextWork() ? 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.' : null;
+    waiting() > 0 && workers().length === 0 && !db.listItems({ status: 'To Do' }).some((item) => ready(item) && runnable(item))
+      ? 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.'
+      : null;
   // What keeps a free harness from being started: a start the launcher refused,
   // a run that got nowhere, tickets without a project, or a local LLM server
   // that cannot be used right now.
   const missing = () => refusal ?? stalled ?? homeless() ?? llm?.problem ?? null;
 
-  /** The ticket and pipeline step the harness is on, for display. */
-  function workingView() {
-    const current = working();
-    if (!current) return null;
-    const { steps } = loadPipeline(db, current.project);
-    const step = current.pipeline_step ?? 0;
-    return { id: current.id, title: current.title, project: current.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: current.pipeline_returns };
+  /** A ticket the harness is in the middle of, with its pipeline step, for display. */
+  function workerView(item) {
+    const { steps } = loadPipeline(db, item.project);
+    const step = item.pipeline_step ?? 0;
+    const run = db.openRuns().find((entry) => entry.item_id === item.id);
+    // slot: the harness container that is at work on it right now, or null between two steps.
+    return { id: item.id, title: item.title, project: item.project, step, steps: steps.length, step_name: steps[step]?.name ?? null, returns: item.pipeline_returns, slot: run ? run.slot : null };
   }
   // The steps of the project the board shows, which is whose cards carry the step badge.
   const pipelineView = () => loadPipeline(db, currentProject()).steps.map((step) => ({ name: step.name, kind: step.kind }));
@@ -936,17 +988,25 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   function view() {
     if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions() };
-    const blocked = free() ? missing() : null;
+    // What is said about "the" harness is said about one of its containers; the launcher's list is not passed on.
+    const { slots: all, max_slots: maxSlots, ...shared } = last;
+    const { slot: shown, ticket, ...state } = focus() ?? {};
+    const blocked = reachable() && !slots().some(active) && !held() ? missing() : null;
+    const working = workers().map(workerView);
     return {
       configured: true,
       auto_start: autoStart(),
       held: held(),
       todo: waiting(),
-      ...last,
+      ...shared,
+      ...state,
       ...(blocked ? { state: 'needs_config', detail: blocked } : {}),
       project: currentProject(),
       llm: llmView(),
-      working: workingView(),
+      max_parallel: loadConfig().max_parallel,
+      // The ticket the harness is on. With several at a time: the one a container is running for, and all of them under `workers`.
+      working: working.find((entry) => entry.slot !== null) ?? working[0] ?? null,
+      workers: working,
       pipeline: pipelineView(),
       questions: questions(),
     };
@@ -962,11 +1022,13 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     } catch (err) {
       last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
     }
+    // A slot that no longer shows a failed run has nothing left to acknowledge.
+    for (const slot of slots()) if (!failed(slot)) acknowledged.delete(slot.slot);
   }
 
-  /** Notes that a harness container was started for `item`: one row per run, completed by recordRun. */
-  function openRun(item) {
-    if (db.openRun()) return; // a container that is running already has its row
+  /** Notes that a harness container was started for `item` in `slot`: one row per run, completed by recordRuns. */
+  function openRun(item, slot) {
+    if (db.openRuns().some((run) => run.item_id === item.id)) return; // a container that is running already has its row
     const { steps } = loadPipeline(db, item.project);
     const underWay = item.status === 'In Progress';
     const step = underWay ? (item.pipeline_step ?? 0) : Math.min(item.resume_step ?? 0, steps.length - 1);
@@ -980,20 +1042,21 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       // Who does this run: the harness's agent name, and the model it is given.
       agent: last.agent ?? '',
       model: llm?.model ?? configFor(item.project).model,
+      slot,
       started_at: new Date(now()).toISOString(),
     });
   }
 
   /**
-   * How the run that just ended turned out. A stop or an error says so
-   * itself. Otherwise it is what the agent reported during the run (noted by
-   * the step, question and review routes); only if it reported nothing is the
-   * run judged by where its ticket stands now.
+   * How the run that just ended in `slot` turned out. A stop or an error says
+   * so itself. Otherwise it is what the agent reported during the run (noted
+   * by the step, question and review routes); only if it reported nothing is
+   * the run judged by where its ticket stands now.
    */
-  function runOutcome(run, item) {
-    if (last.state !== 'exited') return 'failed'; // the container never came up
-    if (last.stopped) return 'stopped';
-    if (last.exit_code !== 0) return 'failed';
+  function runOutcome(run, item, slot) {
+    if (slot?.state !== 'exited') return 'failed'; // the container never came up
+    if (slot.stopped) return 'stopped';
+    if (slot.exit_code !== 0) return 'failed';
     if (run.outcome) return run.outcome;
     if (!item || item.status !== 'In Progress') return item?.status === 'Review' ? 'done' : 'gone';
     if (item.question_at) return 'question';
@@ -1003,72 +1066,84 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   }
 
   /**
-   * Once the container of the open run has ended: stores how it ended and
-   * what it printed. This has to happen before the next container is started,
-   * because starting one removes the previous container and its output.
+   * For every run whose container has ended: stores how it ended and what it
+   * printed. This has to happen before the next container is started in that
+   * slot, because starting one removes the previous container and its output.
    */
-  async function recordRun() {
-    const run = db.openRun();
-    if (!run || !['exited', 'idle'].includes(last.state)) return;
-    let log = last.detail ? `The harness could not be started: ${last.detail}` : null;
-    if (last.state === 'exited') {
-      try {
-        log = (await launcher.logs(RUN_LOG_LINES)).slice(-RUN_LOG_CHARS);
-      } catch {
-        // The run is recorded without its output.
+  async function recordRuns() {
+    if (!reachable()) return;
+    for (const run of db.openRuns()) {
+      const slot = slots().find((entry) => entry.slot === run.slot);
+      if (slot && !['exited', 'idle'].includes(slot.state)) continue; // still at work
+      let log = slot?.detail ? `The harness could not be started: ${slot.detail}` : null;
+      if (slot?.state === 'exited') {
+        try {
+          log = (await launcher.logs(RUN_LOG_LINES, slot.slot)).slice(-RUN_LOG_CHARS);
+        } catch {
+          // The run is recorded without its output.
+        }
       }
+      const finished = Date.parse(slot?.finished_at ?? '');
+      const ended = Number.isNaN(finished) || finished < Date.parse(run.started_at) ? now() : finished;
+      db.finishRun(run.id, {
+        ended_at: new Date(ended).toISOString(),
+        exit_code: slot?.state === 'exited' ? slot.exit_code : null,
+        outcome: runOutcome(run, db.getItem(run.item_id), slot),
+        log,
+      });
     }
-    const finished = Date.parse(last.finished_at ?? '');
-    const ended = Number.isNaN(finished) || finished < Date.parse(run.started_at) ? now() : finished;
-    db.finishRun(run.id, {
-      ended_at: new Date(ended).toISOString(),
-      exit_code: last.state === 'exited' ? last.exit_code : null,
-      outcome: runOutcome(run, db.getItem(run.item_id)),
-      log,
-    });
   }
 
-  /** Starts a harness container for one ticket, in that ticket's project folder. */
-  async function launch(item) {
+  /** Starts a harness container for one ticket, in that ticket's project folder, in the slot given. */
+  async function launch(item, slot) {
     const config = configFor(item.project);
-    lastAutoStart = now();
+    lastStart.set(slot, now());
+    acknowledged.delete(slot);
     try {
       const env = { ...harnessEnv(config), ...llmEnv(llm, fromContainer(config.llm_url), config.variables), ...imageEnv(config.images, llm), HARNESS_TICKET: String(item.id) };
-      last = await launcher.start({ agentToken: token, repo: item.project || undefined, env });
+      last = await launcher.start({ agentToken: token, repo: item.project || undefined, env, slot });
       refusal = null;
-      openRun(item);
+      openRun(item, slot);
     } catch (err) {
       if (err.refused) refusal = err.message;
       else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
     }
   }
 
+  /** Starts the harness for each of `planned` ({ item, slot }), until the launcher refuses or cannot be reached. */
+  async function launchAll(planned, { remember }) {
+    for (const { item, slot } of planned) {
+      if (remember) launched.set(item.id, { key: workKey(item), slot });
+      await launch(item, slot);
+      if (refusal || !reachable()) break;
+    }
+  }
+
   async function tick() {
     if (!launcher) return view();
     await refresh();
-    await recordRun();
+    await recordRuns();
     await checkLlm();
-    // Work to do: a ticket in To Do (of any project), or the next pipeline step of the ticket the harness is on.
-    const key = workKey();
-    if (free() && !missing() && autoStart() && key && now() - lastAutoStart >= AUTO_START_GAP_MS) {
-      if (key === lastLaunchKey && (last.state === 'exited' || last.detail)) {
+    // Work to do: tickets in To Do (of any project), or the next pipeline step of a ticket the harness is on.
+    const planned = reachable() && !held() && !missing() && autoStart() ? assignments() : [];
+    if (planned.length === 0) return view();
+    for (const { item } of planned) {
+      const before = launched.get(item.id);
+      const then = before?.key === workKey(item) ? slots().find((slot) => slot.slot === before.slot) : null;
+      if (then && (then.state === 'exited' || then.detail)) {
         // The previous start was for exactly this work and nothing advanced:
         // either the run ended without an error but did nothing, or the
         // container could not be started at all. Repeating it would loop.
         stalled =
-          last.state === 'exited'
+          then.state === 'exited'
             ? 'The last harness run ended without making progress on its ticket. Check the Log, then press Start to try again.'
-            : `The harness could not be started: ${last.detail} Fix the cause, then press Start.`;
+            : `The harness could not be started: ${then.detail} Fix the cause, then press Start.`;
         return view();
       }
-      // About to spend a model run on it: make sure the local LLM is really there right now.
-      await checkLlm({ force: true });
-      const item = nextWork();
-      if (!missing() && item) {
-        lastLaunchKey = key;
-        await launch(item);
-      }
     }
+    // About to spend a model run on it: make sure the local LLM is really there right now.
+    await checkLlm({ force: true });
+    if (!missing()) await launchAll(assignments(), { remember: true });
     return view();
   }
 
@@ -1076,17 +1151,19 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     assertConfigured();
     refusal = null;
     stalled = null;
-    lastLaunchKey = null;
+    launched.clear();
     await refresh();
-    await recordRun();
-    if (last.state !== 'unreachable') {
+    await recordRuns();
+    if (reachable()) {
       await checkLlm({ force: true });
       if (llm?.problem) throw new HttpError(409, llm.problem);
-      if (free() && missing()) throw new HttpError(409, missing());
-      const item = nextWork();
-      if (!item) throw new HttpError(409, 'There is no ticket to work on: nothing is in To Do, and no ticket is part-way through the pipeline.');
-      // A harness that is already running is left alone by the launcher; otherwise this starts one.
-      await launch(item);
+      const atWork = slots().some(active);
+      if (!atWork && !held() && missing()) throw new HttpError(409, missing());
+      if (!atWork && queue().length === 0) throw new HttpError(409, 'There is no ticket to work on: nothing is in To Do, and no ticket is part-way through the pipeline.');
+      // Pressing Start is the human's answer to every harness that stopped: they are no reason to hold back any more.
+      for (const slot of slots()) if (failed(slot)) acknowledged.set(slot.slot, signature(slot));
+      // Harness containers that are running are left alone; this starts what there is room for beside them.
+      await launchAll(assignments({ manual: true }), { remember: false });
     }
     if (last.state === 'unreachable') throw new HttpError(502, last.detail);
     if (refusal) throw new HttpError(409, refusal);
@@ -1100,14 +1177,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     } catch (err) {
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
     }
-    await recordRun();
+    await recordRuns();
     return view();
   }
 
-  async function logs(tail) {
+  /** What a harness container printed: the one in `slot`, or the one the status line is about. */
+  async function logs(tail, slot = focus()?.slot ?? 0) {
     assertConfigured();
     try {
-      return await launcher.logs(tail);
+      return await launcher.logs(tail, slot);
     } catch (err) {
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
     }
@@ -1132,6 +1210,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     assertConfigured();
     const config = loadConfig();
     const { repos, projects_dir, default_repo } = await available();
+    if (!reachable()) await refresh(); // the launcher says how many harness containers it can run
     await checkLlm({ force: true });
     return {
       repo: config.repo,
@@ -1143,6 +1222,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       read_files: config.read_files,
       aider_args: config.aider_args,
       timeout_minutes: config.timeout_minutes,
+      max_parallel: config.max_parallel,
+      max_parallel_limit: last.max_slots ?? 1, // how many harness containers the launcher runs at most
       merge_on_done: config.merge_on_done,
       images: config.images,
       variables: Object.keys(config.variables)
@@ -1186,7 +1267,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     assertConfigured();
     await available(); // 502 if the launcher cannot be reached
     const known = (await projects()).projects.map((project) => project.name);
-    db.setSetting('harness_config', JSON.stringify(mergeHarnessConfig(loadConfig(), body, { repos: known })));
+    if (body.max_parallel !== undefined && !reachable()) await refresh(); // the launcher says how many it can run
+    db.setSetting('harness_config', JSON.stringify(mergeHarnessConfig(loadConfig(), body, { repos: known, slots: last.max_slots ?? 1 })));
     refusal = null;
     return getConfig();
   }
@@ -1587,7 +1669,10 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   app.get('/api/harness/logs', async (req, res) => {
     const tail = req.query.tail === undefined ? 200 : Number(req.query.tail);
     if (!Number.isInteger(tail) || tail < 1 || tail > 5000) throw new HttpError(422, 'tail must be an integer between 1 and 5000');
-    res.type('text/plain').send(await harness.logs(tail));
+    // slot: which of the harness containers, when several run side by side (see `workers` in GET /api/harness).
+    const slot = req.query.slot === undefined ? undefined : Number(req.query.slot);
+    if (slot !== undefined && (!Number.isInteger(slot) || slot < 0 || slot > 63)) throw new HttpError(422, 'slot must be the number of a harness container (0 = the first)');
+    res.type('text/plain').send(await harness.logs(tail, slot));
   });
 
   // --- Agent endpoints (bearer token) -----------------------------------------

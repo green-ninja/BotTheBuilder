@@ -236,6 +236,23 @@ def checkout_ticket_branch(branch):
     return existing
 
 
+def push_branch(branch):
+    """Hands the ticket's branch to the mounted repository.
+
+    Other harness containers may be pushing their own tickets' branches into
+    the same repository at this moment, and git then finds it locked for an
+    instant. That passes, so the push is tried a few times.
+    """
+    for attempt in range(4):
+        pushed = subprocess.run(["git", "push", "--quiet", "origin", branch], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if pushed.returncode == 0:
+            return
+        if attempt < 3 and re.search(r"lock|another git process", pushed.stdout, flags=re.IGNORECASE):
+            time.sleep(2 * (attempt + 1))
+            continue
+        raise TicketFailed("git push origin %s failed:\n%s" % (branch, pushed.stdout.strip()))
+
+
 def merge_base(branch):
     """Brings the ticket's branch up to date with the base branch, which may have moved on since the ticket was started.
 
@@ -711,7 +728,7 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
                     note += " That gave conflicts in %s, which were resolved in this step." % ", ".join("`%s`" % path for path in conflicts)
                 result = "%s\n\n%s" % (note, result)
             if git("rev-parse", "HEAD") != start:
-                git("push", "--quiet", "origin", branch)
+                push_branch(branch)
             if send_back:
                 # The reason for sending back is what the model wrote; that is what the previous step needs to read.
                 result = "%s\n\n%s" % (answer[-6000:], result if commits else "No code was changed in this step.")

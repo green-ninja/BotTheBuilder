@@ -62,7 +62,7 @@ db.js                 SQLite schema, queries, atomic state changes
 openapi.json          hand-maintained API description (served at /openapi.json)
 AGENT_API.md          instructions for the agent (served at /api/agent/instructions)
 public/               static UI: index.html, app.js, filters.js, style.css, docs.html (/docs)
-launcher.js           sidecar that holds the Docker socket; starts/stops the one harness container
+launcher.js           sidecar that holds the Docker socket; starts/stops the harness containers
 harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
 scripts/codemap.js    npm run codemap
 test/server.test.js   npm test
@@ -90,7 +90,8 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
 - The launcher treats its callers as untrusted, because the board's API has no
   login and agent containers can reach it. A caller may supply the agent
   token, a repository name from `listRepos`, the name of a new repository to
-  create, a ticket number and base branch for a merge, and environment
+  create, a ticket number and base branch for a merge, the number of the slot
+  a harness container is started in (within `HARNESS_MAX_PARALLEL`), and environment
   variables that pass `callerEnv`. Never let a caller supply a host path, an image, a
   command, a user or a network; those are host-side settings in `.env`.
 - Never return stored credentials from any route.

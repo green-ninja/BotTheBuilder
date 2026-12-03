@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS runs (
   returns    INTEGER NOT NULL DEFAULT 0,
   agent      TEXT    NOT NULL DEFAULT '',
   model      TEXT    NOT NULL DEFAULT '',
+  slot       INTEGER NOT NULL DEFAULT 0,
   started_at TEXT    NOT NULL,
   ended_at   TEXT,
   exit_code  INTEGER,
@@ -186,6 +187,11 @@ function migrate(db) {
   if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'agent')) {
     db.exec("ALTER TABLE runs ADD COLUMN agent TEXT NOT NULL DEFAULT ''");
     db.exec("ALTER TABLE runs ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+  }
+
+  // 1.25: which of the harness containers that run side by side a run was done in
+  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'slot')) {
+    db.exec('ALTER TABLE runs ADD COLUMN slot INTEGER NOT NULL DEFAULT 0');
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -635,7 +641,7 @@ export function openDb(path = './data.db') {
     const seconds = run.ended_at ? Math.max(0, Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 1000)) : null;
     return { ...run, seconds, has_log: has_log === 1 };
   }
-  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, agent, model, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
+  const RUN_COLUMNS = 'id, item_id, project, step, step_name, step_kind, returns, agent, model, slot, started_at, ended_at, exit_code, outcome, log IS NOT NULL AS has_log';
 
   /** The harness runs of an item, oldest first, without their output. */
   function listRuns(itemId) {
@@ -652,10 +658,10 @@ export function openDb(path = './data.db') {
   }
 
   /** Notes that a harness container was started for an item. `returns` is the item's send-back count at that moment. */
-  function startRun({ item_id, project, step, step_name, step_kind, returns, agent = '', model = '', started_at }) {
+  function startRun({ item_id, project, step, step_name, step_kind, returns, agent = '', model = '', slot = 0, started_at }) {
     const { lastInsertRowid } = q(
-      'INSERT INTO runs (item_id, project, step, step_name, step_kind, returns, agent, model, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(item_id, project, step, step_name, step_kind, returns, agent, model, started_at);
+      'INSERT INTO runs (item_id, project, step, step_name, step_kind, returns, agent, model, slot, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(item_id, project, step, step_name, step_kind, returns, agent, model, slot, started_at);
     return Number(lastInsertRowid);
   }
 
@@ -669,10 +675,9 @@ export function openDb(path = './data.db') {
     q('UPDATE runs SET outcome = ? WHERE item_id = ? AND ended_at IS NULL').run(outcome, itemId);
   }
 
-  /** The run that has not ended yet, if any (there is one harness container at a time). */
-  function openRun() {
-    const row = q('SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').get();
-    return row ? { ...row } : undefined;
+  /** The runs that have not ended yet, oldest first: one per harness container that is at work. */
+  function openRuns() {
+    return q('SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id').all().map((row) => ({ ...row }));
   }
 
   /** Stores how a run ended and what it printed. Output older than the newest RUN_LOGS_KEPT runs is dropped. */
@@ -805,7 +810,7 @@ export function openDb(path = './data.db') {
     listEndedRuns,
     startRun,
     noteRunOutcome,
-    openRun,
+    openRuns,
     finishRun,
     getRunLog,
     listSuggestions,

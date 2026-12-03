@@ -3,6 +3,56 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Several tickets can be worked on at the same time
+
+Requested directly by the human, so there is no ticket id: "Implement all of
+the suggestions one by one. Regarding number 1 parallel tickets - make sure
+that this is a controlable setting. So default is one, but user can adjust
+it". First of the suggestions.
+
+What changed:
+
+- New harness setting `max_parallel` ("Tickets worked on at the same time"),
+  1 by default. With a higher number that many tickets are under way at once,
+  each in a harness container of its own, on its own branch and in its own
+  clone. Tickets under way keep precedence over new ones.
+- The launcher runs up to `HARNESS_MAX_PARALLEL` harness containers (new, in
+  `.env`; default 8, at most 16), each in a numbered slot with a fixed name:
+  `botthebuilder-harness`, `botthebuilder-harness-2`, ... `POST /start` takes
+  `slot`, `GET /logs` takes `slot`, `POST /stop` stops all, and `GET /status`
+  lists every slot under `slots`. It refuses a slot outside the range and a
+  ticket that another running container is working on.
+- `GET` and `PATCH /api/harness/config` carry `max_parallel`; the answer also
+  has `max_parallel_limit`. `GET /api/harness` has `max_parallel` and
+  `workers` (every ticket under way, with the `slot` of the container at work
+  on it); `working` has `slot` too. `GET /api/harness/logs` takes `slot`.
+  Harness runs have `slot`.
+- If one container stops with an error, the others finish their step and
+  nothing new is started until Start is pressed; Start then retries the failed
+  step and goes on with the rest.
+- UI: the field in the Settings dialog; the Harness box names every ticket
+  being worked on; the Log dialog offers a choice when several are at work.
+- `harness.py` tries a push again when another container holds the
+  repository's lock for a moment.
+- Existing databases get the new column `runs.slot` on startup.
+- API version is now 1.25.0.
+
+Files touched:
+
+- `launcher.js` (`containerName`, `readConfig`, `harnessSpec`, `slotStatus`,
+  `assertSlot`, `status`, `launch`, `start`, `stop`, `logs`, `handle`),
+  `server.js` (`createHarnessControl`: `slots`, `maxParallel`, `focus`,
+  `workers`, `busy`, `queue`, `assignments`, `recordRuns`, `launchAll`,
+  `tick`, `start`, `view`; `mergeHarnessConfig`, `launcherClient`, the logs
+  route), `db.js` (`runs.slot`, `migrate`, `startRun`, `openRuns`),
+  `harness.py` (`push_branch`)
+- `public/index.html`, `public/app.js` (`describeHarness`, `renderHarness`,
+  `renderSettings`, `showHarnessLog`)
+- `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+  `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-11-30 · (no ticket id) Tickets have an assignee
 
 Requested directly by the human, so there is no ticket id: "I want to

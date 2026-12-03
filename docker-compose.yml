@@ -55,8 +55,10 @@ services:
       - no-new-privileges:true
 
   # The only container with access to the Docker socket. It starts, stops and
-  # inspects exactly one container, the Aider harness `botthebuilder-harness`, and takes
-  # requests only from botthebuilder over control-net. It publishes no port.
+  # inspects the Aider harness containers (`botthebuilder-harness`, and
+  # `botthebuilder-harness-2` and so on when several tickets are worked on at a
+  # time), and takes requests only from botthebuilder over control-net. It
+  # publishes no port.
   harness-launcher:
     image: botthebuilder:local
     command: ["node", "launcher.js"]
@@ -76,6 +78,9 @@ services:
       # The image built by the harness-image service above, unless .env names another.
       HARNESS_IMAGE: ${HARNESS_IMAGE:-botthebuilder-harness:local}
       HARNESS_NETWORK: agent-net
+      # The most harness containers that may run side by side. How many tickets
+      # are really worked on at a time is set in the board (default: one).
+      HARNESS_MAX_PARALLEL: ${HARNESS_MAX_PARALLEL:-8}
       BOTTHEBUILDER_URL: http://botthebuilder:8000
       AGENT_NAME: ${AGENT_NAME:-aider}
     volumes:

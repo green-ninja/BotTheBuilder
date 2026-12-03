@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.24.0",
+    "version": "1.25.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -12,7 +12,7 @@
   "tags": [
     { "name": "System", "description": "Health check and API documentation. No auth." },
     { "name": "Items (human)", "description": "Used by the board UI. No auth. The human is the admin of the board." },
-    { "name": "Harness", "description": "Used by the board UI to watch and control the single Aider harness container. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
+    { "name": "Harness", "description": "Used by the board UI to watch and control the Aider harness: one container at a time by default, several side by side if the setting `max_parallel` allows it. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
     { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
   ],
   "paths": {
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.24.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.25.0" }, "paths": {} } } }
           }
         }
       }
@@ -586,7 +586,7 @@
       "get": {
         "tags": ["Harness"],
         "summary": "Harness status",
-        "description": "What the Aider harness is doing, as last seen by the supervisor (refreshed every 3 seconds).\n\nWith auto_start on, the supervisor starts the harness by itself when To Do holds at least one ticket that is not archived, in any project, and no harness is running. It takes the most urgent such ticket and starts the harness in that ticket's project folder. There is never more than one harness container. Each container does one pipeline step of one ticket and exits (state exited, exit_code 0); the supervisor then starts a brand-new container for the ticket's next step, or for the next ticket, so no files or model conversation carry over from one step to the next. A ticket that is part-way through the pipeline (`working`) counts as work to continue even when To Do is empty.\n\nThe model and credentials are set with PATCH /api/harness/config. Tickets without a project have no folder to be worked on in (unless a repository is pinned in the host's .env); if only such tickets wait, the state is needs_config.\n\nIf the harness ends with an error, or is stopped with POST /api/harness/stop, `held` is true and it is not started automatically again until POST /api/harness/start.",
+        "description": "What the Aider harness is doing, as last seen by the supervisor (refreshed every 3 seconds).\n\nWith auto_start on, the supervisor starts the harness by itself when To Do holds at least one ticket that is not archived, in any project, and there is room for it. It takes the most urgent such ticket and starts a harness container in that ticket's project folder. By default one ticket is worked on at a time, so there is one harness container; the setting `max_parallel` (PATCH /api/harness/config) allows several tickets at a time, each in a container of its own, listed under `workers`. The fields that describe a container (state, exit_code, started_at, ...) then describe one of them: one that is running, else one that stopped with an error, else the one that finished last. Each container does one pipeline step of one ticket and exits (state exited, exit_code 0); the supervisor then starts a brand-new container for the ticket's next step, or for the next ticket, so no files or model conversation carry over from one step to the next. A ticket that is part-way through the pipeline (`working`) counts as work to continue even when To Do is empty.\n\nThe model and credentials are set with PATCH /api/harness/config. Tickets without a project have no folder to be worked on in (unless a repository is pinned in the host's .env); if only such tickets wait, the state is needs_config.\n\nIf the harness ends with an error, or is stopped with POST /api/harness/stop, `held` is true and it is not started automatically again until POST /api/harness/start.",
         "responses": {
           "200": {
             "description": "The harness status",
@@ -608,7 +608,7 @@
       "post": {
         "tags": ["Harness"],
         "summary": "Start the harness",
-        "description": "Starts a harness container now, for one pipeline step, and clears `held`. Does nothing if one is already running or starting, so there is never a second harness. The container first takes a ticket an earlier harness left In Progress, otherwise the next To Do ticket; if there is none it exits again at once. No request body. The start happens in the background: the answer usually says `starting` (which can last minutes the first time, while the image is pulled).",
+        "description": "Starts the harness now and clears `held`: a container for one pipeline step of every ticket there is room for (one ticket by default, up to `max_parallel`). Containers that are already running are left alone. Tickets that are part-way through the pipeline come first, then the most urgent To Do tickets; if there is nothing to work on and nothing running, the answer is 409. No request body. The start happens in the background: the answer usually says `starting` (which can last minutes the first time, while the image is pulled).",
         "responses": {
           "200": {
             "description": "The harness status after the request",
@@ -876,9 +876,10 @@
       "get": {
         "tags": ["Harness"],
         "summary": "Harness log",
-        "description": "The last lines the current or most recent harness container printed: the harness's own progress lines and Aider's output for its one pipeline step. Empty if no harness container exists. The log of a finished container stays available until the next one starts.",
+        "description": "The last lines a harness container printed: the harness's own progress lines and Aider's output for its one pipeline step. Empty if that container does not exist. The log of a finished container stays available until the next one starts in its place. When several tickets are worked on at a time there are several containers; `slot` chooses one.",
         "parameters": [
-          { "name": "tail", "in": "query", "required": false, "description": "How many lines from the end, 1 to 5000. Default 200.", "schema": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 200 }, "example": 200 }
+          { "name": "tail", "in": "query", "required": false, "description": "How many lines from the end, 1 to 5000. Default 200.", "schema": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 200 }, "example": 200 },
+          { "name": "slot", "in": "query", "required": false, "description": "Which harness container: the `slot` of an entry of `workers` in GET /api/harness (0 = the first). Default: the container the status is about.", "schema": { "type": "integer", "minimum": 0 }, "example": 0 }
         ],
         "responses": {
           "200": {
@@ -1445,7 +1446,9 @@
           "repo": { "type": ["string", "null"], "description": "Path on the host that is mounted in the current or last harness container" },
           "llm": { "oneOf": [{ "$ref": "#/components/schemas/HarnessLlm" }, { "type": "null" }], "description": "The local LLM server as last detected (refreshed at least every 15 seconds while one is configured); null if none is configured" },
           "questions": { "type": "array", "description": "The In Progress tickets on which an agent is waiting for the human's answer to a question, in all projects. They are not worked on until answered", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" } } } },
-          "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name and returns (how often it was sent back a step); null if none", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" } } },
+          "working": { "type": ["object", "null"], "description": "The ticket the harness is in the middle of (In Progress and claimed by the harness): id, title, project (whose folder it is worked on in), step (index), steps (total), step_name, returns (how often it was sent back a step) and slot (the harness container at work on it, null between two steps); null if none. With several tickets at a time this is one of them, see `workers`", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "step": { "type": "integer" }, "steps": { "type": "integer" }, "step_name": { "type": ["string", "null"] }, "returns": { "type": "integer" }, "slot": { "type": ["integer", "null"] } } },
+          "workers": { "type": "array", "description": "Every ticket the harness is in the middle of, each with the same fields as `working`. More than one only if `max_parallel` is above 1", "items": { "type": "object" } },
+          "max_parallel": { "type": "integer", "description": "How many tickets the harness works on at the same time (the setting; default 1)" },
           "pipeline": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "type": "string" } } }, "description": "Names and kinds of the pipeline steps that apply to the current project (its own pipeline if it has one, else the shared one), in order" },
           "project": { "type": "string", "description": "Name of the current project (what the board shows); empty if none" },
           "default_repo": { "type": ["string", "null"], "description": "Repository pinned in the host's .env (HARNESS_REPO), if any" },
@@ -1501,7 +1504,7 @@
       "HarnessConfig": {
         "type": "object",
         "description": "The harness settings and the choices on offer.",
-        "required": ["repo", "llm_url", "llm_model", "llm", "model", "base_branch", "read_files", "aider_args", "timeout_minutes", "merge_on_done", "variables", "repos", "projects_dir", "default_repo", "env_names"],
+        "required": ["repo", "llm_url", "llm_model", "llm", "model", "base_branch", "read_files", "aider_args", "timeout_minutes", "max_parallel", "max_parallel_limit", "merge_on_done", "variables", "repos", "projects_dir", "default_repo", "env_names"],
         "properties": {
           "repo": { "type": "string", "description": "Name of the current project: the one the board shows and new items go into; empty if none is chosen" },
           "llm_url": { "type": "string", "description": "Address of a local LLM server (llama.cpp, Ollama, LM Studio or anything OpenAI-compatible), as typed by the human, for example http://localhost:8080. While set, Aider uses a model of that server and `model` is ignored. Empty: not used" },
@@ -1512,6 +1515,8 @@
           "read_files": { "type": "string", "description": "Comma-separated files given to Aider as read-only context, if they exist in the repository" },
           "aider_args": { "type": "string", "description": "Extra command-line arguments for Aider" },
           "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets the harness works on at the same time, each in a harness container of its own. Default 1: one ticket after the other" },
+          "max_parallel_limit": { "type": "integer", "description": "The highest value max_parallel can take here: how many harness containers the launcher runs at most (HARNESS_MAX_PARALLEL in .env, default 8)" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether the images attached to a ticket are given to the model. auto: to a hosted model (Aider leaves them out if the model does not accept images) and to a local model that the LLM server reports as accepting images (`llm.vision`). on: also to a local model the server does not report as such. off: never. Videos are never passed on" },
           "merge_on_done": { "type": "boolean", "description": "Whether moving an item to Done merges its branch into the base branch. Default true" },
           "variables": { "type": "array", "items": { "$ref": "#/components/schemas/HarnessVariable" }, "description": "Environment variables stored for Aider, sorted by name" },
@@ -1583,7 +1588,7 @@
       "Run": {
         "type": "object",
         "description": "One run of the harness for an item: one container, which does one pipeline step.",
-        "required": ["id", "item_id", "project", "step", "step_name", "step_kind", "agent", "model", "started_at", "ended_at", "seconds", "exit_code", "outcome", "has_log"],
+        "required": ["id", "item_id", "project", "step", "step_name", "step_kind", "agent", "model", "slot", "started_at", "ended_at", "seconds", "exit_code", "outcome", "has_log"],
         "properties": {
           "id": { "type": "integer" },
           "item_id": { "type": "integer" },
@@ -1593,6 +1598,7 @@
           "step_kind": { "type": "string", "description": "analyse, code or test" },
           "agent": { "type": "string", "description": "Name of the agent that did the run (the harness's AGENT_NAME). Empty for runs recorded before version 1.24" },
           "model": { "type": "string", "description": "The model the run was given: the local server's model, else the model from the settings. Empty if it comes from the host's .env, or was not recorded" },
+          "slot": { "type": "integer", "description": "Which of the harness containers did the run: 0 is the first (botthebuilder-harness), 1 the second (botthebuilder-harness-2) and so on. Always 0 unless several tickets are worked on at a time" },
           "started_at": { "type": "string", "format": "date-time" },
           "ended_at": { "type": ["string", "null"], "format": "date-time", "description": "null while the run is still going" },
           "seconds": { "type": ["integer", "null"], "description": "How long it ran; null while it is still going" },
@@ -1684,6 +1690,7 @@
           "read_files": { "type": "string", "maxLength": 1000, "description": "Comma-separated paths" },
           "aider_args": { "type": "string", "maxLength": 2000, "description": "One line of extra arguments" },
           "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "max_parallel": { "type": "integer", "minimum": 1, "description": "How many tickets to work on at the same time; at most max_parallel_limit (422 otherwise). Lowering it stops nothing that is running" },
           "images": { "type": "string", "enum": ["auto", "on", "off"], "description": "Whether attached images are given to the model; see the same field in the answer" },
           "merge_on_done": { "type": "boolean", "description": "Merge an item's branch into the base branch when it is moved to Done" },
           "variables": { "type": "object", "additionalProperties": { "type": ["string", "null"] }, "description": "NAME: value to add or replace, NAME: null to remove. At most 30 variables are stored" }
@@ -1958,6 +1965,8 @@
           "read_files": "docs/CONVENTIONS.md",
           "aider_args": "",
           "timeout_minutes": 60,
+          "max_parallel": 1,
+          "max_parallel_limit": 8,
           "merge_on_done": true,
           "images": "auto",
           "variables": [],

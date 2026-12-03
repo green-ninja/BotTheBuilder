@@ -870,9 +870,15 @@ function describeHarness(harness) {
   }
   const tone = { running: 'ok', starting: 'ok', unreachable: 'error', needs_config: 'warn' }[harness.state] ?? '';
   const work = harness.working;
+  // A ticket of another project than the one on screen is not on this board: say where it is.
+  const where = (ticket) => (ticket.project && ticket.project !== harness.project ? ` (in ${ticket.project})` : '');
+  // Several tickets at a time: name each one a harness container is at work on, with its step.
+  const atWork = (harness.workers ?? []).filter((ticket) => ticket.slot !== null);
+  if (harness.state === 'running' && atWork.length > 1) {
+    return { label: `running · ${atWork.map((ticket) => `#${ticket.id}${where(ticket)} step ${Math.min(ticket.step + 1, ticket.steps)}/${ticket.steps}`).join(', ')}`, tone };
+  }
   if (harness.state === 'running' && work) {
-    // A ticket of another project than the one on screen is not on this board: say where it is.
-    const elsewhere = work.project && work.project !== harness.project ? ` (in ${work.project})` : '';
+    const elsewhere = where(work);
     return { label: `running · #${work.id}${elsewhere} step ${Math.min(work.step + 1, work.steps)}/${work.steps}${work.step_name ? `: ${work.step_name}` : ''}`, tone };
   }
   return { label: HARNESS_LABELS[harness.state] ?? harness.state, tone };
@@ -960,7 +966,8 @@ function renderHarness(harness) {
   state.title = [
     harness.detail,
     harness.held ? 'It will not start by itself again until you press Start.' : '',
-    harness.working?.project ? `Working in the project: ${harness.working.project}` : '',
+    ...(harness.workers ?? []).map((ticket) => `#${ticket.id} ${ticket.title}${ticket.project ? ` (project ${ticket.project})` : ''}: step ${Math.min(ticket.step + 1, ticket.steps)}/${ticket.steps}${ticket.step_name ? `, ${ticket.step_name}` : ''}${ticket.slot === null ? ', between two steps' : ''}`),
+    harness.max_parallel > 1 ? `Up to ${harness.max_parallel} tickets are worked on at the same time.` : '',
     harness.llm?.model ? `Model: ${harness.llm.model} (local server at ${harness.llm.url})` : '',
   ]
     .filter(Boolean)
@@ -1215,6 +1222,11 @@ function renderSettings(config, { full }) {
     : 'No projects folder is available to the launcher, so tickets have no folder to be worked on in. See the README.';
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
+  if (full) settingsForm.elements.max_parallel.value = config.max_parallel;
+  settingsForm.elements.max_parallel.max = config.max_parallel_limit;
+  $('#settings-parallel-hint').textContent =
+    `1 means one ticket after the other. With more, each ticket gets a harness container of its own and they run side by side, up to ${config.max_parallel_limit} here ` +
+    '(HARNESS_MAX_PARALLEL in .env). Every one of them uses your model at the same time: a local LLM server has to be able to serve that many requests at once, and a hosted model is billed for each.';
   if (full) settingsForm.elements.images.value = config.images;
   // What "automatic" amounts to with the model in use right now.
   $('#settings-images-status').textContent = !config.llm
@@ -1313,6 +1325,7 @@ let logSource = null;
 /** Shows the stored output of one earlier harness run of a ticket. */
 async function showRunLog(itemId, run) {
   logSource = { itemId, run };
+  $('#logs-slot-field').hidden = true;
   const dialog = $('#logs-dialog');
   if (!dialog.open) dialog.showModal();
   $('#logs-heading').textContent = `Log of #${itemId}, ${runTitle(run)}`;
@@ -1335,7 +1348,15 @@ async function showHarnessLog() {
   if (!dialog.open) dialog.showModal();
   $('#logs-heading').textContent = 'Aider harness log';
   try {
-    const [harness, res] = await Promise.all([api('GET', '/api/harness'), fetch('/api/harness/logs?tail=500')]);
+    const harness = await api('GET', '/api/harness');
+    // With several harness containers at work there are several logs: offer the choice, and keep it over a refresh.
+    const atWork = (harness.workers ?? []).filter((ticket) => ticket.slot !== null);
+    const select = $('#logs-slot');
+    const chosen = atWork.some((ticket) => String(ticket.slot) === select.value) ? select.value : '';
+    select.replaceChildren(...atWork.map((ticket) => el('option', { value: String(ticket.slot), textContent: `#${ticket.id} ${ticket.title} (step ${Math.min(ticket.step + 1, ticket.steps)}/${ticket.steps})` })));
+    select.value = chosen || select.options[0]?.value || '';
+    $('#logs-slot-field').hidden = atWork.length < 2;
+    const res = await fetch(`/api/harness/logs?tail=500${atWork.length > 1 ? `&slot=${select.value}` : ''}`);
     const text = await res.text();
     if (!res.ok) throw new Error(JSON.parse(text).error);
     $('#logs-status').textContent = [`Harness: ${describeHarness(harness).label}.`, harness.detail].filter(Boolean).join(' ');
@@ -1614,6 +1635,7 @@ settingsForm.addEventListener('submit', async (event) => {
       llm_model: fields.llm_url.value.trim() === (savedLlmUrl ?? '') ? fields.llm_model.value : '',
       model: fields.model.value,
       timeout_minutes: Number(fields.timeout_minutes.value),
+      max_parallel: Number(fields.max_parallel.value),
       base_branch: fields.base_branch.value,
       read_files: fields.read_files.value,
       aider_args: fields.aider_args.value,
@@ -1657,6 +1679,7 @@ $('#changes-view').addEventListener('click', showDiff);
 $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
 $('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
+$('#logs-slot').addEventListener('change', showHarnessLog);
 
 $('#harness-notice-close').addEventListener('click', dismissNotice);
 $('#filters-toggle').addEventListener('click', toggleFilters);

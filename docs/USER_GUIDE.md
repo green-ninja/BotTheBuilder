@@ -83,8 +83,8 @@ of one project at a time.
   bottom of the same column in the other project. This is not possible while
   the ticket is In Progress.
 - **Aider and projects:** the harness works through the To Do tickets of all
-  your projects, most urgent first, one at a time, and does each ticket in
-  that ticket's own folder. It does not matter which project the board is
+  your projects, most urgent first, one at a time unless you allow more in the
+  settings, and does each ticket in that ticket's own folder. It does not matter which project the board is
   showing: you can look at one project while a ticket of another is being
   worked on.
 - If a project's folder is deleted or renamed on your computer, its tickets
@@ -279,6 +279,7 @@ The other fields are optional:
 | Field | Use it to |
 | --- | --- |
 | Time limit per step | Stop Aider if one pipeline step takes longer than this many minutes. |
+| Tickets worked on at the same time | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
 | Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
 | Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
 | Extra Aider arguments | Pass further options to Aider, for example to run your tests after each change. |
@@ -322,8 +323,40 @@ Things to know about the settings:
 4. After the last step the card moves to Review with a summary and the docs
    checklist.
 5. If more tickets wait in To Do, the next one starts, most urgent first.
-   There is only ever one harness, working on one step of one ticket.
+   Unless you change the setting below, there is only ever one harness,
+   working on one step of one ticket.
 6. When there is nothing left to do the status is "idle" until you add more.
+
+### Several tickets at the same time
+
+By default the harness finishes one ticket before it takes the next. If your
+model can take it, let it work on several at once: open **Settings**, set
+**Tickets worked on at the same time** to 2 or more, and save.
+
+- That many tickets are then In Progress together. The Harness box names each
+  one that is being worked on with its step, for example
+  `running · #12 step 3/6, #14 step 1/6`.
+- The tickets do not disturb each other: each is worked on in its own copy of
+  the project, on its own branch. They can belong to the same project or to
+  different ones.
+- Tickets that build on each other should not run side by side. Say so with
+  **Blocked by** in the later ticket; it then waits until the earlier one is
+  Done. Two tickets that change the same lines independently give a merge
+  conflict when the second one is approved, which the board offers to hand
+  back to the agent.
+- **Log** shows one harness at a time; with several at work, choose the
+  ticket at the top of the log dialog.
+- **Stop** stops all of them. If one stops with an error, the others finish
+  the step they are on, and nothing new is started until you have looked and
+  pressed **Start**.
+- Every ticket under way uses the model at the same time. A model on your own
+  computer has to be able to answer that many requests at once (with
+  llama.cpp, start the server with enough parallel slots), or each step simply
+  takes longer. A hosted model costs the same per ticket, but more per hour.
+- The highest value you can enter is 8, unless whoever set the tool up
+  changed it (`HARNESS_MAX_PARALLEL`).
+- Lowering the number stops nothing: tickets under way are finished, and new
+  ones are only started when fewer than that many are left.
 
 ### The pipeline
 
@@ -505,7 +538,7 @@ that says so; switch to another branch and press **Start**.
 | **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
 | **Pipeline** | Opens the pipeline editor: the steps every ticket goes through. |
 | **Settings** | Opens the harness settings: repository, model, API keys and the optional fields above. |
-| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness runs". |
+| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. With several tickets under way, a list at the top chooses whose. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness runs". |
 
 Whenever tickets are waiting in To Do but will not be picked up by
 themselves, a yellow line under the top bar says why and what to do: the

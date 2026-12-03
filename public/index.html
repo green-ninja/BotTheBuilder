@@ -246,6 +246,10 @@
       <label>Extra Aider arguments
         <input name="aider_args" placeholder='for example --test-cmd "npm test" --auto-test' autocomplete="off" spellcheck="false">
       </label>
+      <label>Tickets worked on at the same time
+        <input name="max_parallel" type="number" min="1" step="1" required>
+      </label>
+      <p id="settings-parallel-hint" class="hint"></p>
       <label>Images attached to tickets
         <select name="images">
           <option value="auto">Show them to the model if it can see images (automatic)</option>
@@ -413,6 +417,9 @@
   <dialog id="logs-dialog">
     <h2 id="logs-heading">Aider harness log</h2>
     <p id="logs-status" class="hint"></p>
+    <label id="logs-slot-field" hidden>Show the log of
+      <select id="logs-slot"></select>
+    </label>
     <pre id="logs-text" class="logs" tabindex="0"></pre>
     <div class="actions">
       <button type="button" id="logs-refresh">Refresh</button>

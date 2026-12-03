@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { reconcileNotice } from '../public/notice.js';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -484,7 +484,7 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   // Started: a run is open. It has no end, no outcome and no stored log yet.
   await next();
   assert.deepEqual(await runs(), [
-    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
+    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', slot: 0, started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
   ]);
   assert.equal((await human('GET', `/api/items/${id}/runs/1/log`)).status, 404, 'no log while it runs');
   await next(30);
@@ -532,6 +532,7 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   await next();
   assert.equal((await runs()).filter((run) => run.ended_at).at(-1).outcome, 'no_progress');
   // A container that could not be started at all leaves a run with the reason as its log.
+  exits(); // the supervisor had tried that step once more by itself
   launcher.cannotStart = 'Could not pull test/aider: not found.';
   await human('POST', '/api/harness/start');
   await next();
@@ -1568,13 +1569,172 @@ test('without a launcher the harness is reported as not configured', async (t) =
   assert.equal((await human('POST', '/api/harness/repos', { name: 'x' })).status, 409);
 });
 
+/** A launcher stand-in that runs up to `count` harness containers side by side, as the real one does. */
+function parallelLauncher(count) {
+  const fake = fakeLauncher();
+  const idle = (slot) => ({ slot, state: 'idle', exit_code: null, ticket: null, stopped: false, detail: null, started_at: null, finished_at: null });
+  fake.slots = Array.from({ length: count }, (unused, slot) => idle(slot));
+  fake.status = async () => {
+    if (fake.fail) throw new Error('connect ECONNREFUSED');
+    const { slot, ticket, ...first } = fake.slots[0];
+    return { default_repo: fake.defaultRepo, env_names: [], agent: 'aider', ...first, max_slots: count, slots: fake.slots.map((entry) => ({ ...entry })) };
+  };
+  fake.start = async (payload) => {
+    fake.starts.push(payload);
+    fake.slots[payload.slot] = { ...idle(payload.slot), state: 'running', ticket: Number(payload.env.HARNESS_TICKET) };
+    return fake.status();
+  };
+  fake.stop = async () => {
+    fake.calls.push('stop');
+    for (const entry of fake.slots) if (entry.state === 'running') Object.assign(entry, { state: 'exited', exit_code: 143, stopped: true });
+    return fake.status();
+  };
+  fake.logs = async (tail, slot) => `log of slot ${slot}`;
+  /** Plays the container in `slot` coming to its end. */
+  fake.exit = (slot, exit_code = 0) => Object.assign(fake.slots[slot], { state: 'exited', exit_code });
+  return fake;
+}
+
+test('one ticket is worked on at a time unless the setting allows more; then each has a harness container of its own', async (t) => {
+  const launcher = parallelLauncher(3);
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  const started = () => launcher.starts.map((payload) => [payload.slot, Number(payload.env.HARNESS_TICKET)]);
+  const report = (id, step) => agent('POST', `/items/${id}/step`, { step, output: 'done' });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Build', kind: 'code', prompt: 'Build it.' }] });
+  const a = await itemIn('To Do', { title: 'A' });
+  const b = await itemIn('To Do', { title: 'B' });
+  const c = await itemIn('To Do', { title: 'C' });
+
+  // The default is one at a time, whatever the launcher could run.
+  let config = (await human('GET', '/api/harness/config')).data;
+  assert.deepEqual([config.max_parallel, config.max_parallel_limit], [1, 3]);
+  await next();
+  await next();
+  assert.deepEqual(started(), [[0, a]], 'one ticket, one container, although two more tickets wait');
+
+  // The setting is a whole number within what this installation runs at most.
+  for (const bad of [0, 4, 1.5, '2', null]) {
+    const refused = await human('PATCH', '/api/harness/config', { max_parallel: bad });
+    assert.equal(refused.status, 422, JSON.stringify(bad));
+    assert.match(refused.data.error, /from 1 to 3.*HARNESS_MAX_PARALLEL/);
+  }
+  config = (await human('PATCH', '/api/harness/config', { max_parallel: 2 })).data;
+  assert.equal(config.max_parallel, 2);
+
+  // Two at a time: the second ticket gets a container of its own beside the first; the third waits.
+  let view = await next();
+  assert.deepEqual(started(), [[0, a], [1, b]]);
+  assert.deepEqual([view.state, view.max_parallel, view.todo], ['running', 2, 3]);
+  await agent('POST', `/items/${a}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${b}/claim`, { agent: 'aider' });
+  view = await next();
+  assert.deepEqual(started().length, 2, 'two tickets are under way, so the third is not started');
+  assert.deepEqual(view.workers.map((worker) => [worker.id, worker.slot, worker.step_name]), [[a, 0, 'Plan'], [b, 1, 'Plan']]);
+  assert.equal(view.working.id, a);
+
+  // Each container's log can be read on its own.
+  assert.equal((await human('GET', '/api/harness/logs?slot=1')).data, 'log of slot 1');
+  assert.equal((await human('GET', '/api/harness/logs')).data, 'log of slot 0', 'without a slot: the first one that is at work');
+  for (const slot of ['x', '-1', '1.5', '64']) assert.equal((await human('GET', `/api/harness/logs?slot=${slot}`)).status, 422, slot);
+
+  // A's first step ends: its next step takes the free container, ahead of the ticket in To Do.
+  await report(a, 0);
+  launcher.exit(0);
+  view = await next();
+  assert.deepEqual(started().at(-1), [0, a]);
+  assert.deepEqual(view.workers.map((worker) => [worker.id, worker.slot, worker.step_name]), [[a, 0, 'Build'], [b, 1, 'Plan']]);
+
+  // A is handed over for review: now there is room for the third ticket.
+  await report(a, 1);
+  await agent('POST', `/items/${a}/review`, GOOD_REVIEW);
+  launcher.exit(0);
+  await next();
+  assert.deepEqual(started().at(-1), [0, c]);
+  await agent('POST', `/items/${c}/claim`, { agent: 'aider' });
+  const runsOf = async (id) => (await human('GET', `/api/items/${id}`)).data.runs.map((run) => [run.slot, run.step_name, run.outcome]);
+  assert.deepEqual(await runsOf(a), [[0, 'Plan', 'done'], [0, 'Build', 'done']]);
+  assert.deepEqual(await runsOf(b), [[1, 'Plan', null]], 'every run says which container did it; this one is still at work');
+
+  // One container fails: nothing new is started, not even the next step of the other ticket, until Start is pressed.
+  launcher.exit(1, 1);
+  await report(c, 0);
+  launcher.exit(0);
+  view = await next();
+  assert.deepEqual([started().length, view.held, view.state, view.exit_code], [4, true, 'exited', 1]);
+  assert.deepEqual(await runsOf(b), [[1, 'Plan', 'failed']]);
+  view = (await human('POST', '/api/harness/start')).data;
+  assert.deepEqual([view.held, view.state], [false, 'running']);
+  assert.deepEqual(started().slice(4).map(([, id]) => id).sort(), [b, c].sort(), 'Start retries the failed step and goes on with the rest, side by side');
+  assert.deepEqual(started().slice(4).map(([slot]) => slot).sort(), [0, 1]);
+
+  // Lowering the setting stops nothing; it only keeps new containers from being started while too many run.
+  await human('PATCH', '/api/harness/config', { max_parallel: 1 });
+  const cSlot = started().at(-1)[1] === c ? started().at(-1)[0] : started().at(-2)[0];
+  await report(c, 1);
+  await agent('POST', `/items/${c}/review`, GOOD_REVIEW);
+  launcher.exit(cSlot);
+  const d = await itemIn('To Do', { title: 'D' });
+  await next();
+  assert.deepEqual([started().length, launcher.calls.includes('stop')], [6, false], 'B is still at work, and one at a time is the rule again');
+  await report(b, 0);
+  launcher.exit(1 - cSlot);
+  await next();
+  assert.deepEqual([started().length, started().at(-1)[1]], [7, b], 'B goes on with its next step before D is taken');
+  assert.equal((await human('GET', `/api/items/${d}`)).data.status, 'To Do');
+
+  // Stop ends every container that is running.
+  await human('PATCH', '/api/harness/config', { max_parallel: 3 });
+  await next();
+  assert.equal(started().at(-1)[1], d);
+  view = (await human('POST', '/api/harness/stop')).data;
+  assert.deepEqual([view.state, view.stopped, view.held], ['exited', true, true]);
+  assert.deepEqual(launcher.slots.filter((slot) => slot.stopped).length, 2);
+});
+
+test('a database from before several tickets could run at a time is told the container of each harness run', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-slot-'));
+  const file = join(dir, 'data.db');
+  try {
+    // A current database with the new column taken out again is what version 1.24 left on disk.
+    let db = openDb(file);
+    const { id } = db.createItem({ title: 'Ran before' });
+    db.close();
+    const old = new DatabaseSync(file);
+    old.exec('ALTER TABLE runs DROP COLUMN slot');
+    old.prepare("INSERT INTO runs (item_id, step, step_name, step_kind, started_at, ended_at, outcome) VALUES (?, 0, 'Plan', 'analyse', '2026-11-30T10:00:00.000Z', '2026-11-30T10:01:00.000Z', 'done')").run(id);
+    old.close();
+
+    db = openDb(file);
+    assert.deepEqual(db.listRuns(id).map((run) => [run.step_name, run.slot, run.seconds]), [['Plan', 0, 60]], 'earlier runs were all done by the one container there was');
+    db.startRun({ item_id: id, project: '', step: 1, step_name: 'Build', step_kind: 'code', returns: 0, slot: 2, started_at: '2026-12-03T10:00:00.000Z' });
+    assert.deepEqual(db.openRuns().map((run) => [run.item_id, run.slot]), [[id, 2]]);
+    db.close();
+    openDb(file).close(); // opening it again must change nothing
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // --- Harness: the launcher sidecar ---------------------------------------------
 
 /** A stand-in Docker daemon on a unix socket that implements what the launcher uses. */
 async function fakeDocker(t, { imagePresent = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'btbd-'));
   const socketPath = join(dir, 'docker.sock');
-  const daemon = { socketPath, requests: [], container: null, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
+  // containers: the harness containers that exist, by name. `container` is the first one, which is all most tests need.
+  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }) };
+  Object.defineProperty(daemon, 'container', {
+    get: () => daemon.containers['botthebuilder-harness'] ?? null,
+    set: (value) => {
+      if (value) daemon.containers['botthebuilder-harness'] = value;
+      else delete daemon.containers['botthebuilder-harness'];
+    },
+  });
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -1609,11 +1769,13 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return res.writeHead(200).end(Buffer.concat([header, text]));
     }
     if (route === 'POST /containers/create') {
-      if (url.searchParams.get('name') !== 'botthebuilder-harness') return send(400, { message: 'unexpected container name' });
+      const name = url.searchParams.get('name');
+      if (!/^botthebuilder-harness(-[2-9]|-1[0-6])?$/.test(name)) return send(400, { message: 'unexpected container name' });
       if (!daemon.imagePresent) return send(404, { message: 'No such image: test/aider:1' });
-      if (daemon.container) return send(409, { message: 'Conflict. The container name "/botthebuilder-harness" is already in use' });
+      if (daemon.containers[name]) return send(409, { message: `Conflict. The container name "/${name}" is already in use` });
       daemon.created.push(JSON.parse(body.toString()));
-      daemon.container = { Running: false, Status: 'created', ExitCode: 0, StartedAt: '', FinishedAt: '', Error: '' };
+      daemon.specs[name] = daemon.created.at(-1);
+      daemon.containers[name] = { Running: false, Status: 'created', ExitCode: 0, StartedAt: '', FinishedAt: '', Error: '' };
       return send(201, { Id: 'abc123' });
     }
     if (route === 'POST /images/create') {
@@ -1622,34 +1784,39 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       return res.writeHead(200).end('{"status":"Pulling"}\n{"status":"Done"}\n');
     }
     if (route === 'GET /containers/launcher-self/json') return send(200, daemon.self ?? {});
-    if (!route.includes('/containers/botthebuilder-harness')) return send(404, { message: `unexpected request ${route}` });
-    if (!daemon.container) return missing();
-    if (route === 'GET /containers/botthebuilder-harness/json') return send(200, { State: daemon.container, HostConfig: daemon.created.at(-1).HostConfig });
-    if (route === 'DELETE /containers/botthebuilder-harness') {
-      daemon.container = null;
+    const [, name, action = ''] = /^\/containers\/(botthebuilder-harness(?:-\d+)?)(?:\/(.*))?$/.exec(url.pathname) ?? [];
+    if (!name) return send(404, { message: `unexpected request ${route}` });
+    const container = daemon.containers[name];
+    if (!container) return send(404, { message: `No such container: ${name}` });
+    const what = `${req.method} ${action}`;
+    if (what === 'GET json') return send(200, { State: container, HostConfig: daemon.specs[name].HostConfig, Config: { Labels: daemon.specs[name].Labels } });
+    if (what === 'DELETE ') {
+      delete daemon.containers[name];
       return send(204);
     }
-    if (route === 'PUT /containers/botthebuilder-harness/archive') {
+    if (what === 'PUT archive') {
       daemon.archives.push({ path: url.searchParams.get('path'), type: req.headers['content-type'], body });
       return send(200);
     }
-    if (route === 'POST /containers/botthebuilder-harness/start') {
-      Object.assign(daemon.container, { Running: true, Status: 'running', StartedAt: '2026-11-29T12:00:00Z' });
+    if (what === 'POST start') {
+      Object.assign(container, { Running: true, Status: 'running', StartedAt: '2026-11-29T12:00:00Z' });
       return send(204);
     }
-    if (route === 'POST /containers/botthebuilder-harness/stop') {
-      if (!daemon.container.Running) return send(304);
-      Object.assign(daemon.container, { Running: false, Status: 'exited', ExitCode: 143, FinishedAt: '2026-11-29T12:05:00Z' });
+    if (what === 'POST stop') {
+      if (!container.Running) return send(304);
+      Object.assign(container, { Running: false, Status: 'exited', ExitCode: 143, FinishedAt: '2026-11-29T12:05:00Z' });
       return send(204);
     }
-    if (route === 'GET /containers/botthebuilder-harness/logs') {
+    if (what === 'GET logs') {
       const frame = (stream, text) => {
         const header = Buffer.alloc(8);
         header[0] = stream;
         header.writeUInt32BE(Buffer.byteLength(text), 4);
         return Buffer.concat([header, Buffer.from(text)]);
       };
-      return res.writeHead(200).end(Buffer.concat([frame(1, '[harness] ticket #7\n'), frame(2, 'warning: ünïcode\n')]));
+      // The first container prints what the older tests expect; the others say which one they are.
+      const ticket = daemon.specs[name].Labels?.['botthebuilder.ticket'] ?? '7';
+      return res.writeHead(200).end(Buffer.concat([frame(1, `[harness] ticket #${ticket}\n`), frame(2, name === 'botthebuilder-harness' ? 'warning: ünïcode\n' : `from ${name}\n`)]));
     }
     return send(404, { message: `unexpected request ${route}` });
   });
@@ -1681,7 +1848,7 @@ const LAUNCHER_ENV = {
 async function settled(launcher) {
   for (let i = 0; i < 200; i++) {
     const status = await launcher.status();
-    if (status.state !== 'starting') return status;
+    if (!status.slots.some((slot) => slot.state === 'starting')) return status;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error('launcher never finished starting');
@@ -1748,6 +1915,58 @@ test('launcher creates exactly one fixed, locked-down harness container', async 
   daemon.container = { ...daemon.container, Running: false, Status: 'exited', ExitCode: 1 };
   const failed = await launcher.status();
   assert.deepEqual([failed.state, failed.exit_code, failed.stopped], ['exited', 1, false]);
+});
+
+test('the launcher runs several harness containers side by side, each in a numbered slot, and never more than the host allows', async (t) => {
+  const daemon = await fakeDocker(t);
+  assert.deepEqual(
+    [readConfig({}).maxSlots, readConfig({ HARNESS_MAX_PARALLEL: '99' }).maxSlots, readConfig({ HARNESS_MAX_PARALLEL: 'many' }).maxSlots],
+    [8, 16, 8],
+    'the ceiling is set on the host, within sane bounds',
+  );
+  const config = readConfig({ ...LAUNCHER_ENV, HARNESS_MAX_PARALLEL: '3' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '' });
+  assert.deepEqual([0, 1, 2].map(containerName), ['botthebuilder-harness', 'botthebuilder-harness-2', 'botthebuilder-harness-3']);
+  const before = await launcher.status();
+  assert.deepEqual([before.max_slots, before.slots.map((slot) => slot.state)], [3, ['idle', 'idle', 'idle']]);
+
+  await launcher.start({ agentToken: 'tok', env: { HARNESS_TICKET: '7' } });
+  await launcher.start({ agentToken: 'tok', env: { HARNESS_TICKET: '9' }, slot: 2 });
+  const status = await settled(launcher);
+  assert.deepEqual(status.slots.map((slot) => [slot.slot, slot.state, slot.ticket]), [[0, 'running', 7], [1, 'idle', null], [2, 'running', 9]]);
+  assert.deepEqual([status.state, status.started_at], ['running', '2026-11-29T12:00:00Z'], 'the top level still describes the first container');
+  assert.deepEqual(Object.keys(daemon.containers).sort(), ['botthebuilder-harness', 'botthebuilder-harness-3']);
+  assert.deepEqual(daemon.specs['botthebuilder-harness-3'].Labels, { 'botthebuilder.role': 'harness', 'botthebuilder.ticket': '9' });
+  assert.deepEqual(daemon.specs['botthebuilder-harness-3'].HostConfig, daemon.specs['botthebuilder-harness'].HostConfig, 'every one of them is the same locked-down container');
+  assert.ok(!LAUNCHER_ENV.HARNESS_MAX_PARALLEL && !daemon.created[0].Env.some((entry) => entry.startsWith('HARNESS_MAX_PARALLEL')), 'the ceiling is the launcher\'s own business');
+
+  // A caller picks the slot by number and nothing else; outside the range it is refused.
+  for (const slot of [3, -1, 1.5, '1']) {
+    await assert.rejects(() => launcher.start({ agentToken: 'tok', slot }), (err) => err instanceof Refused && /at most 3 harness container/.test(err.message), String(slot));
+  }
+  // One ticket is never worked on by two containers at once.
+  await assert.rejects(() => launcher.start({ agentToken: 'tok', env: { HARNESS_TICKET: '7' }, slot: 1 }), (err) => err instanceof Refused && /Ticket #7 is already being worked on/.test(err.message));
+  assert.equal(daemon.created.length, 2);
+
+  assert.equal(await launcher.logs(10, 2), '[harness] ticket #9\nfrom botthebuilder-harness-3\n');
+  assert.equal(await launcher.logs(10, 1), '', 'a slot without a container has printed nothing');
+  await assert.rejects(() => launcher.logs(10, 3), Refused);
+
+  // Over HTTP, as botthebuilder uses it.
+  const server = http.createServer(launcher.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const viaHttp = await fetch(`${base}/start`, { method: 'POST', body: JSON.stringify({ agent_token: 'tok', env: { HARNESS_TICKET: '11' }, slot: 1 }) });
+  assert.equal(viaHttp.status, 200);
+  assert.deepEqual((await settled(launcher)).slots.map((slot) => slot.ticket), [7, 11, 9]);
+  assert.equal(await (await fetch(`${base}/logs?tail=5&slot=1`)).text(), '[harness] ticket #11\nfrom botthebuilder-harness-2\n');
+  assert.equal((await fetch(`${base}/start`, { method: 'POST', body: JSON.stringify({ agent_token: 'tok', slot: 7 }) })).status, 400);
+
+  // Stop ends all of them.
+  daemon.containers['botthebuilder-harness-2'] = { ...daemon.containers['botthebuilder-harness-2'], Running: false, Status: 'exited', ExitCode: 0 };
+  const stopped = await launcher.stop();
+  assert.deepEqual(stopped.slots.map((slot) => [slot.state, slot.exit_code, slot.stopped]), [['exited', 143, true], ['exited', 0, false], ['exited', 143, true]]);
 });
 
 test('launcher refuses to start without a repository and pulls a missing image', async (t) => {
@@ -2449,6 +2668,8 @@ test('harness settings are edited in the board, keys are write-only, and they re
     read_files: 'docs/CONVENTIONS.md',
     aider_args: '',
     timeout_minutes: 60,
+    max_parallel: 1,
+    max_parallel_limit: 1,
     merge_on_done: true,
     images: 'auto',
     variables: [],
@@ -2534,6 +2755,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
         HARNESS_IMAGES: '1', // a hosted model: Aider knows whether it can be shown images
         HARNESS_TICKET: String(orphan), // the container is told which ticket it is for
       },
+      slot: 0, // the first harness container; there are more only when several tickets are worked on at a time
     },
   ]);
 
@@ -3087,7 +3309,7 @@ test('the harness is started again for each pipeline step, and not when a run ac
   assert.equal(launcher.starts.length, 1, 'started for the ticket in To Do');
   await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
   let view = await next();
-  assert.deepEqual(view.working, { id, title: 'Item for To Do', project: '', step: 0, steps: 2, step_name: 'Plan', returns: 0 });
+  assert.deepEqual(view.working, { id, title: 'Item for To Do', project: '', step: 0, steps: 2, step_name: 'Plan', returns: 0, slot: 0 });
   assert.equal(launcher.starts.length, 1, 'nothing new while it runs');
 
   // Step 1 done, container gone, To Do empty: the ticket itself is the reason to start again.

@@ -53,7 +53,7 @@ in, else the repository selected at the time of the upgrade; add
 `items.blocked_by` (1.14), `items.question_at` (1.15) and
 `items.resume_step` (1.17); add `items.assignee`, filled for existing items
 from the claiming agent or the activity log, and `runs.agent` and
-`runs.model` (1.24).
+`runs.model` (1.24); add `runs.slot` (1.25).
 
 ### `items`
 
@@ -126,6 +126,7 @@ with their item.
 | `project` | TEXT | the item's project when the run started |
 | `step`, `step_name`, `step_kind` | INTEGER, TEXT, TEXT | the pipeline step the run was started for (0 for a ticket taken from To Do) |
 | `agent`, `model` | TEXT | who did the run: the harness's agent name and the model it was given; empty if not recorded |
+| `slot` | INTEGER | which harness container did the run (0 = the first); this is also how the supervisor knows which container an unfinished run belongs to |
 | `returns` | INTEGER | the item's `pipeline_returns` at the start, to tell a send-back from a step forward |
 | `started_at`, `ended_at` | TEXT | `ended_at` is NULL while the container runs |
 | `exit_code` | INTEGER | NULL while running, or if the container never started |
@@ -175,7 +176,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `base_branch`, `read_files`, `aider_args`, `timeout_minutes` and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -366,8 +367,8 @@ item is this".
   `public/filters.js`). The colour of an assignee's badge is derived from the
   name alone (`assigneeChip` in `app.js`), so it is the same everywhere
   without anything being stored.
-- There is one harness with one agent name today. Nothing in this is specific
-  to that: any agent that claims through the agent API becomes the assignee
+- The harness has one agent name, also when several of its containers work
+  side by side. Nothing in this is specific to that: any agent that claims through the agent API becomes the assignee
   under the name it gives.
 
 ### Harness runs and their logs
@@ -538,14 +539,15 @@ the agent is unaffected.
 
 ## Aider harness
 
-BotTheBuilder can run the agent itself with Aider: one container at a time, and a
-new container for every ticket. Three parts cooperate.
+BotTheBuilder can run the agent itself with Aider: a new container for every
+pipeline step of a ticket, one ticket at a time unless the setting
+`max_parallel` allows several side by side. Three parts cooperate.
 
 ```text
   botthebuilder (server.js)                harness-launcher (launcher.js)        botthebuilder-harness (harness.py + aider)
   supervisor: every 3 s      HTTP    holds /var/run/docker.sock    Docker  image HARNESS_IMAGE
   "To Do has tickets and   -------->  start / stop / status / logs ------> /repo = HARNESS_REPO
-   no harness is running?"  control-  of exactly one container     API     network agent-net
+   there is room for it?"   control-  of the harness containers    API     network agent-net
            ^                  net                                                  |
            +-------------------- agent API, bearer token, http://botthebuilder:8000 -----+
 ```
@@ -553,33 +555,51 @@ new container for every ticket. Three parts cooperate.
 ### Supervisor (in `server.js`)
 
 `createHarnessControl` asks the launcher for the harness state every 3 seconds
-and decides whether to start it.
+and decides whether to start a container, and for which ticket.
 
+- Slots: the launcher has a fixed number of harness containers it can run
+  (`max_slots`, from `HARNESS_MAX_PARALLEL`), each in a numbered slot, and
+  reports them under `slots`. A slot is free when its container is not
+  running or starting and the run it did has been recorded.
+- How many tickets at a time: the setting `max_parallel` (default 1, at most
+  `max_slots`). It limits both the tickets under way (In Progress and claimed
+  by the harness's agent name, not counting those that wait for an answer)
+  and the containers running. Lowering it stops nothing.
 - Auto-start condition: auto-start is on (setting `harness_auto_start`,
-  default on), there is work, the harness is `idle` or `exited` with code 0,
-  and the last start was at least 5 seconds ago. "Work" (`nextWork`) is the
-  ticket the harness is in the middle of (an In Progress item claimed by the
-  harness's agent name), else the most urgent To Do item of any project that
-  is not archived and has a folder to be worked on in.
-- The container is started for that one item: the launcher is given the
-  item's project as the repository to mount, and the harness is told the item
-  in `HARNESS_TICKET`. So tickets of different projects are worked on one
-  after the other, each in its own folder.
+  default on), there is work, no container is held (see below), and there is
+  room. The work (`queue`) is, in this order: the tickets the harness is in
+  the middle of, then the most urgent To Do items of any project that are not
+  archived, not blocked and have a folder to be worked on in, as many as
+  `max_parallel` leaves room for. Tickets a container is at work on are left
+  out. `assignments` pairs the front of that queue with free slots; a slot is
+  not used again within 5 seconds of the last start in it.
+- A container is started for one item: the launcher is given the item's
+  project as the repository to mount and the slot, and the harness is told
+  the item in `HARNESS_TICKET`. So tickets of different projects are worked
+  on in turn, or side by side, each in its own folder.
+- Which container is doing what is kept in `runs`: an unfinished run names
+  its item and its slot. That survives a restart of the server.
 - A harness container does one pipeline step and exits with code 0, so this
   same rule is what walks a ticket through the pipeline and then on to the
-  next ticket: each tick that finds the last container finished and work
+  next ticket: each tick that finds a container finished and work
   waiting starts the next one. Between two steps there is a pause of a few
   seconds (one tick).
-- No-progress guard: every automatic start remembers what it was for
-  (`workKey`: the ticket and its step, or the next To Do ticket and its last
-  change). If the container then ends cleanly, or cannot be started at all,
+- No-progress guard: every automatic start remembers, per ticket, what it
+  was for (`workKey`: the ticket and its step, or the To Do ticket and its
+  last change). If the container then ends cleanly, or cannot be started at all,
   and the work is still exactly the same, nothing is started again; the state
   becomes `needs_config` with the reason until the human presses Start. A run
   that achieves nothing can therefore happen once, not in a loop.
-- Hold: a harness that `exited` with a non-zero code (ticket failure,
-  configuration problem, or a manual stop) is never started automatically.
-  Only `POST /api/harness/start` starts it again. This bounds the cost of a
-  ticket that cannot be completed to one attempt.
+- Hold: while a harness container has `exited` with a non-zero code (ticket
+  failure, configuration problem, or a manual stop), nothing is started
+  automatically, in any slot; containers that are running finish their step.
+  Only `POST /api/harness/start` goes on: it takes every such container as
+  seen (`acknowledged`) and starts what there is room for. This bounds the
+  cost of a ticket that cannot be completed to one attempt.
+- What the status says about "the" harness (`state`, `exit_code`, ...) is
+  said about one container (`focus`): one that is running, else one that is
+  starting, else one that holds, else the one that finished last. `workers`
+  lists every ticket under way with its slot.
 - Readiness: if tickets wait in To Do but none of them has a folder (no
   project, and nothing pinned in `.env`), or after the launcher refused a
   start, the state is `needs_config` with the reason and nothing is started.
@@ -622,9 +642,18 @@ the unix socket with `node:http` and offers eight internal routes: `GET
 /status`, `GET /repos`, `POST /repos`, `POST /merge`, `POST /start`, `POST
 /stop`, `GET /logs`, `GET /healthz`.
 
-- One container: it only ever addresses the container named `botthebuilder-harness`.
-  Docker's unique names make "at most one" a guarantee, and `start` is a no-op
-  while that container is running or being started.
+- A fixed set of containers: it only ever addresses the harness containers
+  of its slots, `botthebuilder-harness` (slot 0), `botthebuilder-harness-2`
+  (slot 1) and so on, `HARNESS_MAX_PARALLEL` of them at most (default 8, never
+  more than 16; `containerName`). Docker's unique names make "at most one per
+  slot" a guarantee, and `start` is a no-op while the container of that slot
+  is running or being started. A caller chooses the slot by number; one
+  outside the range is refused. Every container carries the label
+  `botthebuilder.ticket`, and a start for a ticket that another running
+  container carries is refused, so one ticket is never worked on twice at
+  once. `POST /stop` stops all of them; `GET /logs?slot=n` reads one.
+  `GET /status` answers with the first slot's state at the top level, as when
+  there was only one, and every slot under `slots`.
 - Fixed shape: `harnessSpec` builds the container from the launcher's own
   configuration: image `HARNESS_IMAGE`, exactly one bind mount (the
   repository, at `/repo`), network `agent-net`, all capabilities dropped,
@@ -1182,7 +1211,10 @@ README.
 | Creating a project makes it the current one | Someone who creates a project wants to add tickets to it; requiring a separate switch left the board on the old project with no visible reason. |
 | A ticket carries its project, and the harness goes where the ticket says | One global "selected repository" meant every ticket was worked on wherever the board happened to point, and switching mid-ticket had to be forbidden. With the project on the ticket, the board's project is only a view: it can change freely while work continues elsewhere, and tickets of several projects queue up naturally. |
 | Settings are sent with every start, not stored in the launcher | The launcher stays stateless, and a change takes effect at the next ticket without restarting anything. |
-| One harness, enforced by a fixed container name | "At most one" then rests on Docker's unique names, not on bookkeeping that could drift. Sequential work follows: one harness, one ticket at a time. |
+| Harness containers have fixed names, one per slot | "At most one per slot, and at most `HARNESS_MAX_PARALLEL` in all" then rests on Docker's unique names, not on bookkeeping that could drift. With the default setting there is one harness and one ticket at a time, as before. |
+| Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
+| Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
+| One failed container holds all automatic starts | Until tickets can be set aside one by one, a failure may mean something is wrong for all of them (a rejected key, a model that is gone). Stopping new starts keeps that from being paid for several times over; the containers already running finish their step. |
 | Projects are folders, not rows | The folders already exist and are what the human thinks in. A project table would have to be kept in step with the disk; listing the folders, plus the names tickets carry, cannot drift. |
 | The harness is told which ticket to take | The container is started in one project's folder, so it must take a ticket of that project. Naming the ticket removes the gap between the supervisor choosing the folder and the harness choosing the work. |
 | A test step runs its command in the harness container, not in an image of its own | A container per toolchain would mean the launcher starting images and commands chosen by a caller, which is exactly what it refuses to do. The cost: the tools have to be in the harness image (`HARNESS_IMAGE`); the default image has Python with pytest and Node.js with npm, and anything else has to be added to it. A human-chosen command in that container is not new either: `aider_args` already allows `--test-cmd`. |
@@ -1193,7 +1225,7 @@ README.
 | The agent proposes tickets but cannot create them | The human decides what gets done; that is the first rule of this board. A list the human accepts from keeps that rule and still captures what the agent noticed, which would otherwise be lost in a comment. Decided suggestions are kept so that a discarded idea does not come back with every step. |
 | Conflicts are resolved by merging the base branch into the ticket's branch, in a code step | The alternative, resolving at delivery time in the user's repository, would mean a model editing the working tree of the mounted repository. This way everything happens in the container's clone, the result goes through the remaining pipeline steps and the human's review, and delivery stays a merge that cannot conflict. |
 | The human chooses where a rejected ticket starts again | Only the human knows whether the plan or just the code was wrong. Restarting at the first step every time repeats model runs whose results were fine; a fixed "restart at the code step" would be wrong when the plan was the problem. |
-| A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the single harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
+| A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
 | Any comment by the human answers a pending question | A separate "answer" action would be one more thing to learn, and a human commenting on a ticket that waits for them is answering it in every case that matters. |
 | A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
