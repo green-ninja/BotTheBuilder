@@ -4,6 +4,7 @@
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
 import { parsePatch } from './diff.js';
 import { digestNote } from './digest.js';
+import { closeOnOutsideClick } from './dismiss.js';
 import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
@@ -2285,6 +2286,8 @@ $('#diff-reject').addEventListener('click', () => {
 $('#unlock-form').addEventListener('submit', unlock);
 // The key cannot be skipped: Escape would only bring the dialog back at the next poll.
 $('#unlock-dialog').addEventListener('cancel', (event) => event.preventDefault());
+// Every pop-up closes when the dimmed area around it is clicked, as it does on Escape (so not the one for the key).
+for (const dialog of document.querySelectorAll('dialog')) closeOnOutsideClick(dialog);
 $('#lessons-open').addEventListener('click', showLessons);
 $('#lessons-close').addEventListener('click', () => $('#lessons-dialog').close());
 $('#lesson-form').addEventListener('submit', submitLesson);

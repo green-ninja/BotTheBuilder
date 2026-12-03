@@ -70,6 +70,13 @@ agent claims or submits something. You never need to reload.
 - **Messages:** short notices appear at the bottom left. Red ones are errors,
   for example when a move was refused.
 
+**Closing a pop-up.** Settings, the Pipeline editor, a log, the changes of a
+ticket and every other window that opens in the middle of the screen close
+in three ways: their own Close or Cancel button, the Escape key, or a click
+on the dimmed area around them. Closing one this way saves nothing: what you
+typed and did not save is gone, the same as with Cancel. The window that asks
+for the board key is the exception; it only goes away with the key.
+
 ## Projects
 
 Every ticket belongs to a project. A project is a folder on your computer: one

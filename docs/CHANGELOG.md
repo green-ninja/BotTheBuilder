@@ -3,6 +3,33 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-04 · (no ticket id) A click outside a pop-up closes it
+
+Requested directly by the human, so there is no ticket id: "I want every
+modal/pop-up to be closable by clicking outside it's frame. So when in center
+of the screen I get to see a modal such as harness settings or pipeline
+settings i want to be able to close that modal/pop-up by clicking outside of
+it."
+
+What changed:
+
+- All twelve dialogs of the board close when the dimmed area around them is
+  clicked. It is the same as pressing Escape: nothing is saved, and the
+  reject and approve dialog takes it as Cancel.
+- The dialog that asks for the board key stays, as it does on Escape.
+- Only a click that both begins and ends outside the frame counts, so
+  selecting text in a field and letting go of the mouse outside it closes
+  nothing.
+- New file `public/dismiss.js` with that logic, tested with a stand-in for
+  a dialog. No change to the API.
+
+Files touched:
+
+- `public/dismiss.js` (new), `public/app.js`
+- `test/server.test.js`
+- `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CONVENTIONS.md`,
+  `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Long tickets: a summary of the conversation, and long diffs read in parts with an index (1.36.0)
 
 Requested directly by the human, so there is no ticket id: "I need a way to

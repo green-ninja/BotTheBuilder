@@ -12,6 +12,7 @@ import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { parsePatch } from '../public/diff.js';
 import { digestNote } from '../public/digest.js';
+import { closeOnOutsideClick, dismiss, outsideFrame } from '../public/dismiss.js';
 import { OTHER_MODEL, modelChoices } from '../public/models.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
@@ -1877,6 +1878,71 @@ test('notifications in the browser say what is new since the last look, once', (
   // The page uses it for the Notification API, behind a switch the human sets in this browser.
   const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
   assert.match(script, /browserNotifications\(\) && harness\.configured\) for \(const text of harnessEvents\(lastHarness, harness\)\) new Notification\(/);
+});
+
+test('every pop-up closes on a click outside its frame, as on Escape, and not on anything else', () => {
+  const rect = { left: 100, top: 50, right: 500, bottom: 400 };
+  assert.equal(outsideFrame(rect, { clientX: 99, clientY: 200 }), true);
+  assert.equal(outsideFrame(rect, { clientX: 300, clientY: 401 }), true);
+  for (const point of [{ clientX: 100, clientY: 50 }, { clientX: 500, clientY: 400 }, { clientX: 300, clientY: 200 }]) assert.equal(outsideFrame(rect, point), false, 'the frame and its border are inside');
+
+  // A stand-in for a dialog: it keeps the listeners, so that events can be handed to them.
+  const standIn = () => {
+    const listeners = {};
+    const closed = [];
+    const dialog = { addEventListener: (type, listener) => (listeners[type] = listener), getBoundingClientRect: () => rect };
+    closeOnOutsideClick(dialog, (which) => closed.push(which));
+    const at = (target, clientX, clientY) => ({ target, clientX, clientY });
+    return { dialog, closed, press: (...args) => listeners.pointerdown(at(...args)), click: (...args) => listeners.click(at(...args)) };
+  };
+  const field = { name: 'a field inside the dialog' };
+
+  // Pressed and released on the dimmed area: closed. That area is reported as the dialog itself, outside its frame.
+  let popup = standIn();
+  popup.press(popup.dialog, 20, 20);
+  popup.click(popup.dialog, 20, 20);
+  assert.deepEqual(popup.closed, [popup.dialog]);
+  // On the dialog's own padding, or on anything in it: not closed.
+  popup = standIn();
+  popup.press(popup.dialog, 110, 60);
+  popup.click(popup.dialog, 110, 60);
+  popup.press(field, 300, 200);
+  popup.click(field, 300, 200);
+  // A list that drops out beyond the frame belongs to its field.
+  popup.press(field, 300, 450);
+  popup.click(field, 300, 450);
+  assert.deepEqual(popup.closed, []);
+  // Text selected in a field, the mouse let go outside: the click is reported on the dialog, but it began inside.
+  popup.press(field, 300, 200);
+  popup.click(popup.dialog, 20, 20);
+  assert.deepEqual(popup.closed, []);
+  // Nor the other way round, nor a click without a press (the Enter key on a button), and one press serves one click.
+  popup.press(popup.dialog, 20, 20);
+  popup.click(field, 300, 200);
+  popup.click(popup.dialog, 20, 20);
+  assert.deepEqual(popup.closed, []);
+
+  // Closing asks first, as Escape does: a dialog that refuses stays open, with or without requestClose in the browser.
+  const asked = [];
+  dismiss({ requestClose: () => asked.push('requestClose'), close: () => asked.push('close') });
+  assert.deepEqual(asked, ['requestClose']);
+  const old = (allows) => ({ events: [], dispatchEvent(event) { this.events.push([event.type, event.cancelable]); return allows; }, close() { this.events.push('closed'); } });
+  const willing = old(true);
+  dismiss(willing);
+  assert.deepEqual(willing.events, [['cancel', true], 'closed']);
+  const unwilling = old(false);
+  dismiss(unwilling);
+  assert.deepEqual(unwilling.events, [['cancel', true]]);
+
+  // The page does this for every dialog there is, and every one of them is a modal dialog; the one for the board key refuses.
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(script, /for \(const dialog of document\.querySelectorAll\('dialog'\)\) closeOnOutsideClick\(dialog\);/);
+  assert.match(script, /\$\('#unlock-dialog'\)\.addEventListener\('cancel', \(event\) => event\.preventDefault\(\)\);/);
+  assert.equal(page.match(/<dialog /g).length, 12);
+  assert.doesNotMatch(script, /\.show\(\)/, 'no dialog is opened without the dimmed area around it');
+  // The reject and approve dialog takes being closed as "no": it resolves to null unless its form was confirmed.
+  assert.match(script, /if \(moveDialog\.returnValue !== 'ok'\) resolve\(null\);/);
 });
 
 test('the pipeline editor offers a step the models that can be meant: those of the LLM server, or the short names its coding tool knows', () => {

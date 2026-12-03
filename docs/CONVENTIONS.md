@@ -62,7 +62,7 @@ db.js                 SQLite schema, queries, atomic state changes
 openapi.json          hand-maintained API description (served at /openapi.json)
 AGENT_API.md          instructions for the agent (served at /api/agent/instructions)
 public/               static UI: index.html, app.js, style.css, docs.html (/docs); filters.js, notice.js, diff.js,
-                      digest.js, models.js and ready.js hold logic without DOM access (ready.js is also imported by server.js)
+                      digest.js, dismiss.js, models.js and ready.js hold logic without DOM access (ready.js is also imported by server.js)
 launcher.js           sidecar that holds the Docker socket; starts/stops the harness containers
 harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
 scripts/codemap.js    npm run codemap
