@@ -18,6 +18,11 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npm --version
+# Optional: Claude Code, for pipeline steps done with the coding tool "claude".
+# Left out unless a version is named (HARNESS_CLAUDE_CODE in .env, for example
+# "latest"); it is downloaded from the npm registry at build time.
+ARG CLAUDE_CODE_VERSION=
+RUN if [ -n "$CLAUDE_CODE_VERSION" ]; then npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && claude --version; fi
 USER appuser
 # pytest, in the same Python environment as Aider and `python3`. At this
 # version it adds three packages (pytest, pluggy, iniconfig) and changes none

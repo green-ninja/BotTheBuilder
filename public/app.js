@@ -701,10 +701,11 @@ function runTitle(run) {
   return `Step ${run.step + 1}${run.step_name ? `: ${run.step_name}` : ''}`;
 }
 
-/** Who did a run: "by aider (model name)", as far as it was recorded. */
+/** Who did a run: "by aider (Claude Code, model name)", as far as it was recorded. The tool is named when it is not Aider. */
 function runBy(run) {
   if (!run.agent) return '';
-  return `by ${run.agent}${run.model ? ` (${run.model})` : ''}`;
+  const how = [run.tool && run.tool !== 'aider' ? (TOOL_LABELS[run.tool] ?? run.tool).split(' (')[0] : '', run.model].filter(Boolean).join(', ');
+  return `by ${run.agent}${how ? ` (${how})` : ''}`;
 }
 
 /** One harness run in the ticket panel: which step, when, how long, how it ended, who did it, and its log if kept. */
@@ -997,6 +998,13 @@ async function harnessAction(path, body) {
 
 // --- Pipeline editor -----------------------------------------------------------
 
+// The coding tools a model step can be done with, as the server names them.
+const TOOL_LABELS = {
+  aider: 'Aider (the model proposes the changes in one go)',
+  claude: 'Claude Code (works on its own: reads, runs commands, tries again)',
+  custom: 'The agent command of this machine (HARNESS_AGENT_CMD)',
+};
+
 const pipelineDialog = $('#pipeline-dialog');
 let pipelineDraft = []; // the steps as currently shown in the editor
 let pipelineMaxReturns = 0; // and the send-back limit shown there
@@ -1023,6 +1031,8 @@ function readPipelineDraft() {
     kind: row.querySelector('[name=kind]').value,
     prompt: row.querySelector('[name=prompt]')?.value ?? pipelineDraft[index]?.prompt ?? '',
     command: row.querySelector('[name=command]')?.value ?? pipelineDraft[index]?.command ?? '',
+    tool: row.querySelector('[name=tool]')?.value ?? pipelineDraft[index]?.tool ?? '',
+    model: row.querySelector('[name=model]')?.value ?? pipelineDraft[index]?.model ?? '',
   }));
 }
 
@@ -1049,6 +1059,18 @@ function renderPipelineDraft() {
             el('input', { name: 'command', value: step.command ?? '', required: true, maxLength: 500, placeholder: 'for example npm test, or pytest', autocomplete: 'off', spellcheck: false }),
           )
         : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 }));
+    // A model step may be done with another coding tool and another model than the ones in Settings.
+    const tool = el('select', { name: 'tool' }, el('option', { value: '', textContent: 'As in Settings' }), ...Object.entries(TOOL_LABELS).map(([value, textContent]) => el('option', { value, textContent })));
+    tool.value = step.tool ?? '';
+    const own =
+      step.kind === 'test'
+        ? null
+        : el(
+            'div',
+            { className: 'row' },
+            el('label', { textContent: 'Done with' }, tool),
+            el('label', { textContent: 'Model for this step' }, el('input', { name: 'model', value: step.model ?? '', maxLength: 200, placeholder: 'as in Settings', autocomplete: 'off', spellcheck: false })),
+          );
     const button = (text, title, action, disabled = false) => {
       const node = el('button', { type: 'button', textContent: text, title, disabled });
       node.addEventListener('click', () => {
@@ -1074,6 +1096,7 @@ function renderPipelineDraft() {
       ),
       el('div', { className: 'row' }, el('label', { textContent: 'Name' }, name), el('label', { textContent: 'Kind' }, kind)),
       body,
+      ...(own ? [own] : []),
     );
   });
   $('#pipeline-steps').replaceChildren(...rows);
@@ -1197,7 +1220,7 @@ const settingsDialog = $('#settings-dialog');
 let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
-const SETTINGS_FIELDS = ['llm_url', 'model', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args'];
+const SETTINGS_FIELDS = ['llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args'];
 
 
 /** One sentence on what was found at the local LLM address in the saved settings. */
@@ -1634,6 +1657,7 @@ settingsForm.addEventListener('submit', async (event) => {
       // A different server has different models: fall back to automatic when the address changes.
       llm_model: fields.llm_url.value.trim() === (savedLlmUrl ?? '') ? fields.llm_model.value : '',
       model: fields.model.value,
+      tool: fields.tool.value,
       timeout_minutes: Number(fields.timeout_minutes.value),
       max_parallel: Number(fields.max_parallel.value),
       base_branch: fields.base_branch.value,

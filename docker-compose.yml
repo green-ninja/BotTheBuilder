@@ -44,6 +44,9 @@ services:
       args:
         # The Aider image to build on. Must be Debian-based, with a user "appuser".
         AIDER_IMAGE: ${HARNESS_BASE_IMAGE:-paulgauthier/aider-full:latest}
+        # Optional: a version of Claude Code to add to the image (for example
+        # "latest"), for pipeline steps done with the coding tool "claude".
+        CLAUDE_CODE_VERSION: ${HARNESS_CLAUDE_CODE:-}
     image: botthebuilder-harness:local
     entrypoint: ["true"]
     restart: "no"

@@ -278,7 +278,8 @@ The other fields are optional:
 
 | Field | Use it to |
 | --- | --- |
-| Time limit per step | Stop Aider if one pipeline step takes longer than this many minutes. |
+| Coding tool | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
+| Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
 | Tickets worked on at the same time | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
 | Base branch | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
 | Read-only context files | Give Aider files to read but not change on every ticket, such as your conventions. |
@@ -391,6 +392,12 @@ the ticket's branch.
   the field empty if you do not need it. Test steps run a command and ignore
   it. A project with its own pipeline has its own general instructions.
 - Each step has a **name**, a **kind** and **instructions**.
+  - "Done with" and "Model for this step" (report and code steps) let one
+    step use another coding tool or another model than the ones in Settings:
+    a cheap model for the plan and a strong one for the code, say, or a
+    review by a different model than the one that wrote the code. Left as
+    they are, the step uses what is in Settings. The list of harness runs in
+    a ticket says which model did each step.
   - Kind "Report" means the step reads and writes an answer, which becomes its
     comment on the ticket. It changes no code. Use it for planning, checking,
     reviewing and quality assurance.

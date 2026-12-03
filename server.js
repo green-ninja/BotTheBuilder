@@ -360,6 +360,11 @@ const MAX_PIPELINE_STEPS = 12;
 // test: no model; a command is run, and if it fails the ticket goes back to the code step before it.
 const STEP_KINDS = ['analyse', 'code', 'test'];
 const MAX_COMMAND = 500;
+// What a model step is done with. aider: the model proposes changes and Aider applies them, in one go.
+// claude: Claude Code, which works on its own (reads files, runs commands, tries again) until it is done.
+// custom: an agent command set on the host (HARNESS_AGENT_CMD), for any other tool.
+export const TOOLS = ['aider', 'claude', 'custom'];
+const MODEL_NAME = /^[\w.:/@-]*$/;
 
 /**
  * The step a ticket returns to when step `index` is not satisfied, or -1 if
@@ -475,7 +480,15 @@ export function validatePipeline(steps) {
     if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
     const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
     if (step.kind === 'test') return { name, kind: 'test', command: singleLine(requiredText(step.command, `${where}: command`, MAX_COMMAND), `${where}: command`, MAX_COMMAND) };
-    return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000) };
+    // A model step may name its own model and its own coding tool; left out, the harness settings apply.
+    const own = {};
+    const model = step.model === undefined || step.model === null ? '' : singleLine(step.model, `${where}: model`, 200, MODEL_NAME);
+    if (model) own.model = model;
+    if (step.tool !== undefined && step.tool !== null && step.tool !== '') {
+      if (!TOOLS.includes(step.tool)) throw new HttpError(422, `${where}: tool must be one of: ${TOOLS.join(', ')} (or left out, to use the one from the harness settings)`);
+      own.tool = step.tool;
+    }
+    return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000), ...own };
   });
   checked.forEach((step, i) => {
     if (step.kind === 'test' && sendBackTarget(checked, i) < 0) {
@@ -708,9 +721,10 @@ export function llmEnv(llm, address, variables = {}) {
   // Aider would override them with temperature 0, which sends some reasoning
   // models into endless repetition; this tells the harness to leave them alone.
   const sampling = { HARNESS_SERVER_SAMPLING: '1' };
-  if (llm.kind === 'ollama') return { OLLAMA_API_BASE: llmBase(address), AIDER_MODEL: `ollama_chat/${llm.model}`, ...sampling };
+  // HARNESS_MODEL_PREFIX: what Aider needs in front of a model name of this server, for a pipeline step that names its own model.
+  if (llm.kind === 'ollama') return { OLLAMA_API_BASE: llmBase(address), AIDER_MODEL: `ollama_chat/${llm.model}`, HARNESS_MODEL_PREFIX: 'ollama_chat/', ...sampling };
   // OpenAI-compatible servers usually ignore the key, but Aider insists on one being set.
-  return { OPENAI_API_BASE: `${llmBase(address)}/v1`, OPENAI_API_KEY: variables.OPENAI_API_KEY ?? 'local', AIDER_MODEL: `openai/${llm.model}`, ...sampling };
+  return { OPENAI_API_BASE: `${llmBase(address)}/v1`, OPENAI_API_KEY: variables.OPENAI_API_KEY ?? 'local', AIDER_MODEL: `openai/${llm.model}`, HARNESS_MODEL_PREFIX: 'openai/', ...sampling };
 }
 
 // The harness settings the human edits in the board. Stored as JSON in the
@@ -720,6 +734,7 @@ const HARNESS_DEFAULTS = {
   llm_url: '', // address of a local LLM server; when set, its model is used and `model` is ignored
   llm_model: '', // a model of that server; empty = the first one it reports
   model: '',
+  tool: 'aider', // the coding tool for pipeline steps that name none: aider, claude or custom (see TOOLS)
   base_branch: '',
   read_files: 'docs/CONVENTIONS.md',
   aider_args: '',
@@ -729,7 +744,7 @@ const HARNESS_DEFAULTS = {
   images: 'auto', // whether images attached to tickets are given to the model: auto, on or off (see imageEnv)
   variables: {}, // provider keys and endpoints, and any other AIDER_* option
 };
-const VARIABLE_NAME = /^(?:AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(?:KEY|BASE|VERSION))$/;
+const VARIABLE_NAME = /^(?:(?:AIDER|ANTHROPIC|CLAUDE_CODE)_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(?:KEY|BASE|VERSION))$/;
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/;
 const MAX_VARIABLES = 30;
 
@@ -758,7 +773,11 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
     next.llm_url = address;
   }
   if (body.llm_model !== undefined) next.llm_model = singleLine(body.llm_model, 'llm_model', 300);
-  if (body.model !== undefined) next.model = singleLine(body.model, 'model', 200, /^[\w.:/@-]*$/);
+  if (body.model !== undefined) next.model = singleLine(body.model, 'model', 200, MODEL_NAME);
+  if (body.tool !== undefined) {
+    if (!TOOLS.includes(body.tool)) throw new HttpError(422, `tool must be one of: ${TOOLS.join(', ')}`);
+    next.tool = body.tool;
+  }
   if (body.base_branch !== undefined) next.base_branch = singleLine(body.base_branch, 'base_branch', 200, /^[\w./-]*$/);
   if (body.read_files !== undefined) next.read_files = singleLine(body.read_files, 'read_files', 1000);
   if (body.aider_args !== undefined) next.aider_args = singleLine(body.aider_args, 'aider_args', 2000);
@@ -789,7 +808,7 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
     }
     for (const [name, value] of Object.entries(body.variables)) {
       if (!VARIABLE_NAME.test(name)) {
-        throw new HttpError(422, `${name.slice(0, 80)} is not an allowed variable name. Allowed: AIDER_... and names ending in _API_KEY, _API_BASE or _API_VERSION`);
+        throw new HttpError(422, `${name.slice(0, 80)} is not an allowed variable name. Allowed: AIDER_..., ANTHROPIC_..., CLAUDE_CODE_... and names ending in _API_KEY, _API_BASE or _API_VERSION`);
       }
       if (value === null) delete next.variables[name];
       else if (typeof value !== 'string' || value === '') throw new HttpError(422, `${name} needs a value (or null to remove it)`);
@@ -805,6 +824,7 @@ export function harnessEnv(config) {
   return {
     ...config.variables,
     ...(config.model ? { AIDER_MODEL: config.model } : {}),
+    ...(config.tool && config.tool !== 'aider' ? { HARNESS_TOOL: config.tool } : {}),
     ...(config.base_branch ? { HARNESS_BASE_BRANCH: config.base_branch } : {}),
     ...(config.read_files ? { HARNESS_READ: config.read_files } : {}),
     ...(config.aider_args ? { HARNESS_AIDER_ARGS: config.aider_args } : {}),
@@ -1039,9 +1059,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       step_name: steps[step]?.name ?? '',
       step_kind: steps[step]?.kind ?? '',
       returns: underWay ? item.pipeline_returns : 0,
-      // Who does this run: the harness's agent name, and the model it is given.
+      // Who does this run: the harness's agent name, with which coding tool, and the model it is given.
+      // A step may name its own tool and model; a test step uses neither.
       agent: last.agent ?? '',
-      model: llm?.model ?? configFor(item.project).model,
+      tool: steps[step]?.kind === 'test' ? '' : steps[step]?.tool || configFor(item.project).tool,
+      model: steps[step]?.kind === 'test' ? '' : steps[step]?.model || (llm?.model ?? configFor(item.project).model),
       slot,
       started_at: new Date(now()).toISOString(),
     });
@@ -1218,6 +1240,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       llm_model: config.llm_model,
       llm: llmView(),
       model: config.model,
+      tool: config.tool,
       base_branch: config.base_branch,
       read_files: config.read_files,
       aider_args: config.aider_args,

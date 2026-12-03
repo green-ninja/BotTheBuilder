@@ -53,7 +53,7 @@ in, else the repository selected at the time of the upgrade; add
 `items.blocked_by` (1.14), `items.question_at` (1.15) and
 `items.resume_step` (1.17); add `items.assignee`, filled for existing items
 from the claiming agent or the activity log, and `runs.agent` and
-`runs.model` (1.24); add `runs.slot` (1.25).
+`runs.model` (1.24); add `runs.slot` (1.25); add `runs.tool` (1.26).
 
 ### `items`
 
@@ -125,7 +125,7 @@ with their item.
 | `item_id` | INTEGER | NOT NULL, references `items`, ON DELETE CASCADE |
 | `project` | TEXT | the item's project when the run started |
 | `step`, `step_name`, `step_kind` | INTEGER, TEXT, TEXT | the pipeline step the run was started for (0 for a ticket taken from To Do) |
-| `agent`, `model` | TEXT | who did the run: the harness's agent name and the model it was given; empty if not recorded |
+| `agent`, `model`, `tool` | TEXT | who did the run: the harness's agent name, the model it was given (the step's own if it names one) and the coding tool (`aider`, `claude`, `custom`; empty for a test step); empty if not recorded |
 | `slot` | INTEGER | which harness container did the run (0 = the first); this is also how the supervisor knows which container an unfinished run belongs to |
 | `returns` | INTEGER | the item's `pipeline_returns` at the start, to tell a send-back from a step forward |
 | `started_at`, `ended_at` | TEXT | `ended_at` is NULL while the container runs |
@@ -176,7 +176,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1) and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -769,7 +769,8 @@ the ticket delivers it.
 ### Pipeline
 
 A ticket is worked on in steps. The pipeline is an ordered list of 1 to 12
-steps, each with a `name`, a `kind` and a `prompt`. It is stored as JSON in
+steps, each with a `name`, a `kind` and a `prompt`, and optionally a `tool`
+and a `model` of its own (`validatePipeline`; `TOOLS` lists the tools). It is stored as JSON in
 the setting `harness_pipeline`; while that is empty, `DEFAULT_PIPELINE` in
 `server.js` applies (Plan, Check the plan against the codebase, Write the
 code, Review the code, Fix the review findings, Quality assurance). The human
@@ -864,6 +865,34 @@ Per step:
   title, description and acceptance criteria and the full comment history. An
   `analyse` step is also given the diff of the ticket's branch against the
   base branch, cut off after `HARNESS_DIFF_CHARS` characters (default 20000).
+- The coding tool (`run_model_step`): the step's `tool`, else `HARNESS_TOOL`
+  (the setting), else Aider. All three are run by `run_process`, which passes
+  the output on to the log and applies the time limit and the runaway guard.
+  The step's `model`, if any, replaces the model of the settings (`--model`;
+  for Aider with `HARNESS_MODEL_PREFIX` in front, which `llmEnv` sets to the
+  provider prefix of a local LLM server). The prompt is the same for all
+  tools except for a section "How you work here" and the wording about files
+  "in the chat", since Aider is handed files while the others find them
+  (`build_prompt(..., tool)`).
+  - `claude` (`claude_command`, `run_claude`): `HARNESS_CLAUDE_CMD` (default
+    `claude`) with `--print --output-format stream-json --verbose`, the prompt
+    on standard input, `--allowedTools Read,Glob,Grep` for an `analyse` step
+    and `Read,Glob,Grep,Edit,Write,Bash` plus `--permission-mode acceptEdits`
+    for a `code` step, `--model`, and `--add-dir` for attached images.
+    `ClaudeStream` turns each JSON line into log text (the model's words,
+    `[Tool] input`) and takes the answer from the final `result` object; a
+    result with `is_error` fails the step with its `errors`. `CLAUDE_CONFIG_DIR`
+    points into the work directory and
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set.
+  - `custom` (`run_custom`): `HARNESS_AGENT_CMD`, with the prompt on standard
+    input and in `HARNESS_PROMPT_FILE`, plus `HARNESS_STEP_KIND` and
+    `HARNESS_STEP_MODEL`. The answer is the content of `HARNESS_ANSWER_FILE`
+    if the command wrote it, else what it printed. Without the variable the
+    run ends as a configuration problem (exit code 2).
+  - Tools other than Aider do not commit: after a `code` step
+    `commit_changes` commits what they left in the working copy.
+  - A tool whose program is not in the image fails the step with a comment
+    that names it.
 - Aider runs once, non-interactively (`--message-file`, `--yes-always`), with
   streaming output (so the log shows progress), shell-command suggestions and
   URL fetching disabled, its own history files kept out of the repository,
@@ -1212,6 +1241,10 @@ README.
 | A ticket carries its project, and the harness goes where the ticket says | One global "selected repository" meant every ticket was worked on wherever the board happened to point, and switching mid-ticket had to be forbidden. With the project on the ticket, the board's project is only a view: it can change freely while work continues elsewhere, and tickets of several projects queue up naturally. |
 | Settings are sent with every start, not stored in the launcher | The launcher stays stateless, and a change takes effect at the next ticket without restarting anything. |
 | Harness containers have fixed names, one per slot | "At most one per slot, and at most `HARNESS_MAX_PARALLEL` in all" then rests on Docker's unique names, not on bookkeeping that could drift. With the default setting there is one harness and one ticket at a time, as before. |
+| Coding tools are a fixed list chosen by name; the commands behind them are host settings | Letting the board (which has no login) name a command would let any caller run anything in the harness container with the model's credentials. So a caller picks `aider`, `claude` or `custom`, and what `custom` runs, like `HARNESS_AIDER_CMD` and `HARNESS_CLAUDE_CMD`, comes from `.env` only (`HOST_ONLY` in `launcher.js`). |
+| Claude Code runs with a list of allowed tools, not with permissions switched off | `--dangerously-skip-permissions` would also allow web access, sub-agents and whatever tools are added later. Naming the tools keeps a report step read-only and a code step to files and the shell, which is what a step needs. In print mode a tool that is not allowed is refused and the run goes on. |
+| Claude Code is not in the harness image unless asked for | It is a second large download, tied to one provider, and useless with a local model. `HARNESS_CLAUDE_CODE` in `.env` adds it at build time. |
+| A step's tool and model are part of the pipeline, not of the ticket | Which model plans and which one reviews is a decision about the process. It is made once, where the steps are defined, and a project can decide differently through its own pipeline. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | One failed container holds all automatic starts | Until tickets can be set aside one by one, a failure may mean something is wrong for all of them (a rejected key, a model that is gone). Stopping new starts keeps that from being paid for several times over; the containers already running finish their step. |

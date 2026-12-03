@@ -70,9 +70,20 @@ DIFF_CHARS = int(os.environ.get("HARNESS_DIFF_CHARS", "20000"))  # how much of t
 MAX_OUTPUT_CHARS = int(os.environ.get("HARNESS_MAX_OUTPUT_CHARS", "600000"))  # a step that prints more than this is stopped; 0 = no limit
 SERVER_SAMPLING = os.environ.get("HARNESS_SERVER_SAMPLING") == "1"  # leave temperature to the model server
 TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was started for; empty = take the next one
+# The coding tool a model step is done with, unless the step names its own:
+# "aider" (the model proposes changes, Aider applies them), "claude" (Claude
+# Code, which reads files and runs commands on its own until it is done) or
+# "custom" (the command in HARNESS_AGENT_CMD, for any other agent).
+TOOL = os.environ.get("HARNESS_TOOL", "aider")
+TOOL_NAMES = {"aider": "Aider", "claude": "Claude Code", "custom": "The agent command"}
+CLAUDE_CMD = shlex.split(os.environ.get("HARNESS_CLAUDE_CMD", "claude"))
+AGENT_CMD = shlex.split(os.environ.get("HARNESS_AGENT_CMD", ""))
+# What Aider needs in front of a model name of the local LLM server (set by BotTheBuilder when one is in use).
+MODEL_PREFIX = os.environ.get("HARNESS_MODEL_PREFIX", "")
 
 CLONE = os.path.join(WORK_DIR, "repo")
 CHAT_HISTORY = os.path.join(WORK_DIR, "aider.chat.history.md")
+ANSWER_FILE = os.path.join(WORK_DIR, "answer.md")  # where a custom agent command may write its answer
 MODEL_SETTINGS = os.path.join(WORK_DIR, "aider.model.settings.yml")
 MODEL_METADATA = os.path.join(WORK_DIR, "aider.model.metadata.json")
 # Images the human attached to the ticket. They are stored next to the working
@@ -316,13 +327,34 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general=""):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider"):
     step = steps[index]
     analyse = step["kind"] == "analyse"
+    # Aider is handed files and answers once. The other tools are agents: they look around and act by themselves.
+    agentic = tool != "aider"
     lines = [
         "You are working on ticket #%d from the project board." % item["id"],
         'This is step %d of %d of the work on this ticket: "%s".' % (index + 1, len(steps), step["name"]),
     ]
+    if agentic:
+        lines += [
+            "",
+            "# How you work here",
+            "You are running unattended in a fresh clone of the project's repository (the current directory), on this",
+            "ticket's branch. Nobody can answer you while you work. Find and read the files you need yourself.",
+        ]
+        context = [name for name in READ_FILES if os.path.isfile(os.path.join(CLONE, name))]
+        if context:
+            lines += ["Read these first; they hold for all work in this repository: %s." % ", ".join(context)]
+        if analyse:
+            lines += ["Do not change any file in this step. The last message you write is the result of this step."]
+        else:
+            lines += [
+                "Run the project's tests, or whatever else shows that your change works, and keep going until it does.",
+                "Do not commit, push, switch branches or rewrite history: when you finish, everything you changed is",
+                "committed to the ticket's branch for you. The last message you write is the result of this step: say",
+                "briefly what you did.",
+            ]
     if general.strip():
         # What the human wants every step to keep in mind comes first; the step's own instructions follow and build on it.
         lines += ["", "# General instructions (they apply to every step of the work on this ticket)", general.strip()]
@@ -360,10 +392,10 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         lines += [
             "",
             "# Images attached to the ticket",
-            "The human attached these images. They are part of this conversation as image files; look at them,",
+            "The human attached these images. %s look at them," % ("They are files on this machine; open each one and" if agentic else "They are part of this conversation as image files;"),
             "they belong to the task (a screenshot of the problem, a mock-up of what is wanted, and so on):",
         ]
-        lines += ['- %s (attached as "%s")' % (os.path.basename(path), name) for path, name in images]
+        lines += ['- %s (attached as "%s")' % (path if agentic else os.path.basename(path), name) for path, name in images]
         lines += ["They are for you to look at. Do not add them to the repository or refer to their path in the code."]
     if unseen:
         lines += [
@@ -382,7 +414,7 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         ]
         lines += ["- " + path for path in conflicts]
         lines += [
-            "They are in the chat and contain conflict markers (<<<<<<<, =======, >>>>>>>). Before anything else,",
+            "They %scontain conflict markers (<<<<<<<, =======, >>>>>>>). Before anything else," % ("" if agentic else "are in the chat and "),
             "resolve every conflict: keep what both sides intended (this ticket's change and the change from `%s`)" % BASE_BRANCH,
             "and remove all the markers. Then do the task of this step.",
         ]
@@ -391,9 +423,14 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         lines += [
             "- Do not change any file. Your written answer is the result of this step and is passed on to the next step.",
             "- Be brief and concrete. Do not list things that are fine, and do not speculate about problems you cannot point to.",
-            "- Write the complete answer in one message. If files are added to the chat after your answer, reply with the",
-            "  complete answer again, improved by what you now see. Never reply with only a short acknowledgement.",
         ]
+        if agentic:
+            lines += ["- Write the complete answer in your last message; what you wrote before it is not passed on."]
+        else:
+            lines += [
+                "- Write the complete answer in one message. If files are added to the chat after your answer, reply with the",
+                "  complete answer again, improved by what you now see. Never reply with only a short acknowledgement.",
+            ]
     else:
         lines += [
             "- Documentation is part of the change: update every documentation file the change affects.",
@@ -442,7 +479,7 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
     return "\n".join(lines) + "\n"
 
 
-def aider_command(prompt_file, kind, files=(), images=()):
+def aider_command(prompt_file, kind, files=(), images=(), step_model=""):
     command = AIDER_CMD + [
         "--message-file", prompt_file,
         "--yes-always",
@@ -464,7 +501,9 @@ def aider_command(prompt_file, kind, files=(), images=()):
     ]
     if kind == "analyse":
         command += ["--chat-mode", "ask"]  # answer in words; edit nothing
-    model = os.environ.get("AIDER_MODEL", "")
+    if step_model:
+        command += ["--model", step_model]  # this step's own model, instead of the one from the settings
+    model = step_model or os.environ.get("AIDER_MODEL", "")
     if SERVER_SAMPLING and model:
         # Aider sends temperature 0 unless told otherwise. A local model server
         # has its own sampling settings for its model; let those apply.
@@ -485,36 +524,54 @@ def aider_command(prompt_file, kind, files=(), images=()):
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
-def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general=""):
-    """Runs Aider for one step.
+def run_process(command, name, stdin_text=None, show=None, env=None):
+    """Runs a coding tool in the working copy and passes what it prints on to the log.
 
-    Returns (exit code or None if it was stopped, last output lines, reason it
-    was stopped or None). It is stopped when it exceeds the time limit, when
-    the model keeps printing the same lines, or when it prints far too much.
+    Returns (exit code or None if it was stopped, last lines of what was
+    logged, reason it was stopped or None). It is stopped when it exceeds the
+    time limit, when it keeps printing the same lines, or when it prints far
+    too much. `show`, if given, turns a line the tool printed into the text
+    to log, or None to log nothing for it.
     """
-    prompt_file = os.path.join(WORK_DIR, "prompt-%d-step-%d.md" % (item["id"], index + 1))
-    with open(prompt_file, "w", encoding="utf-8") as handle:
-        handle.write(build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general))
-    command = aider_command(prompt_file, steps[index]["kind"], conflicts, images)
     log("running: " + " ".join(shlex.quote(part) for part in command))
-
-    process = subprocess.Popen(command, cwd=CLONE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    stopped = []  # why Aider was stopped, if it was
+    try:
+        process = subprocess.Popen(
+            command, cwd=CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        )
+    except OSError as error:
+        raise TicketFailed(
+            "%s could not be started (%s). The program has to be installed in the harness image (HARNESS_IMAGE); see the README on coding tools." % (name, error)
+        )
+    stopped = []  # why the tool was stopped, if it was
 
     def stop(reason):
         if not stopped:
             stopped.append(reason)
             process.kill()
 
-    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop, ["Aider did not finish within %g minutes and was stopped." % TIMEOUT_MINUTES])
+    def feed():
+        try:
+            process.stdin.write(stdin_text)
+            process.stdin.close()
+        except (OSError, ValueError):
+            pass  # the tool ended without reading all of it
+
+    if stdin_text is not None:
+        threading.Thread(target=feed, daemon=True).start()
+    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop, ["%s did not finish within %g minutes and was stopped." % (name, TIMEOUT_MINUTES)])
     timer.start()
     tail = []
     recent = collections.deque(maxlen=LOOP_WINDOW)
     printed = 0
     try:
-        for line in process.stdout:
+        for raw in process.stdout:
+            line = raw if show is None else show(raw)
+            if line is None:
+                continue
+            if not line.endswith("\n"):
+                line += "\n"
             print(line, end="", flush=True)
-            tail.append(line.rstrip())
+            tail.extend(line.rstrip().splitlines())
             del tail[:-OUTPUT_TAIL_LINES]
             printed += len(line)
             text = line.strip()
@@ -528,6 +585,148 @@ def run_aider(item, steps, index, may_send_back, may_ask, conflicts=(), images=(
     finally:
         timer.cancel()
     return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
+
+
+def run_aider(prompt, kind, conflicts=(), images=(), model=""):
+    """Runs Aider for one step. Returns (exit code or None, last output lines, reason it was stopped or None, the model's answer)."""
+    prompt_file = os.path.join(WORK_DIR, "prompt.md")
+    with open(prompt_file, "w", encoding="utf-8") as handle:
+        handle.write(prompt)
+    code, output, stopped = run_process(aider_command(prompt_file, kind, conflicts, images, model), "Aider")
+    return code, output, stopped, written_answer()
+
+
+class ClaudeStream:
+    """Reads what Claude Code prints in its "stream-json" output format: one JSON object per line.
+
+    Each line becomes readable text for the log: what the model wrote, and
+    which tool it used. The last object, of type "result", carries the final
+    answer, which is the result of the step, and what the run cost.
+    """
+
+    def __init__(self):
+        self.answer = ""
+        self.error = None
+        self.usage = None  # (tokens sent, tokens received, cost in USD or None), once the run has ended
+
+    def show(self, raw):
+        event = parse_json(raw.strip())
+        if not isinstance(event, dict):
+            return raw  # not JSON: a warning or an error message; show it as it is
+        kind = event.get("type")
+        if kind == "assistant":
+            shown = []
+            for block in (event.get("message") or {}).get("content") or []:
+                if block.get("type") == "text" and block.get("text"):
+                    shown.append(block["text"])
+                elif block.get("type") == "tool_use":
+                    shown.append("[%s] %s" % (block.get("name"), json.dumps(block.get("input"), ensure_ascii=False)[:300]))
+            return "\n".join(shown) or None
+        if kind == "result":
+            self.answer = event.get("result") or ""
+            if event.get("is_error"):
+                # A run that failed carries no answer: it says what went wrong under "errors", and how under "subtype".
+                self.error = "; ".join(str(entry) for entry in event.get("errors") or []) or self.answer or str(event.get("subtype") or "error")
+            usage = event.get("usage") or {}
+            sent = sum(usage.get(name) or 0 for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            self.usage = (sent, usage.get("output_tokens") or 0, event.get("total_cost_usd"))
+            return "[result: %s, %s turn(s)]" % (event.get("subtype") or "done", event.get("num_turns", "?"))
+        return None  # system and tool-result events are not worth a log line
+
+
+def claude_command(kind, model="", images=()):
+    """Claude Code, unattended: the prompt comes on standard input, and only the tools named here may be used."""
+    # A report step reads; a code step may also edit files and run commands. Nothing else (no web access, no sub-agents).
+    tools = "Read,Glob,Grep" if kind == "analyse" else "Read,Glob,Grep,Edit,Write,Bash"
+    command = CLAUDE_CMD + ["--print", "--output-format", "stream-json", "--verbose", "--allowedTools", tools]
+    if kind != "analyse":
+        command += ["--permission-mode", "acceptEdits"]
+    model = model or os.environ.get("AIDER_MODEL", "")  # the model of the harness settings serves every tool
+    if model:
+        command += ["--model", model]
+    if images:
+        command += ["--add-dir", ATTACHMENTS_DIR]  # the attached images lie outside the working copy
+    return command
+
+
+def run_claude(prompt, kind, images=(), model=""):
+    """Runs Claude Code for one step. Returns like run_aider."""
+    stream = ClaudeStream()
+    env = dict(os.environ)
+    # Its own files go next to the working copy and vanish with this container; no updates or telemetry from here.
+    env.setdefault("CLAUDE_CONFIG_DIR", os.path.join(WORK_DIR, "claude-config"))
+    env.setdefault("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    code, output, stopped = run_process(claude_command(kind, model, images), "Claude Code", stdin_text=prompt, show=stream.show, env=env)
+    if stream.error and not stopped:
+        raise TicketFailed("Claude Code ended with an error: %s" % stream.error[:2000])
+    return code, output, stopped, stream.answer.strip()
+
+
+def run_custom(prompt, kind, model=""):
+    """Runs the agent command set on the host (HARNESS_AGENT_CMD) for one step. Returns like run_aider.
+
+    The command gets the prompt on standard input and in the file named by
+    HARNESS_PROMPT_FILE, and is told the kind of step and the model. Its
+    answer is what it writes to the file named by HARNESS_ANSWER_FILE or, if
+    it writes none, everything it printed.
+    """
+    if not AGENT_CMD:
+        raise ConfigError('The coding tool "custom" needs the command to run: set HARNESS_AGENT_CMD in .env on this machine.')
+    prompt_file = os.path.join(WORK_DIR, "prompt.md")
+    with open(prompt_file, "w", encoding="utf-8") as handle:
+        handle.write(prompt)
+    if os.path.exists(ANSWER_FILE):
+        os.remove(ANSWER_FILE)
+    env = dict(os.environ, HARNESS_STEP_KIND=kind, HARNESS_STEP_MODEL=model or os.environ.get("AIDER_MODEL", ""), HARNESS_PROMPT_FILE=prompt_file, HARNESS_ANSWER_FILE=ANSWER_FILE)
+    printed = []
+
+    def show(raw):
+        printed.append(raw)
+        return raw
+
+    code, output, stopped = run_process(AGENT_CMD, "The agent command", stdin_text=prompt, show=show, env=env)
+    try:
+        with open(ANSWER_FILE, encoding="utf-8", errors="replace") as handle:
+            answer = handle.read()
+    except OSError:
+        answer = "".join(printed)[-60000:]
+    return code, output, stopped, answer.strip()
+
+
+def commit_changes(message):
+    """Commits whatever a tool that does not commit by itself left changed in the working copy."""
+    git("add", "-A")
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=CLONE).returncode != 0:
+        git("commit", "--quiet", "--no-verify", "-m", message)
+
+
+def step_tool(step):
+    """The coding tool for a step: its own, else the one from the harness settings."""
+    tool = step.get("tool") or TOOL
+    return tool if tool in TOOL_NAMES else "aider"
+
+
+def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general=""):
+    """Has the step's coding tool do one analyse or code step.
+
+    Returns (exit code or None if it was stopped, last output lines, reason it
+    was stopped or None, the answer the model wrote). Tools that do not commit
+    their changes have them committed here.
+    """
+    step = steps[index]
+    tool = step_tool(step)
+    model = step.get("model") or ""
+    prompt = build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general, tool)
+    if tool == "aider":
+        # A model of the local LLM server is addressed through the same provider as the server's default model.
+        return run_aider(prompt, step["kind"], conflicts, images, MODEL_PREFIX + model if model else "")
+    if tool == "claude":
+        result = run_claude(prompt, step["kind"], images, model)
+    else:
+        result = run_custom(prompt, step["kind"], model)
+    if step["kind"] == "code" and result[0] == 0:
+        commit_changes("%s (ticket #%d: %s)" % (step["name"], item["id"], item["title"]))
+    return result
 
 
 def run_command(command):
@@ -679,12 +878,12 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
             merged = git("rev-parse", "HEAD")
             images, unseen = fetch_attachments(item)
-            code, output, stopped = run_aider(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
+            tool_name = TOOL_NAMES[step_tool(step)]
+            code, output, stopped, answer = run_model_step(item, steps, index, may_send_back, questions, conflicts, images, unseen, general)
             if stopped:
                 raise TicketFailed(stopped)
             if code != 0:
-                raise TicketFailed("Aider exited with code %d." % code)
-            answer = written_answer()
+                raise TicketFailed("%s exited with code %d." % (tool_name, code))
             verdict = step_verdict(answer)
             send_back = may_send_back and verdict == "send_back"
             if questions and verdict == "question":
@@ -705,19 +904,19 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             pass
         elif step["kind"] == "analyse":
             if not answer:
-                raise TicketFailed("Aider finished without writing an answer.")
+                raise TicketFailed("%s finished without writing an answer." % tool_name)
             result = answer
         else:
             left = unresolved_conflicts(conflicts)
             if left:
                 raise TicketFailed(
-                    "The base branch `%s` was merged into the ticket's branch, but Aider left conflict markers in: %s. Nothing was pushed."
-                    % (BASE_BRANCH, ", ".join(left))
+                    "The base branch `%s` was merged into the ticket's branch, but %s left conflict markers in: %s. Nothing was pushed."
+                    % (BASE_BRANCH, tool_name, ", ".join(left))
                 )
             commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
             if not commits and index == first_code_step and not send_back and not behind:
-                raise TicketFailed("Aider finished without committing any change.")
+                raise TicketFailed("%s finished without committing any change." % tool_name)
             result = "No changes were needed in this step."
             if commits:
                 changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
@@ -797,7 +996,7 @@ def submit_for_review(item, steps):
     elif current.get("pipeline_returns"):
         notes += ["The ticket was sent back a step %d time(s) on the way, and every step was satisfied in the end." % current["pipeline_returns"], ""]
     summary = "\n".join(
-        ["Aider finished ticket #%d: all %d pipeline steps are done." % (item_id, len(steps)), ""]
+        ["The harness finished ticket #%d: all %d pipeline steps are done." % (item_id, len(steps)), ""]
         + notes
         + delivered
         + ["", "The result of each step is in the comments above."]

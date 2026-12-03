@@ -229,6 +229,12 @@ you define the steps. The built-in default is:
   ("Step 3/6 · Write the code ..."), and those comments plus the ticket's
   branch are all the next step is given. So the reviewer in step 4 really is a
   fresh pair of eyes, and you can read on the ticket what every step did.
+- **A step can have its own model and its own coding tool.** In the Pipeline
+  editor every report and code step has "Done with" and "Model for this
+  step". Leave them as they are and the step uses what is in Settings. Fill
+  them in to plan with a cheap model and write the code with a strong one, or
+  to have the review done by a different model than the one that wrote the
+  code. See [Coding tools](#coding-tools).
 - **General instructions** at the top of the Pipeline editor apply to every
   step: the model is given them first, then the step's own instructions. Write
   there what always holds (the role to take, the style to follow, the language
@@ -270,6 +276,49 @@ you define the steps. The built-in default is:
   took, and how often it sent a ticket back, asked or failed. A step that
   takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
+
+### Coding tools
+
+A report or code step is done by a coding tool, which talks to the model.
+Which one is set in Settings (**Coding tool**) and can be different for a
+single step (Pipeline editor, "Done with").
+
+| Tool | How it works | What it needs |
+| --- | --- | --- |
+| **Aider** (default) | The model is given the ticket and answers once: a report, or the changes, which Aider applies and commits. Works with every model Aider supports, including a local LLM server | Nothing: it is in the harness image |
+| **Claude Code** | An agent: it reads the files it needs by itself, changes them, runs commands such as your tests and tries again until it is done. Usually better at getting a change right the first time, and slower and more expensive per step | Claude Code in the harness image (below) and `ANTHROPIC_API_KEY` under "API keys and provider settings" |
+| **The agent command of this machine** | Any other agent you can start with a command | `HARNESS_AGENT_CMD` in `.env` (below) |
+
+- **Adding Claude Code to the harness image:** put `HARNESS_CLAUDE_CODE=latest`
+  (or a version number) into `.env` and run `docker compose up -d --build`.
+  The image is then built with `npm install -g @anthropic-ai/claude-code`.
+  A step that names Claude Code while it is not in the image fails with a
+  comment that says so.
+- **What Claude Code may do:** it runs with `--print` (no questions, the
+  prompt on standard input) and an explicit list of tools: a report step may
+  only read (`Read`, `Glob`, `Grep`); a code step may also edit files and run
+  shell commands (`Edit`, `Write`, `Bash`, with `--permission-mode
+  acceptEdits`). It is never started with `--dangerously-skip-permissions`.
+  What it changed is committed by the harness. Its log shows what it wrote and
+  which tools it used.
+- **The model:** the **Model** of the settings, or of the step, is passed to
+  whichever tool does the step (`--model`). Names differ between tools: for
+  Claude Code use Anthropic's names or aliases (`sonnet`, `opus`). A local LLM
+  server is used by Aider only; with one configured, a step's own model is the
+  name of a model of that server. `ANTHROPIC_...` and `CLAUDE_CODE_...`
+  variables can be stored with the API keys, for example `ANTHROPIC_BASE_URL`
+  for a gateway.
+- **Your own agent command:** `HARNESS_AGENT_CMD` is run in the ticket's
+  working copy (the program must be in the harness image). It gets the prompt
+  on standard input and in the file `$HARNESS_PROMPT_FILE`, the kind of step
+  in `$HARNESS_STEP_KIND` (`analyse` or `code`) and the model in
+  `$HARNESS_STEP_MODEL`. Its answer is what it writes to
+  `$HARNESS_ANSWER_FILE`, or everything it prints if it writes no such file.
+  Changes it leaves in the working copy are committed by the harness; exit
+  code 0 means it finished.
+- Whatever the tool, the rules of the pipeline are the same: one step per
+  fresh container, the same instructions, verdict lines, questions and
+  follow-up suggestions, and the same time limit and runaway guard.
 
 ### Attachments and models that can see
 
@@ -398,14 +447,15 @@ database and apply from the next ticket.
 | *(project)* | Not a setting any more: each ticket is worked on in its own project's folder. Choose the project in the top bar |
 | Local LLM server | Address of an LLM server on your computer or network. Its model is detected and used; see [Using a local model](#using-a-local-model) |
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
-| Model | Aider's model, for example `sonnet`, when no local LLM server is set |
+| Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
+| Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
 | Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
 | Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
 | Merge on Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |
-| API keys and provider settings | Variables ending in `_API_KEY`, `_API_BASE` or `_API_VERSION`, and any Aider option as `AIDER_...`. A stored key is never shown again; it can only be replaced or removed |
+| API keys and provider settings | Variables ending in `_API_KEY`, `_API_BASE` or `_API_VERSION`, any Aider option as `AIDER_...`, and settings of Claude Code as `ANTHROPIC_...` or `CLAUDE_CODE_...`. A stored key is never shown again; it can only be replaced or removed |
 
 **In `.env` on this machine only.** These decide what the harness container
 is and what it can reach, so they cannot be changed from the board. Run
@@ -418,6 +468,9 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_IMAGE` | `botthebuilder-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
 | `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `botthebuilder-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
+| `HARNESS_CLAUDE_CODE` | not set | A version of Claude Code (`latest`, or a number) to add to `botthebuilder-harness:local`. Takes effect at the next `docker compose up -d --build` |
+| `HARNESS_CLAUDE_CMD` | `claude` | The command run for a step done with Claude Code |
+| `HARNESS_AGENT_CMD` | not set | The command behind the coding tool "the agent command of this machine" |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |

@@ -12,7 +12,7 @@ import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { reconcileNotice } from '../public/notice.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, Refused, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, checkTransition, createApp, createHarnessControl, detectLlm, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, TOOLS, checkTransition, createApp, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -484,7 +484,7 @@ test('every harness run of a ticket is kept: which step, how long, how it ended,
   // Started: a run is open. It has no end, no outcome and no stored log yet.
   await next();
   assert.deepEqual(await runs(), [
-    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', slot: 0, started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
+    { id: 1, item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', agent: 'aider', model: '', tool: 'aider', slot: 0, started_at: '2026-11-29T10:01:00.000Z', ended_at: null, exit_code: null, outcome: null, seconds: null, has_log: false },
   ]);
   assert.equal((await human('GET', `/api/items/${id}/runs/1/log`)).status, 404, 'no log while it runs');
   await next(30);
@@ -2664,6 +2664,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
     llm_model: '',
     llm: null,
     model: '',
+    tool: 'aider',
     base_branch: '',
     read_files: 'docs/CONVENTIONS.md',
     aider_args: '',
@@ -3440,9 +3441,9 @@ test('a local LLM server is recognised by what it answers', async (t) => {
   assert.deepEqual((await detectLlm(hostile.url)).models, ['good']);
 
   // What Aider is told for each kind.
-  assert.deepEqual(llmEnv({ kind: 'openai', model: 'org/model:Q4' }, 'http://host.docker.internal:9931/'), { OPENAI_API_BASE: 'http://host.docker.internal:9931/v1', OPENAI_API_KEY: 'local', AIDER_MODEL: 'openai/org/model:Q4', HARNESS_SERVER_SAMPLING: '1' });
+  assert.deepEqual(llmEnv({ kind: 'openai', model: 'org/model:Q4' }, 'http://host.docker.internal:9931/'), { OPENAI_API_BASE: 'http://host.docker.internal:9931/v1', OPENAI_API_KEY: 'local', AIDER_MODEL: 'openai/org/model:Q4', HARNESS_MODEL_PREFIX: 'openai/', HARNESS_SERVER_SAMPLING: '1' });
   assert.deepEqual(llmEnv({ kind: 'openai', model: 'm' }, 'http://h:1/v1', { OPENAI_API_KEY: 'real-key' }).OPENAI_API_KEY, 'real-key', 'a stored key is used if the server wants one');
-  assert.deepEqual(llmEnv({ kind: 'ollama', model: 'qwen2.5-coder:14b' }, 'http://host.docker.internal:11434'), { OLLAMA_API_BASE: 'http://host.docker.internal:11434', AIDER_MODEL: 'ollama_chat/qwen2.5-coder:14b', HARNESS_SERVER_SAMPLING: '1' });
+  assert.deepEqual(llmEnv({ kind: 'ollama', model: 'qwen2.5-coder:14b' }, 'http://host.docker.internal:11434'), { OLLAMA_API_BASE: 'http://host.docker.internal:11434', AIDER_MODEL: 'ollama_chat/qwen2.5-coder:14b', HARNESS_MODEL_PREFIX: 'ollama_chat/', HARNESS_SERVER_SAMPLING: '1' });
   assert.deepEqual(llmEnv(null, ''), {});
   assert.deepEqual(llmEnv({ kind: 'openai', model: null }, 'http://h:1'), {}, 'nothing is set while no model is usable');
 });
@@ -3864,7 +3865,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
   assert.equal(run.code, 0, run.stdout);
   ticket = await item(id);
   assert.deepEqual([ticket.status, ticket.claimed_by, ticket.pipeline_step], ['Review', null, null]);
-  assert.deepEqual(ticket.comments.slice(-2).map((c) => c.body.split('\n')[0]), ['**Step 4/4 · Fix findings**', `Aider finished ticket #${id}: all 4 pipeline steps are done.`]);
+  assert.deepEqual(ticket.comments.slice(-2).map((c) => c.body.split('\n')[0]), ['**Step 4/4 · Fix findings**', `The harness finished ticket #${id}: all 4 pipeline steps are done.`]);
   assert.match(ticket.comments.at(-2).body, /No changes were needed in this step\./);
   assert.match(ticket.comments.at(-1).body, new RegExp(`Branch: \`${branch}\`[\\s\\S]*Commits on the branch:\\n- stub: step 2 of ticket ${id}\\n[\\s\\S]*- feature-${id}\\.txt`));
   assert.equal(ticket.docs_updated, false);
@@ -4254,6 +4255,213 @@ test('harness.py sends a ticket back a step when a step is not satisfied, within
   assert.deepEqual([ticket.status, ticket.pipeline_returns, ticket.pipeline_unresolved], ['Review', 0, false]);
   assert.doesNotMatch(stubCalls().at(-1).prompt, /# How to finish this step/);
   assert.match(stubCalls().at(-1).prompt, /- Do not ask questions\. Make reasonable assumptions and state them\./);
+});
+
+test('a pipeline step can name its own coding tool and its own model; left out, the harness settings apply', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  assert.deepEqual(TOOLS, ['aider', 'claude', 'custom']);
+
+  // The pipeline: what a step names is kept, what it leaves out is not stored at all.
+  const plan = { name: 'Plan', kind: 'analyse', prompt: 'Plan it.', tool: 'claude', model: 'opus' };
+  const saved = await human('PUT', '/api/harness/pipeline', {
+    steps: [plan, { name: 'Build', kind: 'code', prompt: 'Build it.', tool: '', model: '  ' }, { name: 'Test', kind: 'test', command: 'npm test', tool: 'claude', model: 'opus' }, { name: 'Review', kind: 'analyse', prompt: 'Review it.', model: 'org/Model-GGUF:Q4' }],
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.steps, [
+    plan,
+    { name: 'Build', kind: 'code', prompt: 'Build it.' },
+    { name: 'Test', kind: 'test', command: 'npm test' }, // a command needs neither
+    { name: 'Review', kind: 'analyse', prompt: 'Review it.', model: 'org/Model-GGUF:Q4' },
+  ]);
+  assert.deepEqual((await agent('GET', '/pipeline')).data.steps[0], plan, 'the harness is told');
+  for (const [field, value, message] of [['tool', 'cursor', /tool must be one of: aider, claude, custom/], ['tool', 7, /tool must be one of/], ['model', 'two words', /model contains characters/], ['model', 5, /model must be a single line/]]) {
+    const bad = await human('PUT', '/api/harness/pipeline', { steps: [{ ...plan, [field]: value }] });
+    assert.equal(bad.status, 422, `${field} ${value}`);
+    assert.match(bad.data.error, message);
+  }
+
+  // The setting for steps that name no tool. Only a tool other than Aider is mentioned to the harness.
+  assert.equal((await human('PATCH', '/api/harness/config', { tool: 'vim' })).status, 422);
+  const config = await human('PATCH', '/api/harness/config', { tool: 'custom', model: 'sonnet', variables: { ANTHROPIC_API_KEY: 'sk-ant-test-value', ANTHROPIC_BASE_URL: 'http://gateway.local', CLAUDE_CODE_USE_BEDROCK: '1' } });
+  assert.equal(config.status, 200);
+  assert.equal(config.data.tool, 'custom');
+  assert.deepEqual(config.data.variables.map((variable) => [variable.name, variable.secret]), [['ANTHROPIC_API_KEY', true], ['ANTHROPIC_BASE_URL', false], ['CLAUDE_CODE_USE_BEDROCK', false]]);
+  assert.equal(harnessEnv({ ...config.data, variables: {} }).HARNESS_TOOL, 'custom');
+  assert.equal('HARNESS_TOOL' in harnessEnv({ tool: 'aider', variables: {}, timeout_minutes: 60 }), false);
+
+  // Each run notes the tool and the model that did it: the step's own where it names them.
+  const id = await itemIn('To Do');
+  await next();
+  assert.equal(launcher.starts[0].env.HARNESS_TOOL, 'custom');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  for (const step of [0, 1, 2]) {
+    await agent('POST', `/items/${id}/step`, { step, output: 'done' });
+    launcher.state = { state: 'exited', exit_code: 0 };
+    await next();
+  }
+  const runs = (await human('GET', `/api/items/${id}`)).data.runs;
+  assert.deepEqual(runs.map((run) => [run.step_name, run.tool, run.model]), [['Plan', 'claude', 'opus'], ['Build', 'custom', 'sonnet'], ['Test', '', ''], ['Review', 'custom', 'org/Model-GGUF:Q4']]);
+
+  // The launcher: Claude Code's own settings may come from a caller, the commands that are run may not.
+  assert.deepEqual(callerEnv({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://x', CLAUDE_CODE_USE_BEDROCK: '1', HARNESS_TOOL: 'claude', HARNESS_MODEL_PREFIX: 'openai/' }), { ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://x', CLAUDE_CODE_USE_BEDROCK: '1', HARNESS_TOOL: 'claude', HARNESS_MODEL_PREFIX: 'openai/' });
+  for (const name of ['HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD']) assert.throws(() => callerEnv({ [name]: 'sh -c evil' }), Refused, name);
+  assert.equal(forwardedEnv({ HARNESS_AGENT_CMD: 'my-agent --run', ANTHROPIC_API_KEY: 'k' }).HARNESS_AGENT_CMD, 'my-agent --run', 'the host\'s own .env is where such a command comes from');
+});
+
+test('harness.py does a step with the coding tool it names: Aider, Claude Code or a command of the host', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.', tool: 'claude', model: 'opus' },
+      { name: 'Build', kind: 'code', prompt: 'Build it.', tool: 'custom' },
+      { name: 'Review', kind: 'analyse', prompt: 'Review it.', model: 'big-model' },
+      { name: 'Fix', kind: 'code', prompt: 'Fix it.', tool: 'claude' },
+    ],
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'btb-tools-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(join(repo, 'docs'), { recursive: true });
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  writeFileSync(join(repo, 'docs', 'CONVENTIONS.md'), 'Be tidy.\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+
+  const stubLog = join(dir, 'stub-log.jsonl');
+  // Plays Claude Code in print mode: reads the prompt from standard input, prints one JSON object per line, and
+  // (in a step that may edit) leaves a changed file behind without committing it.
+  const claude = join(dir, 'stub-claude.mjs');
+  writeFileSync(claude, `
+    import { appendFileSync, readFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(0, 'utf8');
+    const step = Number(prompt.match(/This is step (\\d+) of/)[1]);
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', step, args, prompt, configDir: process.env.CLAUDE_CONFIG_DIR, quiet: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC }) + '\\n');
+    const say = (event) => console.log(JSON.stringify(event));
+    say({ type: 'system', subtype: 'init', session_id: 's1', tools: ['Read'] });
+    if (process.env.STUB_CLAUDE === 'error') {
+      say({ type: 'system', subtype: 'api_retry', error: 'rate_limit', attempt: 10 });
+      say({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Request rejected (429)'], num_turns: 1 });
+      process.exit(1);
+    }
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Let me look at the README first.' }, { type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } }] } });
+    say({ type: 'user', message: { content: [{ type: 'tool_result', content: '# Project' }] } });
+    console.log('a warning that is not JSON');
+    if (args.includes('acceptEdits')) appendFileSync('fixed-by-claude.txt', 'fixed in step ' + step + '\\n');
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'ANSWER of step ' + step + '.' }] } });
+    say({ type: 'result', subtype: 'success', is_error: false, result: 'ANSWER of step ' + step + '.\\n\\nSTEP RESULT: DONE', num_turns: 2, total_cost_usd: 0.0421, usage: { input_tokens: 1200, cache_read_input_tokens: 300, output_tokens: 250 } });
+  `);
+  // Plays any other agent, started by a command of the host: prompt on standard input, answer into a file.
+  const custom = join(dir, 'stub-agent.mjs');
+  writeFileSync(custom, `
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    const prompt = readFileSync(0, 'utf8');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'custom', prompt, sameInFile: readFileSync(process.env.HARNESS_PROMPT_FILE, 'utf8') === prompt, kind: process.env.HARNESS_STEP_KIND, model: process.env.HARNESS_STEP_MODEL }) + '\\n');
+    appendFileSync('built-by-agent.txt', 'built\\n');
+    console.log('chatter that is not the answer');
+    if (process.env.STUB_AGENT !== 'noanswerfile') writeFileSync(process.env.HARNESS_ANSWER_FILE, 'Built the thing.');
+  `);
+  const aider = join(dir, 'stub-aider.mjs');
+  writeFileSync(aider, `
+    import { appendFileSync, readFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'aider', args, prompt }) + '\\n');
+    appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\nAider reviewed it. No findings.\\n\\n> Tokens: 10 sent, 10 received.\\n');
+  `);
+  const node = `"${process.execPath}"`;
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), STUB_LOG: stubLog, AIDER_MODEL: 'sonnet', HARNESS_AIDER_CMD: `${node} "${aider}"`, HARNESS_CLAUDE_CMD: `${node} "${claude}"`, HARNESS_AGENT_CMD: `${node} "${custom}"`, ...extraEnv };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const calls = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const flag = (args, name) => args[args.indexOf(name) + 1];
+  const id = await itemIn('To Do', { title: 'Add export' });
+  const branch = `botthebuilder/${id}-add-export`;
+
+  // Step 1, a report by Claude Code: it may only read, gets the prompt on standard input, and its final answer is the result.
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  let call = calls().at(-1);
+  assert.deepEqual([call.tool, call.step], ['claude', 1]);
+  assert.deepEqual(call.args.slice(0, 4), ['--print', '--output-format', 'stream-json', '--verbose']);
+  assert.deepEqual([flag(call.args, '--allowedTools'), flag(call.args, '--model'), call.args.includes('--permission-mode')], ['Read,Glob,Grep', 'opus', false], 'a report step cannot edit, and uses the model the step names');
+  assert.ok(!call.args.some((arg) => /skip-permissions|bypassPermissions/.test(arg)), 'it is never given a free hand');
+  assert.deepEqual([call.configDir, call.quiet], [join(dir, 'work', 'claude-config'), '1'], 'its own files stay with this run, and it does not phone home');
+  assert.match(call.prompt, /# How you work here\n[\s\S]*Find and read the files you need yourself\.\nRead these first; they hold for all work in this repository: docs\/CONVENTIONS\.md\.\nDo not change any file in this step/);
+  assert.doesNotMatch(call.prompt, /added to the chat/);
+  let ticket = await item(id);
+  assert.equal(ticket.pipeline_step, 1);
+  assert.equal(ticket.comments.at(-1).body, '**Step 1/4 · Plan**\n\nANSWER of step 1.\n\nSTEP RESULT: DONE');
+  // The log is readable: what the model wrote and which tools it used, not the raw JSON.
+  assert.match(run.stdout, /Let me look at the README first\.\n\[Read\] \{"file_path": "README\.md"\}\na warning that is not JSON\nANSWER of step 1\.\n\[result: success, 2 turn\(s\)\]/);
+  assert.doesNotMatch(run.stdout, /"type"|tool_result/);
+
+  // Step 2, code by the host's own agent command: what it changed is committed for it, and its answer file is the result.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  call = calls().at(-1);
+  assert.deepEqual([call.tool, call.kind, call.model, call.sameInFile], ['custom', 'code', 'sonnet', true]);
+  assert.match(call.prompt, /keep going until it does\.\nDo not commit, push, switch branches/);
+  assert.equal(git('log', '-1', '--format=%s', branch), `Build (ticket #${id}: Add export)`);
+  assert.equal(git('show', `${branch}:built-by-agent.txt`), 'built');
+  ticket = await item(id);
+  assert.match(ticket.comments.at(-1).body, /^\*\*Step 2\/4 · Build\*\*\n\nCommitted to `botthebuilder\/1-add-export`:\n- Build \(ticket #1: Add export\)\n\nFiles changed in this step:\n- built-by-agent\.txt$/);
+
+  // Step 3, a report by Aider with a model of its own: on a local LLM server, addressed like that server's other models.
+  run = await runHarness({ HARNESS_MODEL_PREFIX: 'openai/' });
+  assert.equal(run.code, 0, run.stdout);
+  call = calls().at(-1);
+  assert.deepEqual([call.tool, flag(call.args, '--model'), flag(call.args, '--chat-mode')], ['aider', 'openai/big-model', 'ask']);
+  assert.doesNotMatch(call.prompt, /How you work here/);
+  assert.match(call.prompt, /added to the chat/);
+
+  // Step 4, code by Claude Code: it may edit and run commands, with the model of the settings; then the ticket is handed over.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  call = calls().at(-1);
+  assert.deepEqual([flag(call.args, '--allowedTools'), flag(call.args, '--permission-mode'), flag(call.args, '--model')], ['Read,Glob,Grep,Edit,Write,Bash', 'acceptEdits', 'sonnet']);
+  assert.equal(git('show', `${branch}:fixed-by-claude.txt`), 'fixed in step 4');
+  ticket = await item(id);
+  assert.equal(ticket.status, 'Review');
+  assert.match(ticket.comments.at(-2).body, /Committed to `botthebuilder\/1-add-export`:\n- Fix \(ticket #1: Add export\)/);
+
+  // When Claude Code fails, the ticket says why in its own words.
+  const second = await itemIn('To Do', { title: 'Second' });
+  run = await runHarness({ STUB_CLAUDE: 'error' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /stopped on this ticket at step 1\/4 "Plan": Claude Code ended with an error: Request rejected \(429\)/);
+  // A tool that is not in the harness image is named as the problem.
+  run = await runHarness({ HARNESS_CLAUDE_CMD: join(dir, 'no-such-program') });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /Claude Code could not be started \(.*\)\. The program has to be installed in the harness image/);
+
+  // The tool of the settings serves steps that name none; "custom" without a command on the host is a configuration problem.
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Just do it', kind: 'code', prompt: 'Do it.' }] });
+  await human('POST', `/api/items/${second}/move`, { status: 'To Do' });
+  run = await runHarness({ HARNESS_TOOL: 'custom', HARNESS_AGENT_CMD: '' });
+  assert.equal(run.code, 2, run.stdout);
+  assert.match(run.stdout, /CONFIGURATION PROBLEM: The coding tool "custom" needs the command to run: set HARNESS_AGENT_CMD/);
+  run = await runHarness({ HARNESS_TOOL: 'custom', STUB_AGENT: 'noanswerfile' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(calls().at(-1).tool, 'custom');
+  assert.equal((await item(second)).status, 'Review');
 });
 
 test('openapi.json documents exactly the routes the server has', async (t) => {

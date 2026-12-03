@@ -3,6 +3,60 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) A coding tool and a model per pipeline step
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Second of the suggestions: pluggable agents
+and a model per step.
+
+What changed:
+
+- A report or code step of the pipeline can name its own `model` and its own
+  `tool`. Left out, the harness settings apply. Test steps have neither.
+- Coding tools (`TOOLS`): `aider` (as before, the default), `claude` (Claude
+  Code: works on its own, reads files, runs commands, tries again) and
+  `custom` (an agent command set on the host). New harness setting `tool`
+  for steps that name none.
+- `harness.py` runs every tool through one runner with the same time limit
+  and runaway guard. Claude Code is started in print mode with the prompt on
+  standard input, a list of allowed tools (reading only for a report step;
+  editing and the shell for a code step) and never with permissions switched
+  off; its JSON stream becomes a readable log and its final result the answer.
+  What a tool other than Aider changed is committed by the harness.
+- New host settings in `.env`: `HARNESS_CLAUDE_CODE` (adds Claude Code to the
+  harness image at build time; not installed otherwise), `HARNESS_CLAUDE_CMD`
+  and `HARNESS_AGENT_CMD`. A caller of the launcher cannot set the two
+  commands. `ANTHROPIC_...` and `CLAUDE_CODE_...` variables can be stored in
+  the board and are passed to the harness.
+- With a local LLM server, a step's own model is a model of that server
+  (`HARNESS_MODEL_PREFIX`).
+- Harness runs record the `tool`, and the model of the step that ran.
+- UI: "Done with" and "Model for this step" in the Pipeline editor, "Coding
+  tool" in Settings, the tool in the list of harness runs.
+- The review summary now begins "The harness finished ticket ...".
+- Existing databases get the new column `runs.tool` on startup.
+- API version is now 1.26.0.
+
+Not checked against the real Claude Code program: it could not be installed
+in the environment this was written in. Its command line and output format
+are taken from its documentation, and the tests use a stand-in that prints
+the documented format.
+
+Files touched:
+
+- `harness.py` (`run_process`, `run_aider`, `ClaudeStream`, `claude_command`,
+  `run_claude`, `run_custom`, `commit_changes`, `step_tool`,
+  `run_model_step`, `build_prompt`, `aider_command`, `run_step`), `server.js`
+  (`TOOLS`, `validatePipeline`, `mergeHarnessConfig`, `harnessEnv`, `llmEnv`,
+  `VARIABLE_NAME`, `openRun`, `getConfig`), `launcher.js` (`HOST_ONLY`,
+  `isForwardable`), `db.js` (`runs.tool`, `migrate`, `startRun`)
+- `public/index.html`, `public/app.js` (`TOOL_LABELS`, `renderPipelineDraft`,
+  `readPipelineDraft`, `runBy`)
+- `Dockerfile.harness`, `docker-compose.yml`, `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Several tickets can be worked on at the same time
 
 Requested directly by the human, so there is no ticket id: "Implement all of

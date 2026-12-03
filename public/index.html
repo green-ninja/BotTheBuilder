@@ -235,6 +235,16 @@
           <input name="timeout_minutes" type="number" min="1" max="1440" step="1" required>
         </label>
       </div>
+      <label>Coding tool
+        <select name="tool">
+          <option value="aider">Aider: the model proposes the changes of a step in one go</option>
+          <option value="claude">Claude Code: works on its own (reads files, runs commands, tries again)</option>
+          <option value="custom">The agent command of this machine (HARNESS_AGENT_CMD in .env)</option>
+        </select>
+      </label>
+      <p class="hint">What the steps of the pipeline are done with, unless a step names its own tool in the Pipeline
+        editor. Aider is built in and works with every model, also a local one. Claude Code has to be added to the
+        harness image first and needs ANTHROPIC_API_KEY below; see "Coding tools" in the README.</p>
       <div class="row">
         <label>Base branch
           <input name="base_branch" placeholder="the branch checked out in the repository" autocomplete="off" spellcheck="false">

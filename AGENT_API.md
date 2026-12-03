@@ -300,6 +300,10 @@ If you want to work step by step, the item tells you where it stands:
   - `analyse`: write an answer, change nothing. `prompt` has the human's
     instructions.
   - `code`: change the code. `prompt` has the human's instructions.
+  - An `analyse` or `code` step may also carry `model` and `tool`: the model
+    and the coding tool (`aider`, `claude` or `custom`) the human wants that
+    step done with. They are meant for the built-in harness; if you can
+    switch models, use the one named.
   - `test`: do not use your own judgement. Run `command` in your working copy
     of the ticket's branch. Exit code 0: report the step as `done`. Any other
     exit code: report `send_back` with the command's output. The item then

@@ -180,16 +180,17 @@ const LAUNCHER_ONLY = new Set([
 ]);
 // Harness settings that only the host's .env may set: what is executed, and
 // the paths the harness script works in.
-const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
+const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
 
 function isForwardable(name) {
-  return /^(AIDER|HARNESS)_[A-Z0-9_]+$/.test(name) || /^[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION)$/.test(name);
+  return /^(AIDER|HARNESS|ANTHROPIC|CLAUDE_CODE)_[A-Z0-9_]+$/.test(name) || /^[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION)$/.test(name);
 }
 
 /**
  * The environment variables from the launcher's own environment (the host's
  * .env) that are handed on to the harness container: Aider's own settings
- * (AIDER_*), harness settings (HARNESS_*), provider credentials and endpoints
+ * (AIDER_*), harness settings (HARNESS_*), the settings of Claude Code
+ * (ANTHROPIC_*, CLAUDE_CODE_*), provider credentials and endpoints
  * (*_API_KEY, *_API_BASE, *_API_VERSION), and anything named in
  * HARNESS_FORWARD_ENV. Nothing else from the launcher's environment leaks in.
  * Returns a { NAME: value } map.
