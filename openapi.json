@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.35.0",
+    "version": "1.36.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -58,7 +58,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.35.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.36.0" }, "paths": {} } } }
           }
         }
       }
@@ -528,6 +528,32 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "description": "The item is not in Review or Done, has no branch, no token is stored, or the branch could not be pushed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The branch of ticket #7 could not be pushed to GitHub: The remote origin of the repository is not on github.com." } } } },
           "502": { "description": "GitHub refused, in its own words", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The pull request could not be opened: GitHub answered 401: Bad credentials" } } } }
+        }
+      }
+    },
+    "/api/items/{id}/digest": {
+      "post": {
+        "tags": ["Items (human)"],
+        "summary": "Ask for a summary of the item's conversation",
+        "description": "Every pipeline step is given the conversation on its item. When that has become long, the harness has the model summarise its older part, and later steps are given the summary in place of those comments (see `digest` of an item, and `history_chars` of the harness settings for when that happens by itself). This asks for it on one item, however short its conversation: it sets `digest_wanted`, and the harness writes the summary when the item's next step starts, of everything but the newest comment. Writing it takes a model, which is why it does not happen at once. The human still sees every comment.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": { "description": "The item with its comments, `digest_wanted` now true", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemDetail" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is archived or Done, or has fewer than two comments", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #12 has fewer than two comments: there is nothing to summarise yet." } } } }
+        }
+      },
+      "delete": {
+        "tags": ["Items (human)"],
+        "summary": "Discard the summary of the item's conversation",
+        "description": "Removes the summary (and a request for one). From the next step on the model is given the whole conversation again, until it is summarised anew: by itself if it is still longer than `history_chars`, or when asked for.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "responses": {
+          "200": { "description": "The item with its comments, `digest` null and `digest_wanted` false", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemDetail" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "There is no summary and none was asked for", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #12 has no summary of its conversation, and none was asked for." } } } }
         }
       }
     },
@@ -1397,6 +1423,40 @@
         }
       }
     },
+    "/api/agent/items/{id}/digest": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Hand in a summary of the older comments",
+        "description": "Stores a summary that stands in for the item's comments up to and including comment `upto` whenever the item is given to a model. The built-in harness writes one before a step when the conversation is longer than the harness setting `history_chars`, or when the human asked for one (`digest_wanted`, which this clears): it has the step's model summarise all but the newest comments, together with the summary there was. An agent of your own that reads the item should then use `digest.body` in place of the comments with an id up to `digest.upto`. The comments themselves are kept and the human sees them as before.",
+        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "security": [{ "agentToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["summary", "upto"],
+                "properties": {
+                  "summary": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "The summary" },
+                  "upto": { "type": "integer", "minimum": 1, "description": "The id of the last comment the summary covers. A comment of this item, and not one before what the summary there is covers" },
+                  "agent": { "type": "string", "description": "The agent's name, for the activity log. Defaults to the agent that claimed the item" }
+                }
+              },
+              "example": { "summary": "Plan in force: add an export button to the list view...", "upto": 41, "agent": "aider" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Stored", "content": { "application/json": { "schema": { "type": "object", "properties": { "stored": { "type": "boolean" }, "digest": { "type": "object", "description": "upto, created_at and chars, as in the item" } } }, "example": { "stored": true, "digest": { "upto": 41, "created_at": "2026-12-03T10:00:00.000Z", "chars": 1840 } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is archived or not In Progress", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
     "/api/agent/items/{id}/usage": {
       "post": {
         "tags": ["Agent"],
@@ -1686,6 +1746,8 @@
           "pull": { "type": ["object", "null"], "description": "The pull request the item's work was published as, or null. number and url; repo (owner/name on GitHub); state (open, merged or closed); ci, how its checks stand as last asked (pending, passing, failing, or none if the repository has no checks; null before the first look); note (the failing checks, or why GitHub could not be asked, or why no pull request could be opened, in which case there is no number); commit (the head commit); review (the id of the last review that requested changes and sent the item back); rejected (the commit whose failing checks sent it back)", "properties": { "number": { "type": "integer" }, "url": { "type": "string" }, "repo": { "type": "string" }, "state": { "type": "string" }, "ci": { "type": ["string", "null"] }, "note": { "type": ["string", "null"] }, "commit": { "type": "string" } } },
           "github_issue": { "type": ["integer", "null"], "description": "The number of the GitHub issue the item was imported from, if it was" },
           "replay_of": { "type": ["integer", "null"], "description": "For a replay: the id of the original item (see POST /api/items/{id}/replay)" },
+          "digest": { "type": ["object", "null"], "description": "The summary that stands in for the older comments when the item is given to a model, or null if the model is given all of them. upto: the id of the last comment it covers; created_at; chars: its length. In the detail of an item also body (the text) and comments (how many comments it covers). Written by the harness (POST /api/agent/items/{id}/digest), discarded by the human (DELETE /api/items/{id}/digest)" },
+          "digest_wanted": { "type": "boolean", "description": "Whether the human asked for a summary (POST /api/items/{id}/digest) that has not been written yet" },
           "run_model": { "type": "string", "description": "The model every report and code step of this item is done with, whatever the pipeline and the settings say; empty for none. Editable" },
           "run_tool": { "type": "string", "enum": ["", "aider", "claude", "custom"], "description": "The same for the coding tool. Editable" },
           "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
@@ -1874,6 +1936,9 @@
           "delivery": { "type": "string", "enum": ["merge", "pr"], "description": "How approved work is delivered, unless a project says otherwise. merge (default): moving an item to Done merges its branch in the local repository (see merge_on_done). pr: when an item is submitted for review its branch is pushed to GitHub and a pull request is opened; Done merges that pull request" },
           "github_token_set": { "type": "boolean", "description": "Whether a GitHub token is stored. The token itself is never returned" },
           "pr_ci_reject": { "type": "boolean", "description": "Whether a pull request whose checks fail sends its item back to the agent by itself (once per commit). Default false: the failing checks are only shown" },
+          "history_chars": { "type": "integer", "description": "When the conversation on a ticket would take more than this many characters in a prompt, the harness has the model summarise its older part first; later steps are given the summary, what the human wrote word for word and the newest comments in full. 0: never. Default 30000" },
+          "diff_chars": { "type": "integer", "description": "How many characters of a ticket's diff a report step is given at once. Default 20000" },
+          "diff_parts": { "type": "integer", "description": "A longer diff is read in up to this many parts of that size, each with an index of what every part defines and uses; the step takes notes on each part and writes its result from them. 0: a longer diff is cut off instead. Default 8" },
           "dep_cache": { "type": "boolean", "description": "Whether harness containers are given their project's download cache: a Docker volume per project, mounted at /cache, at which npm, yarn, pnpm, pip, uv, Go and Cargo are pointed, so that commands such as `npm ci` in a test step need not fetch every package again in each fresh container. Default false" },
           "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "How often a step is tried again by itself when it failed because the model provider had trouble (rate limit, overload, no connection). The waits are 1, 5, 15, 30 and 60 minutes. After that many tries the ticket is put on hold. Default 2; 0: never" },
@@ -2138,6 +2203,9 @@
           "delivery": { "type": "string", "enum": ["merge", "pr"], "description": "See the same field in the answer" },
           "github_token": { "type": ["string", "null"], "description": "A GitHub token that may push to the repositories and open and merge pull requests in them. Empty or null removes it. Write-only" },
           "pr_ci_reject": { "type": "boolean", "description": "See the same field in the answer" },
+          "history_chars": { "type": "integer", "description": "0, or 4000 to 400000. See the same field in the answer" },
+          "diff_chars": { "type": "integer", "minimum": 4000, "maximum": 400000, "description": "See the same field in the answer" },
+          "diff_parts": { "type": "integer", "minimum": 0, "maximum": 40, "description": "See the same field in the answer" },
           "dep_cache": { "type": "boolean", "description": "Whether harness containers are given their project's download cache: a Docker volume per project, mounted at /cache, at which npm, yarn, pnpm, pip, uv, Go and Cargo are pointed, so that commands such as `npm ci` in a test step need not fetch every package again in each fresh container. Default false" },
           "require_ready": { "type": "boolean", "description": "Whether the harness leaves To Do tickets alone that say too little to be done well: a description of fewer than 30 characters, or no acceptance criteria. Default false. Such tickets are listed under `unready` in GET /api/harness" },
           "retry_limit": { "type": "integer", "minimum": 0, "maximum": 5, "description": "See the same field in the answer" },

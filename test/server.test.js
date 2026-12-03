@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { parsePatch } from '../public/diff.js';
+import { digestNote } from '../public/digest.js';
 import { OTHER_MODEL, modelChoices } from '../public/models.js';
 import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { readyProblems } from '../public/ready.js';
@@ -3616,6 +3617,9 @@ test('harness settings are edited in the board, keys are write-only, and they re
     github_token_set: false,
     pr_ci_reject: false,
     dep_cache: false,
+    history_chars: 30000,
+    diff_chars: 20000,
+    diff_parts: 8,
     require_ready: false,
     retry_limit: 2,
     notify_url_set: false,
@@ -3702,6 +3706,9 @@ test('harness settings are edited in the board, keys are write-only, and they re
         HARNESS_READ: 'docs/CONVENTIONS.md,README.md',
         HARNESS_AIDER_ARGS: '--test-cmd "npm test" --auto-test',
         HARNESS_TIMEOUT_MINUTES: '45',
+        HARNESS_HISTORY_CHARS: '30000', // the settings for long tickets, as they are unless changed
+        HARNESS_DIFF_CHARS: '20000',
+        HARNESS_DIFF_PARTS: '8',
         HARNESS_IMAGES: '1', // a hosted model: Aider knows whether it can be shown images
         HARNESS_TICKET: String(orphan), // the container is told which ticket it is for
       },
@@ -4883,6 +4890,426 @@ test('harness.py runs one pipeline step per run and passes results on through th
   ticket = await item(id);
   assert.deepEqual([ticket.status, stubCalls().length - before], ['Review', 0]);
   assert.match(ticket.comments.at(-1).body, /all 2 pipeline steps are done/);
+});
+
+/** Evaluates a Python expression against harness.py, with `data` as the variable of that name. Sets come back as sorted lists. */
+function harnessEval(expression, data = null, env = {}) {
+  const code = `import json, sys, harness\ndata = json.load(sys.stdin)\nprint(json.dumps(${expression}, default=sorted))`;
+  return JSON.parse(execFileSync(python, ['-c', code], { cwd: ROOT, input: JSON.stringify(data), env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', ...env }, encoding: 'utf8' }));
+}
+
+test('harness.py breaks a long diff into parts that can each be read alone, and indexes what every part defines, calls and uses of the others', { skip: !python ? 'needs python3' : false }, () => {
+  const fileA = [
+    'diff --git a/a.js b/a.js',
+    'new file mode 100644',
+    'index 0000000..1111111',
+    '--- /dev/null',
+    '+++ b/a.js',
+    '@@ -0,0 +1,6 @@',
+    '+export const MAX_ITEMS = 50;',
+    '+export function loadItems(db) {',
+    '+  return db.all();',
+    '+}',
+    '+export const saveItem = (db, item) => {',
+    '+};',
+    '',
+  ].join('\n');
+  const fileB = [
+    'diff --git a/b.js b/b.js',
+    'index 2222222..3333333 100644',
+    '--- a/b.js',
+    '+++ b/b.js',
+    '@@ -10,4 +10,6 @@ function handle(req) {',
+    '   const db = open();',
+    '-  oldHelper();',
+    '+  const items = loadItems(db);',
+    '+  if (items.length > MAX_ITEMS) throw new TooMany();',
+    '+  audit(items);',
+    '   return db;',
+    '@@ -40,3 +42,1 @@ function other() {',
+    '-function oldHelper() {',
+    '-}',
+    ' // end',
+    '',
+  ].join('\n');
+  const diff = fileA + fileB;
+
+  // Short enough: one part. Too long for one: cut where a file ends, and nothing is lost.
+  assert.deepEqual(harnessEval('harness.split_diff(data, 100000)', diff), [diff]);
+  const parts = harnessEval('harness.split_diff(data[0], data[1])', [diff, Math.max(fileA.length, fileB.length)]);
+  assert.deepEqual(parts, [fileA, fileB]);
+
+  // The index: per part its files and lines, what it defines, where it changes, what it removes, and what it needs from elsewhere.
+  const index = harnessEval('harness.diff_index(data)', parts);
+  const lines = ({ path, added, removed, first, last, new: created, deleted }) => ({ path, added, removed, first, last, new: created, deleted });
+  assert.deepEqual(index[0].files.map(lines), [{ path: 'a.js', added: 6, removed: 0, first: 1, last: 6, new: true, deleted: false }]);
+  assert.deepEqual([index[0].functions, index[0].variables, index[0].uses, index[0].outside], [['loadItems', 'saveItem'], ['MAX_ITEMS'], {}, ['all']]);
+  assert.deepEqual(index[1].files.map(lines), [{ path: 'b.js', added: 3, removed: 3, first: 11, last: 13, new: false, deleted: false }]);
+  assert.deepEqual([index[1].functions, index[1].variables, index[1].inside, index[1].removes], [[], ['items'], ['handle', 'other'], ['oldHelper']]);
+  assert.deepEqual(index[1].uses, { MAX_ITEMS: 1, loadItems: 1 }, 'the names part 2 takes from part 1');
+  assert.deepEqual(index[1].elsewhere.loadItems, [1, 'a.js', 2, 'export function loadItems(db) {'], 'with the line that defines each');
+  assert.deepEqual(index[1].outside, ['TooMany', 'audit'], 'and what it calls that the ticket does not touch; "if" is not a call');
+  assert.equal(
+    harnessEval('harness.render_index(harness.diff_index(data), current=2)', parts),
+    [
+      `Part 1 of 2 (${fileA.length} characters)`,
+      '  a.js (new file, +6 -0)',
+      '    defines: MAX_ITEMS, loadItems(), saveItem()',
+      '    calls, not changed by this ticket: all()',
+      `Part 2 of 2 (${fileB.length} characters)   <- the part in front of you`,
+      '  b.js (lines 11-13, +3 -3)',
+      '    defines: items',
+      '    changes inside: handle(), other()',
+      '    removes: oldHelper',
+      '    uses from other parts: MAX_ITEMS [part 1], loadItems() [part 1]',
+      '    calls, not changed by this ticket: TooMany(), audit()',
+    ].join('\n'),
+  );
+  // Other languages name things differently.
+  const py = ['diff --git a/m.py b/m.py', '--- a/m.py', '+++ b/m.py', '@@ -1,0 +1,6 @@', '+LIMIT = 3', '+total = 0', '+class Store:', '+    def save(self, item):', '+        count = len(item)', '+async def fetch(url):', ''].join('\n');
+  const go = ['diff --git a/m.go b/m.go', '--- a/m.go', '+++ b/m.go', '@@ -1,0 +1,2 @@', '+func (s *Store) Save(item Item) error {', '+pub fn parse(input: &str) -> Ast {', ''].join('\n');
+  const other = harnessEval('[harness.index_part(text) for text in data]', [py, go]);
+  assert.deepEqual([other[0].functions, other[0].variables], [['Store', 'fetch', 'save'], ['LIMIT', 'total']], 'an indented assignment is a local, not worth the index');
+  assert.deepEqual(other[1].functions, ['Save', 'parse']);
+
+  // One file too long for a part: cut between its hunks, and each piece carries the file's header.
+  const hunk = (start, n) => `@@ -${start},0 +${start},${n} @@\n${Array.from({ length: n }, (_, i) => `+const value${start + i} = compute(${start + i});\n`).join('')}`;
+  const header = 'diff --git a/big.js b/big.js\nindex 1..2 100644\n--- a/big.js\n+++ b/big.js\n';
+  const hunks = [hunk(1, 15), hunk(101, 15), hunk(201, 15)];
+  const pieces = harnessEval('harness.split_diff(data, 1000)', header + hunks.join(''));
+  assert.deepEqual(pieces, hunks.map((text) => header + text));
+  // One hunk too long for a part: cut inside it, and the next piece says at which line it goes on.
+  const long = header + hunk(1, 60);
+  const cut = harnessEval('harness.split_diff(data, 1000)', long);
+  assert.ok(cut.length >= 3 && cut.every((piece) => piece.length <= 1000 && piece.startsWith(header)), `${cut.length} pieces`);
+  assert.equal(cut.flatMap((piece) => piece.split('\n').filter((line) => line.startsWith('+const'))).join('\n'), long.split('\n').filter((line) => line.startsWith('+const')).join('\n'), 'no line lost, none twice');
+  assert.match(cut[1], /\n@@ -1 \+\d+ @@ \(the same hunk, continued\)\n\+const value/);
+  const ranges = harnessEval('[[e["files"][0]["first"], e["files"][0]["last"]] for e in harness.diff_index(data)]', cut);
+  assert.equal(ranges[0][0], 1);
+  assert.equal(ranges.at(-1)[1], 60);
+  for (let i = 1; i < ranges.length; i++) assert.equal(ranges[i][0], ranges[i - 1][1] + 1, 'the line numbers of a continued hunk go on where the piece before stopped');
+
+  // Beyond the limit of parts: indexed, marked as not read, and the step is told to say so. With the limit 0, the old cut.
+  const env = { HARNESS_DIFF_CHARS: '1000', HARNESS_DIFF_PARTS: '2', HARNESS_BASE_BRANCH: 'main' };
+  const section = (reading, extra = {}) => harnessEval('(setattr(harness, "full_diff", lambda: data), "\\n".join(harness.changes_section(harness.branch_changes(), True, False, ' + reading + ', ["NOTE-ONE"])))[1]', long, { ...env, ...extra });
+  const first = section(2);
+  assert.match(first, /^\n# Changes made for this ticket so far: part 2 of \d\n/);
+  assert.match(first, /\nPart 3 of \d \(\d+ characters\) {3}\(not read: beyond the limit of 2 parts\)\n/);
+  assert.match(first, /Say in the result of this step that it does not cover\nthe changes in: big\.js\./);
+  assert.match(first, /\n## Your notes on the parts before this one\n\n### Part 1\nNOTE-ONE\n\n## Part 2 of \d\ndiff --git a\/big\.js/);
+  const whole = section(0, { HARNESS_DIFF_PARTS: '0' });
+  assert.match(whole, /^\n# Changes made for this ticket so far \(diff against the base branch\)\n/);
+  assert.match(whole, /\n\[\.\.\. diff cut off after 1000 characters \.\.\.\]$/);
+  // An agent reads the diff itself; it is given the index and the command.
+  const agentic = harnessEval('(setattr(harness, "full_diff", lambda: data), "\\n".join(harness.changes_section(harness.branch_changes(), True, True)))[1]', long, env);
+  assert.match(agentic, /Read it yourself, a file at\na time: `git diff origin\/main\.\.\.HEAD -- <file>`/);
+  assert.match(agentic, /\n {2}big\.js \(lines 1-60, \+60 -0\)\n {4}defines: value1, value10,/);
+  assert.doesNotMatch(agentic, /\+const value1 =/);
+});
+
+/**
+ * A repository and a stand-in for Aider for the tests of long tickets. The stand-in records every call (STUB_LOG) and
+ * answers by what it is asked: a summary of the conversation, notes on one part of a diff, or the result of a step.
+ * A code step writes two files that are long enough to need several parts.
+ */
+function longTicketSetup(t, base) {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-long-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(join(repo, 'docs'), { recursive: true });
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  writeFileSync(join(repo, 'docs', 'CONVENTIONS.md'), 'Be tidy.\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
+    const summary = prompt.startsWith('You keep the notes on ticket');
+    const step = summary ? 0 : Number(prompt.match(/This is step (\\d+) of/)[1]);
+    const part = Number(prompt.match(/Write your notes on part (\\d+)\\./)?.[1] ?? 0);
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ step, ask, summary, part, prompt, args, cwd: process.cwd() }) + '\\n');
+    const history = args[args.indexOf('--chat-history-file') + 1];
+    const say = (text) => {
+      appendFileSync(history, '\\n# aider chat started at 2026-12-03 10:00:00\\n\\n#### the prompt\\n\\n' + text + '\\n\\n> Tokens: 1.0k sent, 100 received. Cost: $0.01 message, $0.01 session.  \\n');
+      console.log('Tokens: 1.0k sent, 100 received. Cost: $0.01 message, $0.01 session.');
+    };
+    if (summary) {
+      if (process.env.STUB_SUMMARY === 'fail') process.exit(1);
+      say(process.env.STUB_SUMMARY ?? 'SUMMARY-ONE: the plan is to add an export.');
+    } else if (part) {
+      say('NOTES-' + part + ': load' + part + '() looks wrong.\\nSTEP RESULT: DONE');
+    } else if (ask) {
+      say('REPORT-' + step + ' ' + 'detail '.repeat(100).trim() + '.');
+    } else {
+      const lines = (make) => Array.from({ length: 40 }, (_, i) => make(i)).join('');
+      writeFileSync('store.js', lines((i) => 'export function load' + i + '(db) {\\n  return db.get(' + i + ');\\n}\\n'));
+      writeFileSync('view.js', lines((i) => 'export function show' + i + '(el) {\\n  el.textContent = load' + i + '(el.db);\\n}\\n'));
+      appendFileSync('log.txt', 'step ' + step + '\\n');
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: step ' + step]);
+    }
+  `);
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
+    const before = existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n').length : 0;
+    let result;
+    try {
+      result = { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      result = { code: err.code, stdout: err.stdout };
+    }
+    // What the stand-in was asked in this run, in order.
+    result.calls = existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n').slice(before).map((line) => JSON.parse(line)) : [];
+    return result;
+  };
+  return { dir, runHarness };
+}
+
+test('harness.py has a report step read a long diff part by part, with the index, and write its result from its notes', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.' },
+      { name: 'Write the code', kind: 'code', prompt: 'Follow the plan.' },
+      { name: 'Review', kind: 'analyse', prompt: 'Review the diff. REVIEW-INSTRUCTIONS' },
+      { name: 'Fix findings', kind: 'code', prompt: 'Fix what the review found.' },
+    ],
+  });
+  const { runHarness } = longTicketSetup(t, base);
+  const id = await itemIn('To Do', { title: 'Add a store', acceptance_criteria: '- it stores' });
+  const small = { HARNESS_DIFF_CHARS: '1500' };
+
+  let run = await runHarness(small);
+  assert.equal(run.code, 0, run.stdout);
+  run = await runHarness(small);
+  assert.equal(run.code, 0, run.stdout);
+  // The first code step has nothing to build on, and is told nothing of the kind.
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[2, false]]);
+  assert.doesNotMatch(run.calls[0].prompt, /# What has been changed for this ticket so far/);
+
+  // The review: some 6,000 characters of diff, 1,500 at a time. One call per part, then one for the result.
+  run = await runHarness(small);
+  assert.equal(run.code, 0, run.stdout);
+  const total = run.calls.length - 1;
+  assert.ok(total >= 4, `${total} parts`);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask, call.part]), [...Array.from({ length: total }, (_, i) => [3, true, i + 1]), [3, true, 0]]);
+  assert.match(run.stdout, new RegExp(`the changes for this ticket are \\d+ characters long: reading them in ${total} parts of at most 1500\\n`));
+  const [one, two] = run.calls;
+  // Part 1: the task and the ticket as always, the index of all parts, the part itself, and what to write.
+  assert.match(one.prompt, /# Your task in this step\nReview the diff\. REVIEW-INSTRUCTIONS\n/);
+  assert.match(one.prompt, new RegExp(`\\n# Changes made for this ticket so far: part 1 of ${total}\\nThe diff against the base branch is \\d+ characters long, too long to read at once\\.`));
+  assert.match(one.prompt, new RegExp(`\\nPart 1 of ${total} \\(\\d+ characters\\) {3}<- the part in front of you\\n {2}log\\.txt \\(new file, \\+1 -0\\)\\n {2}store\\.js \\(new file, \\+\\d+ -0\\)\\n {4}defines: load0\\(\\), load1\\(\\),`));
+  assert.match(one.prompt, new RegExp(`\\n## Part 1 of ${total}\\ndiff --git a/log\\.txt b/log\\.txt\\n`));
+  assert.match(one.prompt, /\n\+export function load0\(db\) \{\n/);
+  assert.match(one.prompt, /\n# What to write now\nNot the result of this step: that comes after the last part\. Write your notes on part 1\.\n/);
+  assert.doesNotMatch(one.prompt, /STEP RESULT: DONE|## Your notes on the parts|# Rules/);
+  // Part 2: the notes on part 1 come along, without the line that would end the step.
+  assert.match(two.prompt, /\n## Your notes on the parts before this one\n\n### Part 1\nNOTES-1: load1\(\) looks wrong\.\n\n## Part 2 of/);
+  // The part in which view.js begins calls what store.js defines: it is given those definitions.
+  const view = run.calls.find((call) => call.prompt.includes('\n+export function show0(el) {'));
+  assert.match(view.prompt, /\n {2}view\.js \(new file, \+\d+ -0\)\n {4}defines: show0\(\),/);
+  assert.match(view.prompt, /\n {4}uses from other parts: load0\(\) \[part 1\], load1\(\) \[part 1\],/);
+  assert.match(view.prompt, /\n## Defined in other parts and used in this one\n- `export function load0\(db\) \{` {2}\(store\.js line 1, part 1\)\n/);
+  // The last call: the index and every note, not the diff, and the usual way to finish.
+  const last = run.calls.at(-1);
+  assert.match(last.prompt, new RegExp(`\\n# Changes made for this ticket so far \\(read in ${total} parts\\)\\n`));
+  for (let part = 1; part <= total; part++) assert.ok(last.prompt.includes(`\n### Part ${part}\nNOTES-${part}: load${part}() looks wrong.\n`), `the notes on part ${part}`);
+  assert.doesNotMatch(last.prompt, /\n\+export function load0|## Part 1 of|# What to write now/);
+  assert.match(last.prompt, /\n# Rules\n- Do not change any file\./);
+  // The result says how it was arrived at, and what the calls cost is added up.
+  let ticket = (await human('GET', `/api/items/${id}`)).data;
+  assert.match(ticket.comments.at(-1).body, new RegExp(`^\\*\\*Step 3/4 · Review\\*\\*\\n\\n_The changes for this ticket \\(\\d+ characters of diff\\) were read in ${total} parts\\._\\n\\nREPORT-3 detail`));
+  assert.match(run.stdout, new RegExp(`this run used ${(total + 1) * 1000} tokens sent, ${(total + 1) * 100} received, \\$0\\.0${total + 1}00\\n`));
+
+  // The code step after it works in the files; it is given the index of what was changed, so that it knows where.
+  run = await runHarness(small);
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.ask]), [[4, false]]);
+  assert.match(run.calls[0].prompt, /\n# What has been changed for this ticket so far\nEarlier steps changed these files on the ticket's branch \(\d+ characters of diff against `main`\)\./);
+  assert.match(run.calls[0].prompt, /\n {2}store\.js \(new file, \+120 -0\)\n {4}defines: load0\(\), load1\(\), load10\(\),.* and 20 more\n {4}calls, not changed by this ticket: get\(\)\n {2}view\.js \(new file, \+120 -0\)\n/);
+  assert.doesNotMatch(run.calls[0].prompt, /\n\+export function load0/);
+
+  // A diff that fits is shown whole, in one call, as it always was.
+  const short = await itemIn('To Do', { title: 'Second', acceptance_criteria: '- it works' });
+  for (let i = 0; i < 2; i++) run = await runHarness();
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.part]), [[3, 0]]);
+  assert.match(run.calls[0].prompt, /\n# Changes made for this ticket so far \(diff against the base branch\)\ndiff --git a\/log\.txt b\/log\.txt\n/);
+  ticket = (await human('GET', `/api/items/${short}`)).data;
+  assert.match(ticket.comments.at(-1).body, /^\*\*Step 3\/4 · Review\*\*\n\nREPORT-3 detail/);
+});
+
+test('harness.py replaces the older part of a long conversation by a summary, which is kept with the ticket', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, agent, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', {
+    steps: [
+      { name: 'Plan', kind: 'analyse', prompt: 'Write the plan.' },
+      { name: 'Check', kind: 'analyse', prompt: 'Check the plan.' },
+      { name: 'Write the code', kind: 'code', prompt: 'Follow the plan.' },
+      { name: 'Review', kind: 'analyse', prompt: 'Review the diff.' },
+    ],
+  });
+  const { runHarness } = longTicketSetup(t, base);
+  const id = await itemIn('To Do', { title: 'Add export', description: 'Export the list.', acceptance_criteria: '- it exports' });
+  await human('POST', `/api/items/${id}/comments`, { body: 'Use tabs, not spaces. HUMAN-WISH' });
+  const item = async () => (await human('GET', `/api/items/${id}`)).data;
+  const limit = { HARNESS_HISTORY_CHARS: '1500' };
+
+  // Two report steps: the conversation is still short, and every step is given all of it.
+  let run = await runHarness(limit);
+  assert.equal(run.code, 0, run.stdout);
+  run = await runHarness(limit);
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.summary]), [[2, false]]);
+  assert.match(run.calls[0].prompt, /REPORT-1 detail/);
+  assert.equal((await item()).digest, null);
+
+  // Now it is past the limit. Before the step, the model summarises all but the newest comment.
+  run = await runHarness(limit);
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.summary]), [[0, true], [3, false]]);
+  assert.match(run.stdout, /the conversation on this ticket is \d+ characters long \(the limit is 1500\): summarising 2 comment\(s\); the newest 1 stay as they are\n/);
+  const [asked, coded] = run.calls;
+  assert.match(asked.prompt, /^You keep the notes on ticket #\d+ of a project board: "Add export"\./);
+  assert.match(asked.prompt, /\n# Ticket description\nExport the list\.\n\n# Acceptance criteria\n- it exports\n\n# Comments to take into the summary \(oldest first\)\n\n\[[^\]]+\] human wrote:\nUse tabs, not spaces\. HUMAN-WISH\n\n\[[^\]]+\] aider wrote:\n\*\*Step 1\/4 · Plan\*\*\n\nREPORT-1 detail/);
+  assert.doesNotMatch(asked.prompt, /REPORT-2|# The summary so far/, 'the newest comment is not summarised');
+  // A summary needs no code: Aider is run without the repository, its map and its files.
+  assert.ok(asked.args.includes('--no-git') && asked.args.join(' ').includes('--map-tokens 0') && !asked.args.includes('--read'), asked.args.join(' '));
+  assert.equal(asked.cwd.endsWith(join('work', 'empty')), true);
+  assert.ok(coded.args.join(' ').includes('--read docs/CONVENTIONS.md') && !coded.args.includes('--no-git'));
+  // The step is given the summary, what the human said word for word, and the newest comment in full.
+  assert.match(
+    coded.prompt,
+    /\n# Conversation on this ticket so far \(oldest first\)\n\nThe first 2 comment\(s\) are not shown in full, to save room\. This is a summary of them:\n\nSUMMARY-ONE: the plan is to add an export\.\n\nWhat "human" and "github" wrote in those comments, word for word:\n\n\[[^\]]+\] human wrote:\nUse tabs, not spaces\. HUMAN-WISH\n\nThe comments since then, in full:\n\n\[[^\]]+\] aider wrote:\n\*\*Step 2\/4 · Check\*\*\n\nREPORT-2 detail/,
+  );
+  assert.doesNotMatch(coded.prompt, /REPORT-1/);
+  // BotTheBuilder keeps it with the ticket, and the human still has every comment.
+  let ticket = await item();
+  assert.deepEqual(ticket.comments.map((c) => c.author), ['human', 'aider', 'aider', 'aider']);
+  assert.deepEqual({ ...ticket.digest, created_at: null }, { upto: ticket.comments[1].id, created_at: null, chars: 42, body: 'SUMMARY-ONE: the plan is to add an export.', comments: 2 });
+  assert.equal(ticket.activity.at(-2).detail, 'summarised the first 2 of 3 comments for the model (42 characters)');
+  const listed = (await human('GET', '/api/items')).data.find((entry) => entry.id === id);
+  assert.deepEqual(Object.keys(listed.digest), ['upto', 'created_at', 'chars'], 'the board list carries no summary texts');
+
+  // The next step is given the stored summary; with it the conversation fits, so nothing is summarised again.
+  run = await runHarness(limit);
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => [call.step, call.summary]), [[4, false]]);
+  assert.match(run.calls[0].prompt, /SUMMARY-ONE: the plan is to add an export\.\n\nWhat "human"/);
+  assert.match(run.calls[0].prompt, /The comments since then, in full:\n\n\[[^\]]+\] aider wrote:\n\*\*Step 2\/4 · Check\*\*[^]*\n\[[^\]]+\] aider wrote:\n\*\*Step 3\/4 · Write the code\*\*/);
+  run = await runHarness(limit);
+  assert.equal((await item()).status, 'Review', run.stdout);
+
+  // What the agent may hand in: a text, up to a comment of this item, never back behind what is covered.
+  ticket = await item();
+  const other = await itemIn('Backlog', { title: 'Other' });
+  for (const [body, status, pattern] of [
+    [{ summary: '', upto: ticket.comments[2].id }, 422, /summary is required/],
+    [{ summary: 'x'.repeat(20001), upto: ticket.comments[2].id }, 422, /summary/],
+    [{ summary: 'S' }, 422, /upto is required/],
+  ]) {
+    const refused = await agent('POST', `/items/${id}/digest`, body);
+    assert.equal(refused.status, status, JSON.stringify(refused.data));
+    assert.match(refused.data.error, pattern);
+  }
+  assert.equal((await agent('POST', `/items/${id}/digest`, { summary: 'S', upto: ticket.comments[2].id })).status, 409, 'not while the item is in Review');
+  assert.equal((await agent('POST', `/items/${other}/digest`, { summary: 'S', upto: 1 })).status, 409);
+
+  // The human asks for a summary and rejects the work. However short the conversation, all but the newest comment is summarised,
+  // and the summary there was is brought up to date rather than thrown away.
+  assert.equal((await human('POST', `/api/items/${other}/digest`)).status, 409, 'nothing to summarise');
+  assert.equal((await human('DELETE', `/api/items/${other}/digest`)).status, 409, 'nothing to discard');
+  const wanted = await human('POST', `/api/items/${id}/digest`);
+  assert.deepEqual([wanted.status, wanted.data.digest_wanted, wanted.data.digest.body], [200, true, 'SUMMARY-ONE: the plan is to add an export.']);
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Not polite enough. HUMAN-NOTE-2' });
+  run = await runHarness({ HARNESS_HISTORY_CHARS: '100000', STUB_SUMMARY: 'SUMMARY-TWO: export added, review done.' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => call.summary), [true, false], run.stdout);
+  assert.match(run.stdout, /the human asked for a summary: summarising 4 comment\(s\) together with the summary there was; the newest 1 stay as they are\n/);
+  assert.match(run.calls[0].prompt, /\n# The summary so far\n[^]*\nSUMMARY-ONE: the plan is to add an export\.\n\n# Comments to take into the summary \(oldest first\)\n\n\[[^\]]+\] aider wrote:\n\*\*Step 2\/4 · Check\*\*/);
+  assert.match(run.calls[1].prompt, /The first 6 comment\(s\) are not shown in full, to save room\. This is a summary of them:\n\nSUMMARY-TWO: export added, review done\.\n\nWhat "human" and "github" wrote in those comments, word for word:\n\n\[[^\]]+\] human wrote:\nUse tabs, not spaces\. HUMAN-WISH\n\nThe comments since then, in full:\n\n\[[^\]]+\] human wrote:\nNot polite enough\. HUMAN-NOTE-2\n/);
+  assert.doesNotMatch(run.calls[1].prompt, /REPORT-\d|SUMMARY-ONE/);
+  ticket = await item();
+  assert.deepEqual([ticket.digest.body, ticket.digest.comments, ticket.digest_wanted], ['SUMMARY-TWO: export added, review done.', 6, false]);
+  const behind = await agent('POST', `/items/${id}/digest`, { summary: 'S', upto: ticket.comments[1].id });
+  assert.deepEqual([behind.status, /not lie before what the summary there is covers/.test(behind.data.error)], [422, true]);
+  assert.equal((await agent('POST', `/items/${id}/digest`, { summary: 'S', upto: 99999 })).status, 422);
+
+  // The human discards it: the model is given everything again. And if a summary cannot be written, the step is done without one.
+  const cleared = await human('DELETE', `/api/items/${id}/digest`);
+  assert.deepEqual([cleared.status, cleared.data.digest, cleared.data.activity.at(-1).detail], [200, null, 'discarded the summary of the conversation']);
+  run = await runHarness({ ...limit, STUB_SUMMARY: 'fail' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => call.summary), [true, false]);
+  assert.match(run.stdout, /the summary could not be written \(Aider exited with code 1\); this step is given the conversation as it is\n/);
+  assert.match(run.calls[1].prompt, /REPORT-1 detail[^]*REPORT-2 detail[^]*HUMAN-NOTE-2/);
+  assert.equal((await item()).digest, null);
+  // A summary that is no shorter than what it stands for is of no use.
+  run = await runHarness({ ...limit, STUB_SUMMARY: 'LONG '.repeat(4000) });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /the summary came out no shorter than what it summarises \(\d+ characters for \d+\); it is not used\n/);
+  assert.equal((await item()).digest, null);
+  // Switched off: never by itself.
+  run = await runHarness({ HARNESS_HISTORY_CHARS: '0' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(run.calls.map((call) => call.summary), [false]);
+
+  // Done: nothing will run on it any more, so a summary cannot be asked for.
+  await human('POST', `/api/items/${other}/comments`, { body: 'one' });
+  await human('POST', `/api/items/${other}/comments`, { body: 'two' });
+  assert.equal((await human('POST', `/api/items/${other}/digest`)).status, 200);
+  const withdrawn = await human('DELETE', `/api/items/${other}/digest`);
+  assert.deepEqual([withdrawn.status, withdrawn.data.digest_wanted, withdrawn.data.activity.at(-1).detail], [200, false, 'withdrew the request for a summary']);
+});
+
+test('the settings for long tickets are validated and reach the harness; the ticket dialog says what the model is given', async (t) => {
+  const { human } = await start(t, { launcher: fakeLauncher() });
+  for (const bad of [{ history_chars: 3999 }, { history_chars: -1 }, { history_chars: 400001 }, { history_chars: '30000' }, { diff_chars: 0 }, { diff_chars: 3999 }, { diff_chars: 1.5e4 + 0.5 }, { diff_parts: -1 }, { diff_parts: 41 }, { diff_parts: 2.5 }]) {
+    const refused = await human('PATCH', '/api/harness/config', bad);
+    assert.equal(refused.status, 422, JSON.stringify(bad));
+    assert.match(refused.data.error, new RegExp(`^${Object.keys(bad)[0]} must be `));
+  }
+  const saved = await human('PATCH', '/api/harness/config', { history_chars: 0, diff_chars: 8000, diff_parts: 0 });
+  assert.deepEqual([saved.status, saved.data.history_chars, saved.data.diff_chars, saved.data.diff_parts], [200, 0, 8000, 0]);
+  const env = harnessEnv(saved.data);
+  assert.deepEqual([env.HARNESS_HISTORY_CHARS, env.HARNESS_DIFF_CHARS, env.HARNESS_DIFF_PARTS], ['0', '8000', '0']);
+
+  // What the ticket dialog says, and offers.
+  const comment = (id, author, length) => ({ id, author, body: 'x'.repeat(length) });
+  const plain = { status: 'In Progress', archived_at: null, digest: null, digest_wanted: false, comments: [comment(1, 'human', 100), comment(2, 'aider', 1400)] };
+  assert.deepEqual(digestNote(plain), { text: 'The model is given this conversation in full: 2 comments, 1,500 characters.', summary: null, upto: 0, canRequest: true, canDiscard: false, discardLabel: 'Withdraw the request' });
+  assert.deepEqual(digestNote({ ...plain, comments: plain.comments.slice(0, 1) }), { text: '', summary: null, upto: 0, canRequest: false, canDiscard: false, discardLabel: 'Withdraw the request' });
+  const asked = digestNote({ ...plain, digest_wanted: true });
+  assert.deepEqual([asked.text, asked.canRequest, asked.canDiscard], ["You asked for a summary of this conversation. It is written when the ticket's next step starts; until then nothing changes.", false, true]);
+  const summed = digestNote({ ...plain, digest: { upto: 2, chars: 300, body: 'SUMMARY' }, comments: [...plain.comments, comment(3, 'aider', 50)] });
+  assert.equal(summed.text, 'The model is given a summary in place of the first 2 comments: 300 characters instead of 1,500 characters. What you wrote in them it still gets word for word, and the 1 comment after them in full. You see every comment, as before.');
+  assert.deepEqual([summed.summary, summed.upto, summed.canRequest, summed.canDiscard, summed.discardLabel], ['SUMMARY', 2, false, true, 'Discard the summary'], 'one new comment is not worth another summary');
+  assert.equal(digestNote({ ...plain, status: 'Done' }).canRequest, false);
+  assert.deepEqual([digestNote({ ...plain, archived_at: 'x', digest_wanted: true }).canDiscard, digestNote(null).text], [false, '']);
+
+  const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  for (const name of ['history_chars', 'diff_chars', 'diff_parts']) {
+    assert.match(page, new RegExp(`<input name="${name}" type="number" `));
+    assert.match(script, new RegExp(`${name}: Number\\(fields\\.${name}\\.value\\)`));
+  }
+  for (const part of ['digest-box', 'digest-text', 'digest-details', 'digest-summary', 'digest-request', 'digest-discard']) {
+    assert.match(page, new RegExp(`id="${part}"`));
+    assert.ok(script.includes(`$('#${part}')`), part);
+  }
+  assert.match(script, /await api\('POST', `\/api\/items\/\$\{open\.id\}\/digest`\)/);
+  assert.match(script, /await api\('DELETE', `\/api\/items\/\$\{open\.id\}\/digest`\)/);
 });
 
 test('harness.py sends a ticket back a step when a step is not satisfied, within the limit', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {

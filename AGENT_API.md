@@ -356,6 +356,33 @@ no such run and nothing is kept. An item whose budget is used up is put on
 hold by BotTheBuilder (`hold_reason` on the item): leave it alone until the
 human has resumed it.
 
+## Long conversations (optional)
+
+An item that has been worked on for many rounds has a long conversation. The
+built-in harness then has its model summarise the older comments and keeps
+the summary with the item. The item says so:
+
+- `digest` is `null`, or `{ "upto": 41, "body": "...", "comments": 12, ... }`:
+  a summary of the comments with an id up to `upto`.
+- If there is one, you may read `digest.body` instead of those comments. Read
+  the comments by `human` among them all the same, and every comment after
+  `upto` in full.
+- `digest_wanted` is `true` if the human asked for a summary that has not
+  been written yet.
+
+If you want to keep such a summary yourself, hand it in while the item is In
+Progress:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"summary": "Plan in force: ...", "upto": 41, "agent": "my-agent"}' \
+  "$BOARD/api/agent/items/7/digest"
+```
+
+`upto` is the id of the last comment your summary covers; it may not lie
+before what the summary there is covers. At most 20,000 characters. The
+comments themselves stay, and the human can discard the summary at any time.
+
 ## The pipeline (optional)
 
 The human can define a pipeline: a list of steps a ticket should go through,

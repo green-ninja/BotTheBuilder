@@ -98,6 +98,8 @@ new database.
 | `run_model`, `run_tool` | TEXT | NOT NULL DEFAULT '' | The model and coding tool every model step of this item is done with, ahead of the step's and the settings'; editable |
 | `retries`, `retry_at` | INTEGER, TEXT | NOT NULL DEFAULT 0; nullable | How often the step the item is on has been tried again after a failure that may pass, and when the next try is due. Reset by a completed step, a claim, a move and a resume |
 | `budget_grants` | INTEGER | NOT NULL DEFAULT 0 | How often the human resumed the item after its budget was used up, since the last claim |
+| `digest`, `digest_upto`, `digest_at` | TEXT, INTEGER, TEXT | nullable | The summary that stands in for the older comments when the item is given to a model, the id of the last comment it covers, and when it was written. In the API one object `digest` (`upto`, `created_at`, `chars`; in the detail also `body` and `comments`), or null |
+| `digest_wanted` | INTEGER | NOT NULL DEFAULT 0 | 1 while the human has asked for a summary that is not written yet; a boolean in the API |
 
 Index: `items_by_column (status, position)`.
 
@@ -1038,6 +1040,98 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
 - Because the script is copied in at start, the harness always matches the
   running BotTheBuilder version; there is no separate harness image to rebuild.
 
+### Long conversations and long diffs
+
+Two bounds on what a prompt carries, both in `harness.py`, both applied in
+`run_model_step` before the step's prompt is built. The settings
+(`history_chars`, `diff_chars`, `diff_parts` in `harness_config`; validated
+in `mergeHarnessConfig`: 0 or 4000 to 400000, 4000 to 400000, 0 to 40) reach the
+harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
+`HARNESS_DIFF_PARTS` (`harnessEnv`).
+
+**Summary of the conversation** (`summarise_conversation`).
+
+- What a prompt would carry of the conversation is measured by
+  `conversation_size`: the summary there is, the comments by `human` and
+  `github` it covers (each up to `KEPT_CHARS`, 2000), and the comments after
+  it.
+- If that exceeds `HARNESS_HISTORY_CHARS`, or the item has `digest_wanted`,
+  the newest comments are set aside to stay as they are: as many as fit into
+  half the limit, the newest one always; only the newest one when the human
+  asked. The ones before them are summarised.
+- `summary_batches` packs them into batches of at most the limit (a longer
+  comment is cut into pieces), and for each batch the step's coding tool and
+  model are asked with `summary_prompt`, which carries the summary so far, so
+  the result is one rolling summary. Aider is run "bare" for this
+  (`aider_command(..., bare=True)`: `--no-git --map-tokens 0`, no `--read`
+  files, in an empty directory), since a summary needs no code and file names
+  in it must not pull files into the chat.
+- The result is handed in with `POST /api/agent/items/{id}/digest`
+  (`summary`, `upto`: the id of the last comment covered), which stores it on
+  the item and clears `digest_wanted` (`db.setDigest`; `upto` must be a
+  comment of the item and may not lie before the summary there is; the item
+  must be In Progress). It is cut to 20000 characters.
+- `build_prompt` (via `conversation`) then writes the conversation as: the
+  summary; "What human and github wrote in those comments, word for word";
+  the comments after `upto` in full. Without a summary it is the full
+  history as before.
+- Nothing is lost on failure: if the tool is stopped, exits with an error or
+  writes nothing, or the summary is no shorter than what it replaces, the log
+  says so and the step gets the conversation as it is.
+- The human's side: `POST /api/items/{id}/digest` sets `digest_wanted` (409
+  for an archived or Done item, or one with fewer than two comments),
+  `DELETE` removes summary and request (`db.requestDigest`,
+  `db.clearDigest`). Comments are never changed or removed. The board's item
+  list carries `digest` without its text; `public/digest.js` (`digestNote`)
+  words what the ticket dialog says.
+
+**A long diff in parts** (`branch_changes`, `split_diff`, `diff_index`,
+`changes_section`).
+
+- `branch_changes` takes the full diff of the branch against the base
+  branch. Up to `HARNESS_DIFF_CHARS` it is used whole. Beyond that, and with
+  `HARNESS_DIFF_PARTS` above 0, `split_diff` breaks it into parts of at most
+  that size: whole files where they fit; `split_file` cuts a file that is too
+  long between its hunks, and a hunk that is too long between lines. Every
+  piece repeats the file's header lines, and a continued hunk gets a header
+  `@@ -old +new @@ (the same hunk, continued)` with the line numbers at which
+  it goes on, so each piece is a readable diff by itself and line numbers
+  stay right.
+- `index_part` reads one part: per file its path, lines added and removed and
+  the range of new line numbers; definitions on added lines (`FUNCTIONS`,
+  `VARIABLES`, `MODULE_VARIABLE`: regular expressions for JavaScript and
+  TypeScript, Python, Go, Rust, classes and constants), definitions on
+  removed lines, the enclosing function named in each hunk header, every
+  identifier and every call (a name in front of a bracket that is not a
+  keyword, `NOT_CALLS`) on added lines. `diff_index` relates the parts: for
+  each, the names it uses that another part defines (`uses`, with the
+  defining part, file, line number and line in `elsewhere`), the calls no
+  part defines (`outside`) and the definitions it removes that no part puts
+  back. `render_index` writes it as text, at most `INDEX_NAMES` (20) names
+  per line and `INDEX_CHARS` (8000) in all.
+- What a step is given (`changes_section`):
+  - `analyse` with Aider and more than one part: one call per part
+    (`build_prompt(..., reading=n, notes=...)`), each with the index (the
+    part in front of the reader marked), the defining lines of what the part
+    uses from others, the notes on the parts before and the part itself. It
+    asks for notes instead of a result (no "Rules", no `STEP RESULT`). Notes
+    are cut to `min(3000, HARNESS_DIFF_CHARS / parts)` characters, at least
+    600. A last call with the index and all notes, and the usual rules,
+    gives the step's result, to which a line is prefixed that says in how
+    many parts the diff was read.
+  - `analyse` with Claude Code or the agent command: one call, with the
+    index file by file (`file_index`) and the `git diff` command.
+  - `code`: the index file by file of what earlier steps changed, no diff.
+    Aider adds files that a prompt names to the chat, so this also brings
+    the changed files in.
+  - Parts beyond `HARNESS_DIFF_PARTS` are indexed, marked as not read, and
+    the step is told to say which files its result does not cover. With 0,
+    the diff is cut off after `HARNESS_DIFF_CHARS` as it was before 1.36.
+- Each call of Aider is a conversation of its own: `run_aider` removes the
+  chat history file first, so `written_answer` reads this call's answer.
+  Tokens add up over the calls of a run; Aider's "session" cost is per call
+  and is added to what the calls before it cost (`SESSION`).
+
 ### Changes of a ticket
 
 `GET /api/items/:id/changes` returns what the item's branch changes, for the
@@ -1201,9 +1295,9 @@ Per step:
   otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
   branch checked out in the repository at harness start).
 - The prompt holds the step's number, name and instructions, the ticket's
-  title, description and acceptance criteria and the full comment history. An
-  `analyse` step is also given the diff of the ticket's branch against the
-  base branch, cut off after `HARNESS_DIFF_CHARS` characters (default 20000).
+  title, description and acceptance criteria, the conversation on the ticket
+  and what was changed for it so far. The last two are bounded; see "Long
+  conversations and long diffs" below.
 - The coding tool (`run_model_step`): the step's `tool`, else `HARNESS_TOOL`
   (the setting), else Aider. All three are run by `run_process`, which passes
   the output on to the log and applies the time limit and the runaway guard.

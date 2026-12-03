@@ -55,7 +55,11 @@ CREATE TABLE IF NOT EXISTS items (
   github_issue        INTEGER,
   replay_of           INTEGER,
   run_model           TEXT    NOT NULL DEFAULT '',
-  run_tool            TEXT    NOT NULL DEFAULT ''
+  run_tool            TEXT    NOT NULL DEFAULT '',
+  digest              TEXT,
+  digest_upto         INTEGER,
+  digest_at           TEXT,
+  digest_wanted       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -305,6 +309,15 @@ function migrate(db) {
     db.exec("ALTER TABLE items ADD COLUMN run_tool TEXT NOT NULL DEFAULT ''");
   }
 
+  // 1.36: the older part of a long conversation can be replaced, for the model, by a summary kept with the item:
+  // digest is its text, digest_upto the id of the last comment it covers. digest_wanted: the human asked for one.
+  if (!itemColumns.some((column) => column.name === 'digest')) {
+    db.exec('ALTER TABLE items ADD COLUMN digest TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN digest_upto INTEGER');
+    db.exec('ALTER TABLE items ADD COLUMN digest_at TEXT');
+    db.exec('ALTER TABLE items ADD COLUMN digest_wanted INTEGER NOT NULL DEFAULT 0');
+  }
+
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
   // comments it wrote itself (on a merge) carried its old name as author.
   db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = 'pm-tool'").run();
@@ -365,8 +378,13 @@ export function openDb(path = './data.db') {
   function toItem(row) {
     if (!row) return undefined;
     const blocked_by = JSON.parse(row.blocked_by);
+    const { digest_upto, digest_at, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      // The summary that stands in for the older comments when the item is given to a model, or null. Its text
+      // (`body`) is part of the item's detail only. upto: the id of the last comment it covers.
+      digest: row.digest === null ? null : { upto: digest_upto, created_at: digest_at, chars: row.digest.length },
+      digest_wanted: row.digest_wanted === 1,
       docs_updated: row.docs_updated === null ? null : row.docs_updated === 1,
       docs_files: JSON.parse(row.docs_files),
       pipeline_unresolved: row.pipeline_unresolved === 1,
@@ -434,6 +452,10 @@ export function openDb(path = './data.db') {
     const item = getItem(id);
     if (!item) return undefined;
     item.comments = getComments(id);
+    if (item.digest) {
+      item.digest.body = q('SELECT digest FROM items WHERE id = ?').get(id).digest;
+      item.digest.comments = item.comments.filter((comment) => comment.id <= item.digest.upto).length;
+    }
     item.attachments = listAttachments(id);
     if (activity) {
       item.activity = q('SELECT * FROM activity WHERE item_id = ? ORDER BY id')
@@ -875,6 +897,42 @@ export function openDb(path = './data.db') {
    * budget was used up is given that budget once more. Returns the item, or
    * undefined if it was not on hold.
    */
+  /**
+   * Keeps a summary of the item's conversation up to and including comment `upto`. Undefined if that is not a
+   * comment of the item, or lies before what an earlier summary covers.
+   */
+  function setDigest(id, { summary, upto }, actor) {
+    return tx(() => {
+      const item = getItem(id);
+      const comments = getComments(id);
+      const covered = comments.filter((comment) => comment.id <= upto).length;
+      if (!item || !comments.some((comment) => comment.id === upto) || upto < (item.digest?.upto ?? 0)) return undefined;
+      q('UPDATE items SET digest = ?, digest_upto = ?, digest_at = ?, digest_wanted = 0 WHERE id = ?').run(summary, upto, now(), id);
+      logActivity(id, actor, 'edited', { detail: `summarised the first ${covered} of ${comments.length} comments for the model (${summary.length} characters)` });
+      return getItem(id);
+    });
+  }
+
+  /** The human asks for a summary: the harness writes one at the item's next step, however short the conversation. */
+  function requestDigest(id) {
+    return tx(() => {
+      q('UPDATE items SET digest_wanted = 1, updated_at = ? WHERE id = ?').run(now(), id);
+      logActivity(id, 'human', 'edited', { detail: 'asked for the conversation to be summarised for the model' });
+      return getItem(id);
+    });
+  }
+
+  /** The human discards the summary (and a request for one): the model is given the whole conversation again. */
+  function clearDigest(id) {
+    return tx(() => {
+      const item = getItem(id);
+      if (!item?.digest && !item?.digest_wanted) return undefined;
+      q('UPDATE items SET digest = NULL, digest_upto = NULL, digest_at = NULL, digest_wanted = 0, updated_at = ? WHERE id = ?').run(now(), id);
+      logActivity(id, 'human', 'edited', { detail: item.digest ? 'discarded the summary of the conversation' : 'withdrew the request for a summary' });
+      return getItem(id);
+    });
+  }
+
   function resumeItem(id, actor = 'human') {
     return tx(() => {
       const item = getItem(id);
@@ -1284,6 +1342,9 @@ export function openDb(path = './data.db') {
     issueNumbers,
     holdItem,
     resumeItem,
+    setDigest,
+    requestDigest,
+    clearDigest,
     scheduleRetry,
     clearRetryTimes,
     lastEndedRuns,

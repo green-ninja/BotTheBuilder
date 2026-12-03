@@ -3,6 +3,78 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Long tickets: a summary of the conversation, and long diffs read in parts with an index (1.36.0)
+
+Requested directly by the human, so there is no ticket id: "I need a way to
+handle the Limits you highlighted to me. Can you implement 2 systems for me.
+1st system is for summarisation like "compress" feature. 2nd is intelligent
+breakdown that allows agents to work with diffs beyond 20.000 characters by
+breaking it into chunks. When chunks are being broken, agent should keep
+track of variables and function calls so they know what appears in each
+chunks. Sort of like indexing?" The limits were: nothing of a ticket's
+conversation was ever summarised, so it could outgrow a model's context; a
+report step saw only the first 20,000 characters of a diff; and a code step
+was told nothing of what had been changed.
+
+What changed:
+
+- **Summary of the conversation.** When the comments on a ticket would take
+  more than `history_chars` characters in a prompt (default 30000; 0: never),
+  the harness has the step's model summarise the older ones before the step,
+  and hands the summary in (`POST /api/agent/items/{id}/digest`). Steps are
+  then given the summary, what `human` and `github` wrote in those comments
+  word for word, and the newest comments in full. The summary is rolling: a
+  later one starts from the one there is. If it cannot be written, or is no
+  shorter than what it replaces, the step gets the conversation as it is.
+- The human can ask for a summary on a ticket (`POST
+  /api/items/{id}/digest`, "Summarise for the model") and discard one
+  (`DELETE`, "Discard the summary"). The ticket dialog says what the model
+  is given, shows the summary, and marks the comments it covers. Comments
+  are never changed.
+- **Long diffs in parts, with an index.** A diff longer than `diff_chars`
+  (default 20000) is broken into parts of that size: at file borders,
+  between hunks, or inside a hunk, each piece a readable diff with correct
+  line numbers. An index says for every part its files and lines, what it
+  defines, changes inside of and removes, what it uses from which other
+  part (with the defining line), and what it calls outside the change. With
+  Aider a report step reads the parts one by one, taking notes, and writes
+  its result from the notes; agents that read files themselves get the index
+  and the command. Up to `diff_parts` parts are read (default 8; 0: cut the
+  diff off as before); what lies beyond is indexed and named as not covered.
+- A code step is given the index of what earlier steps changed, which also
+  makes Aider open those files.
+- Three settings under "Long tickets" in Settings, passed to the harness as
+  `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and `HARNESS_DIFF_PARTS`.
+- Several calls of Aider in one run: each is a conversation of its own, and
+  their cost is added up (it used to be the last call's).
+- New item fields `digest` and `digest_wanted`; database columns `digest`,
+  `digest_upto`, `digest_at`, `digest_wanted` (added on start).
+- API version is now 1.36.0.
+
+Checked with real Aider and a local model in a separate stack: a 7,566
+character diff at 4,000 per part was reviewed in three parts (the notes on
+one part referred to `parseTags()` in store.js "[part 3]" from the index),
+and a 5,050 character conversation was summarised in 2,039. Not checked with
+Claude Code, which is not installed here.
+
+Files touched:
+
+- `harness.py` (`split_diff`, `split_file`, `index_part`, `diff_index`,
+  `file_index`, `render_index`, `branch_changes`, `changes_section`,
+  `conversation`, `summarise_conversation`, `summary_prompt`,
+  `summary_batches`, `ask_model`, `build_prompt`, `run_model_step`,
+  `run_aider`, `aider_command`, `run_process`, `note_aider_usage`;
+  `branch_diff` removed)
+- `server.js` (settings, `harnessEnv`, the three digest routes), `db.js`
+  (`setDigest`, `requestDigest`, `clearDigest`, `toItem`, `getItemDetail`,
+  migration)
+- `public/digest.js` (new), `public/app.js`, `public/index.html`,
+  `public/style.css`
+- `openapi.json`, `package.json`, `package-lock.json`
+- `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) The harness no longer takes the image's empty /cache folder for a download cache
 
 Found while checking, at the human's request, that every pipeline step is

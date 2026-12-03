@@ -322,6 +322,7 @@ The other fields are optional:
 | Time limit per step | Stop the coding tool if one pipeline step takes longer than this many minutes. |
 | Delivery of approved work, GitHub token, checks | Review and merge on GitHub instead of on your machine. See "Reviewing on GitHub instead" below. |
 | Keep a download cache per project | Make test steps faster: packages your project installs (with `npm ci`, `pip install` and the like) are downloaded once and kept, instead of once per step. |
+| Long tickets | When the conversation on a ticket is summarised for the model, and how a large change is read. See "Long tickets" below. |
 | Try a step again by itself... | How often a step is repeated without you when the model provider had trouble. See "When a step fails" below. |
 | Send a message to this address... | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
@@ -550,6 +551,70 @@ Things to know:
 - More steps mean more waiting. With the default pipeline the model runs six
   times per ticket; with a slow model on your own computer that can take a
   while. The **Log** shows the model writing as it goes.
+
+### Long tickets
+
+Every step is given the ticket, all comments on it and (for report steps) the
+changes made so far. On a ticket that went back and forth a few times, or
+that changes a lot of code, that becomes more than the model can read at
+once. A model on your own computer reaches that point soonest. BotTheBuilder
+deals with it in two ways, both switched on from the start.
+
+**The conversation is summarised.** Once the comments on a ticket add up to
+more than 30,000 characters, the model first writes a summary of the older
+ones. After that, each step gets:
+
+- the summary instead of the older comments,
+- everything **you** wrote in them, word for word,
+- and the newest comments in full.
+
+Nothing changes for you: you still see every comment. In the ticket, above
+the comments, a line says what the model is given, and older comments carry a
+small "in the summary" label.
+
+- **Read the summary the model is given** shows the summary. Read it when a
+  step seems to have forgotten something: if it is not in the summary and not
+  in your own comments, the model no longer knows it.
+- **Summarise for the model** asks for a summary on this ticket now, however
+  short the conversation. It is written when the ticket's next step starts
+  (writing it takes the model), and covers everything but the newest comment.
+- **Discard the summary** throws it away. The model is given the whole
+  conversation again, until it is summarised anew.
+
+**A large change is read in parts.** A report step (a review, say) is shown up
+to 20,000 characters of the ticket's changes at once. A larger change is
+broken into parts of that size. The model reads them one after the other and
+takes notes on each, then writes its result from the notes. So that it knows
+how the parts hang together, each part comes with an index: which files and
+lines every part holds, which functions and variables it adds or changes, and
+which of them it uses from another part. The step's comment then begins with
+a line such as "The changes for this ticket (45,210 characters of diff) were
+read in 3 parts."
+
+The three numbers are in **Settings** under "Long tickets":
+
+| Setting | What it does |
+| --- | --- |
+| Summarise the conversation ... once it is longer than this many characters | 30,000 to begin with. 0 means never by itself; the button on a ticket still works. |
+| Show a report step this many characters of a ticket's changes at once | 20,000 to begin with. The size of one part. |
+| Read longer changes in up to this many parts | 8 to begin with. 0 means a longer change is cut off instead, as it used to be. |
+
+Things to know:
+
+- These are characters, not tokens. About four characters make a token, so
+  20,000 characters are some 5,000 tokens. If your model has a small context
+  window, lower the first two numbers; 4,000 is the least.
+- Reading in parts takes longer: the model is asked once per part and once
+  more for the result. A change in three parts takes about four times as long
+  to review as a small one.
+- If a change needs more parts than the limit, the rest is listed in the
+  index but not read, and the step's comment names the files it did not
+  cover. Raise the limit, or split the work into smaller tickets.
+- The index is a guide to what is where. It finds the usual ways of defining
+  a function or variable in JavaScript, TypeScript, Python, Go and Rust; it
+  does not understand the code.
+- If a summary cannot be written, the step is done with the whole
+  conversation, and its log says why.
 
 ### Reviewing on GitHub instead
 
@@ -799,7 +864,8 @@ To keep the cost in bounds, open **Settings** and fill in **Budgets**:
 ### Tips
 
 - Write precise tickets. Aider gets the title, description, acceptance
-  criteria and all comments, and nothing else from you.
+  criteria and all comments (on a long ticket the older ones as a summary,
+  see "Long tickets"), and nothing else from you.
 - Unticking **Auto-start** does not interrupt the harness that is running;
   it finishes its ticket and no new one is started. To stop it right away,
   press **Stop**.
@@ -1148,6 +1214,8 @@ Add a comment that explains why.
 | A step never sends anything back although it should | Say in that step's instructions exactly what must be true and that the ticket is to be sent back otherwise. Also check that "How often a ticket may be sent back a step" in **Pipeline** is not 0. |
 | A step was stopped because the model "got stuck repeating the same lines" | The model went round in circles and was cut off. Press **Start** to try the step again; a second attempt usually goes differently. If it keeps happening, make that step's instructions in **Pipeline** shorter and more specific, or check the sampling settings (temperature, repetition penalty) of your model server. |
 | A step takes very long | Probably a slow model that thinks at length; with a model on your own computer, several minutes per step is normal. Press **Log** to watch it write. If the log shows the same lines again and again, the harness stops the step by itself. Lower "Time limit per step" in **Settings** to cut slow steps off sooner, or press **Stop**. |
+| A step seems to have forgotten what was agreed earlier | On a long ticket the model is given a summary of the older comments. Open the ticket and press **Read the summary the model is given**. If the point is missing, say it again in a comment (your comments are always passed on word for word), or press **Discard the summary**. See "Long tickets". |
+| A review says it does not cover some files | The change needed more parts than "Read longer changes in up to this many parts" allows. Raise that number in Settings and send the ticket through the review again, or split the work. |
 | A step's comment looks cut off or odd | Open the ticket and read the step comments in order; each later step builds on them. You can add your own comment with corrections and press **Start**, or reject the ticket later with guidance. |
 | A card stays In Progress forever | The agent may have stopped. Take the item back (see above) so it can be claimed again. |
 | Import says "The first line must be a header row" | Add a first line that names your columns, for example `title,description,priority`, and remove columns the import does not know. |

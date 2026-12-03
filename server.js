@@ -25,6 +25,11 @@ const MAX_SUGGESTION_TEXT = 5000;
 const MAX_NOTES = 50; // notes on the lines of one item's changes
 const MAX_NOTE = 2000;
 const MAX_LESSON = 500; // a lesson is a rule in a sentence or two
+const MAX_DIGEST = 20000; // the summary that stands in for the older comments of a long conversation
+// The settings for long tickets, in characters: from when a conversation is summarised, and how much of a diff is read at once.
+const MIN_PROMPT_CHARS = 4000;
+const MAX_PROMPT_CHARS = 400000;
+const MAX_DIFF_PARTS = 40;
 const MAX_LESSONS = 30; // lessons in force per project: all of them go into every prompt
 const MAX_PENDING_LESSONS_PER_ITEM = 3;
 const MAX_ATTACHMENTS = 10; // files per item
@@ -893,6 +898,12 @@ const HARNESS_DEFAULTS = {
   github_token: '', // a GitHub token that may push and open pull requests; a credential, never returned
   pr_ci_reject: false, // whether a pull request whose checks fail sends its ticket back to the agent by itself
   dep_cache: false, // whether harness containers get their project's download cache (a Docker volume per project)
+  // Long tickets. history_chars: when the conversation on a ticket is longer than this, its older part is given to
+  // the model as a summary (0: never). diff_chars: how much of a ticket's diff a report step reads at once.
+  // diff_parts: a longer diff is read in up to this many parts of that size (0: it is cut off instead).
+  history_chars: 30000,
+  diff_chars: 20000,
+  diff_parts: 8,
   require_ready: false, // whether the harness leaves To Do tickets alone that say too little (see readyProblems)
   retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
   notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
@@ -967,6 +978,19 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
   if (body.dep_cache !== undefined) {
     if (typeof body.dep_cache !== 'boolean') throw new HttpError(422, 'dep_cache must be true or false');
     next.dep_cache = body.dep_cache;
+  }
+  if (body.history_chars !== undefined) {
+    const ok = Number.isInteger(body.history_chars) && (body.history_chars === 0 || (body.history_chars >= MIN_PROMPT_CHARS && body.history_chars <= MAX_PROMPT_CHARS));
+    if (!ok) throw new HttpError(422, `history_chars must be 0 (never summarise) or a whole number of characters from ${MIN_PROMPT_CHARS} to ${MAX_PROMPT_CHARS}`);
+    next.history_chars = body.history_chars;
+  }
+  if (body.diff_chars !== undefined) {
+    if (!Number.isInteger(body.diff_chars) || body.diff_chars < MIN_PROMPT_CHARS || body.diff_chars > MAX_PROMPT_CHARS) throw new HttpError(422, `diff_chars must be a whole number of characters from ${MIN_PROMPT_CHARS} to ${MAX_PROMPT_CHARS}`);
+    next.diff_chars = body.diff_chars;
+  }
+  if (body.diff_parts !== undefined) {
+    if (!Number.isInteger(body.diff_parts) || body.diff_parts < 0 || body.diff_parts > MAX_DIFF_PARTS) throw new HttpError(422, `diff_parts must be a whole number from 0 (cut a long diff off) to ${MAX_DIFF_PARTS}`);
+    next.diff_parts = body.diff_parts;
   }
   if (body.require_ready !== undefined) {
     if (typeof body.require_ready !== 'boolean') throw new HttpError(422, 'require_ready must be true or false');
@@ -1088,6 +1112,9 @@ export function harnessEnv(config) {
     ...(config.read_files ? { HARNESS_READ: config.read_files } : {}),
     ...(config.aider_args ? { HARNESS_AIDER_ARGS: config.aider_args } : {}),
     HARNESS_TIMEOUT_MINUTES: String(config.timeout_minutes),
+    HARNESS_HISTORY_CHARS: String(config.history_chars),
+    HARNESS_DIFF_CHARS: String(config.diff_chars),
+    HARNESS_DIFF_PARTS: String(config.diff_parts),
   };
 }
 
@@ -1779,6 +1806,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       github_token_set: Boolean(config.github_token),
       pr_ci_reject: config.pr_ci_reject,
       dep_cache: config.dep_cache,
+      history_chars: config.history_chars,
+      diff_chars: config.diff_chars,
+      diff_parts: config.diff_parts,
       require_ready: config.require_ready,
       retry_limit: config.retry_limit,
       // The address itself is a credential (whoever has it can post there): only whether one is set is told.
@@ -2350,6 +2380,23 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(resumed);
   });
 
+  // The summary that stands in for the older comments when the item is given to a model. Writing it takes a model,
+  // so the human can only ask for one (the harness writes it at the item's next step) or discard the one there is.
+  app.post('/api/items/:id/digest', (req, res) => {
+    const item = existingItem(req);
+    assertNotArchived(item, HUMAN_ARCHIVED_HINT);
+    if (item.status === 'Done') throw new HttpError(409, `Item #${item.id} is Done: no step will be run on it, so nothing would write the summary.`);
+    if (db.getItemDetail(item.id).comments.length < 2) throw new HttpError(409, `Item #${item.id} has fewer than two comments: there is nothing to summarise yet.`);
+    res.json(db.getItemDetail(db.requestDigest(item.id).id, { activity: true }));
+  });
+
+  app.delete('/api/items/:id/digest', (req, res) => {
+    const item = existingItem(req);
+    const cleared = db.clearDigest(item.id);
+    if (!cleared) throw new HttpError(409, `Item #${item.id} has no summary of its conversation, and none was asked for.`);
+    res.json(db.getItemDetail(cleared.id, { activity: true }));
+  });
+
   app.post('/api/items/:id/archive', (req, res) => {
     res.json(db.archiveItem(existingItem(req).id));
   });
@@ -2754,6 +2801,20 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     }
     // recorded: false if no harness run is under way for the item (an agent that was not started by BotTheBuilder).
     res.json({ recorded: db.noteRunUsage(item.id, usage) });
+  });
+
+  // The agent hands in the summary it wrote of the older comments; from then on it is given to the model in their place.
+  app.post('/api/agent/items/:id/digest', (req, res) => {
+    const item = existingItem(req);
+    const body = bodyOf(req);
+    const summary = requiredText(body.summary, 'summary', MAX_DIGEST);
+    if (!Number.isInteger(body.upto) || body.upto < 1) throw new HttpError(422, 'upto is required: the id of the last comment the summary covers');
+    const actor = body.agent === undefined ? (item.claimed_by ?? 'agent') : agentName(body.agent);
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". Its conversation can only be summarised while working on it ("In Progress").`);
+    const stored = db.setDigest(item.id, { summary, upto: body.upto }, actor);
+    if (!stored) throw new HttpError(422, `upto must be the id of a comment of item #${item.id}, and not lie before what the summary there is covers`);
+    res.json({ stored: true, digest: stored.digest });
   });
 
   // A plan as the agent that writes its tickets needs it: the goal, and the tickets the project already has.

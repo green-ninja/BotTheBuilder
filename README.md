@@ -36,6 +36,10 @@ planned, written, reviewed and checked before it ever reaches you.
 - **The right model for each step.** Plan with a cheap one, write the code
   with a strong one, have a third review it. Aider is built in; Claude Code or
   an agent of your own can be plugged in per step.
+- **Long tickets still fit the model.** A conversation that has outgrown the
+  model is summarised for it, and a change too large to read at once is
+  reviewed part by part, with an index of the functions and variables each
+  part defines and uses.
 - **Know what it costs, and cap it.** Tokens and cost for every run, step and
   model, with budgets per ticket and per day that stop the spending instead
   of just reporting it.
@@ -399,6 +403,75 @@ you define the steps. The built-in default is:
   ticket back, asked or failed. A step that
   takes long and never changes the outcome is a candidate for removal.
   With a slow local model, expect a ticket to take correspondingly longer.
+
+### Long tickets
+
+Every step is given the ticket, the whole conversation on it and, for a report
+step, the changes made so far. After a few rounds, or with a large change,
+that is more than a model can take in, a local model with a small context
+window first. Two things keep it in reach. Both are on by default and are set
+under **Settings**, "Long tickets".
+
+**A summary of the conversation.** When the comments on a ticket would take
+more than 30,000 characters in a prompt, the step's own model first writes a
+summary of the older ones: the plan in force, what was done (files, functions
+and variables by name), what was found wrong and whether it was fixed, and
+what you asked for. From then on steps are given:
+
+- the summary, in place of the older comments;
+- what you (and GitHub) wrote in those comments, word for word, up to 2,000
+  characters each: your instructions are never left to a summary alone;
+- the newest comments in full, as many as fit into half the limit, the newest
+  one always.
+
+The summary is kept with the ticket and brought up to date when the
+conversation has grown past the limit again. You still see every comment; the
+ticket shows which of them the model now gets as a summary, lets you read the
+summary, and has two buttons: **Summarise for the model** asks for one at the
+ticket's next step, however short the conversation, and **Discard the
+summary** gives the model everything again. If the summary cannot be written
+(the model fails, or writes one no shorter than what it stands for), the step
+is done with the whole conversation.
+
+**A long diff in parts, with an index.** A report step is shown up to 20,000
+characters of the ticket's diff at once. A longer one used to be cut off
+there. Now it is broken into parts of that size: at the borders between files
+where possible, between the hunks of a file that is too long, inside a hunk
+that is too long (the next piece says at which line it goes on). With it goes
+an index that says for every part:
+
+- which files and lines it holds;
+- which functions, classes and variables it defines, changes inside of, or
+  removes;
+- which names it uses that another part defines, with that part's number and
+  the defining line itself;
+- which functions it calls that the ticket does not change.
+
+Aider reads the parts one after the other, each together with the index and
+its notes on the parts before, and writes notes on it; after the last part it
+writes the step's result from the notes. The result says how many parts were
+read. Claude Code and an agent command of your own read files themselves, so
+they are given the index and the command for the diff instead. A code step is
+given the index of what was changed so far (not the diff: it works in the
+files), which also makes Aider open those files.
+
+Things to know:
+
+- It costs model calls: one per part and one for the result, and one or more
+  for a summary. A review of a diff in three parts takes about four times as
+  long as one of a short diff.
+- At most 8 parts are read. What lies beyond is indexed but not read, and the
+  result names the files it does not cover. Raise the number of parts, or
+  have smaller tickets.
+- The index is made by recognising definitions and calls on the changed lines
+  (JavaScript and TypeScript, Python, Go, Rust, and constants and classes in
+  most languages). It is a guide to what is where, not an analysis of the
+  code: it can miss a definition written in an unusual way, and it counts as
+  a call whatever stands in front of a bracket.
+- The limits are in characters, about four to a token. For a local model with
+  a small context window, lower them (4,000 is the least).
+- With "parts" set to 0 a long diff is cut off as before; with the summary
+  limit set to 0 nothing is summarised unless you ask for it on a ticket.
 
 ### Coding tools
 
@@ -806,6 +879,9 @@ database and apply from the next ticket.
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send a ticket back when its checks fail | With pull requests: failing checks reject the ticket by themselves. Off by default |
 | Keep a download cache per project | Harness containers get a Docker volume of their project in which package managers keep what they downloaded. Off by default. See "Test steps and the harness image" |
+| Summarise the conversation once it is longer than | Characters of conversation after which a ticket's older comments are given to the model as a summary; default 30000, 0 for never. See [Long tickets](#long-tickets) |
+| Characters of a ticket's changes at once | How much of a ticket's diff a report step reads in one go; default 20000 |
+| Read longer changes in up to this many parts | Default 8; 0 cuts a longer diff off instead |
 | Only take tickets that say enough | The harness leaves To Do tickets alone that have next to no description or no acceptance criteria. Off by default |
 | Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
 | Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |

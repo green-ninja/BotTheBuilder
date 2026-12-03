@@ -3,6 +3,7 @@
 
 import { DEFAULT_FILTERS, activeFilterCount, fullColumnIndex, matchesFilters } from './filters.js';
 import { parsePatch } from './diff.js';
+import { digestNote } from './digest.js';
 import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
@@ -592,13 +593,30 @@ function renderPanel(detail) {
   $('#hold-text').textContent = detail.hold_reason ? `This ticket is on hold. ${detail.hold_reason} The harness works on other tickets meanwhile.` : '';
   if (JSON.stringify(previous?.runs) !== JSON.stringify(runs)) $('#runs').replaceChildren(...runs.map((run) => runRow(detail.id, run)));
 
-  if (JSON.stringify(previous?.comments) !== JSON.stringify(detail.comments)) {
+  // A long conversation is given to the model as a summary of its older part. Say so, and let the human decide.
+  const digest = digestNote(detail);
+  $('#digest-box').hidden = !digest.text;
+  $('#digest-text').textContent = digest.text;
+  $('#digest-details').hidden = digest.summary === null;
+  $('#digest-summary').textContent = digest.summary ?? '';
+  $('#digest-request').hidden = !digest.canRequest;
+  $('#digest-discard').hidden = !digest.canDiscard;
+  $('#digest-discard').textContent = digest.discardLabel;
+  if (JSON.stringify([previous?.comments, previous?.digest?.upto]) !== JSON.stringify([detail.comments, detail.digest?.upto])) {
     $('#comments').replaceChildren(
       ...detail.comments.map((comment) =>
         el(
           'li',
-          { className: comment.author === 'human' ? 'comment' : 'comment from-agent' },
-          el('div', { className: 'byline' }, el('strong', { textContent: comment.author }), el('time', { textContent: formatTime(comment.created_at) })),
+          { className: `${comment.author === 'human' ? 'comment' : 'comment from-agent'}${comment.id <= digest.upto ? ' summarised' : ''}` },
+          el(
+            'div',
+            { className: 'byline' },
+            el('strong', { textContent: comment.author }),
+            el('time', { textContent: formatTime(comment.created_at) }),
+            comment.id <= digest.upto
+              ? el('span', { className: 'badge', textContent: comment.author === 'human' ? 'in the summary, and word for word' : 'in the summary', title: 'The model is not given this comment in full any more, but the summary of it.' })
+              : '',
+          ),
           el('div', { className: 'text', textContent: comment.body }),
         ),
       ),
@@ -1481,7 +1499,7 @@ const settingsDialog = $('#settings-dialog');
 let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
-const SETTINGS_FIELDS = ['delivery', 'llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit'];
+const SETTINGS_FIELDS = ['delivery', 'llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit', 'history_chars', 'diff_chars', 'diff_parts'];
 const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 
 
@@ -2211,6 +2229,9 @@ settingsForm.addEventListener('submit', async (event) => {
       budget_day_usd: Number(fields.budget_day_usd.value),
       budget_day_tokens: Number(fields.budget_day_tokens.value),
       retry_limit: Number(fields.retry_limit.value),
+      history_chars: Number(fields.history_chars.value),
+      diff_chars: Number(fields.diff_chars.value),
+      diff_parts: Number(fields.diff_parts.value),
       delivery: fields.delivery.value,
       pr_ci_reject: fields.pr_ci_reject.checked,
       ...(fields.github_token.value.trim() === '' ? {} : { github_token: fields.github_token.value.trim() === '-' ? '' : fields.github_token.value.trim() }),
@@ -2313,6 +2334,28 @@ $('#settings-notify-test').addEventListener('click', async () => {
     toast(err.message, 'error');
   }
 });
+$('#digest-request').addEventListener('click', async () => {
+  if (!open?.id) return;
+  try {
+    await api('POST', `/api/items/${open.id}/digest`);
+    toast("The conversation is summarised when this ticket's next step starts.");
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
+
+$('#digest-discard').addEventListener('click', async () => {
+  if (!open?.id) return;
+  try {
+    await api('DELETE', `/api/items/${open.id}/digest`);
+    toast('Done. The model is given the whole conversation.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  refresh();
+});
+
 $('#hold-resume').addEventListener('click', async () => {
   if (!open?.id) return;
   try {

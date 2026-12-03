@@ -70,7 +70,18 @@ AIDER_CMD = shlex.split(os.environ.get("HARNESS_AIDER_CMD", "aider"))
 AIDER_ARGS = shlex.split(os.environ.get("HARNESS_AIDER_ARGS", ""))
 READ_FILES = [name.strip() for name in os.environ.get("HARNESS_READ", "docs/CONVENTIONS.md").split(",") if name.strip()]
 TIMEOUT_MINUTES = float(os.environ.get("HARNESS_TIMEOUT_MINUTES", "60"))
-DIFF_CHARS = int(os.environ.get("HARNESS_DIFF_CHARS", "20000"))  # how much of the branch diff a report step is shown
+DIFF_CHARS = int(os.environ.get("HARNESS_DIFF_CHARS", "20000"))  # how much of the branch diff a report step is shown in one go
+# A diff longer than that is read in parts of that size, up to this many (0: it is cut off instead, as it used to be).
+DIFF_PARTS = int(os.environ.get("HARNESS_DIFF_PARTS", "8"))
+PART_NOTES_CHARS = 3000  # how much of its notes on one part a step keeps for the parts after it
+# When the conversation on a ticket is longer than this, its older part is replaced by a summary (0: never).
+HISTORY_CHARS = int(os.environ.get("HARNESS_HISTORY_CHARS", "30000"))
+DEFAULT_HISTORY_CHARS = 30000  # the measure for a summary the human asked for while summarising is switched off
+MAX_DIGEST_CHARS = 20000  # the longest summary BotTheBuilder keeps
+KEPT_AUTHORS = ("human", "github")  # what they wrote is handed on word for word, also from the summarised stretch
+KEPT_CHARS = 2000  # ... up to this much of each comment
+INDEX_CHARS = 8000  # how much of an index of the changes a prompt carries
+EMPTY_DIR = os.path.join(WORK_DIR, "empty")  # where a call that needs no code runs
 MAX_OUTPUT_CHARS = int(os.environ.get("HARNESS_MAX_OUTPUT_CHARS", "600000"))  # a step that prints more than this is stopped; 0 = no limit
 SERVER_SAMPLING = os.environ.get("HARNESS_SERVER_SAMPLING") == "1"  # leave temperature to the model server
 TICKET = os.environ.get("HARNESS_TICKET", "")  # the ticket this container was started for; empty = take the next one
@@ -365,12 +376,486 @@ def is_doc(path):
 # --- Aider -------------------------------------------------------------------
 
 
-def branch_diff():
-    """The changes on the ticket's branch compared with the base branch, cut to a size a prompt can carry."""
-    diff = git("diff", "origin/%s...HEAD" % BASE_BRANCH, check=False)
-    if len(diff) > DIFF_CHARS:
-        diff = diff[:DIFF_CHARS] + "\n[... diff cut off after %d characters ...]" % DIFF_CHARS
-    return diff
+def full_diff():
+    """The changes on the ticket's branch compared with the base branch, whole."""
+    return git("diff", "origin/%s...HEAD" % BASE_BRANCH, check=False)
+
+
+def split_file(text, limit, first=None):
+    """Breaks the diff of one file that is too long for a part into pieces of at most `limit` characters.
+
+    It is cut between hunks where that is enough, and inside a hunk
+    otherwise. Every piece starts with the file's header lines, and a hunk
+    that is continued gets a header of its own that says at which lines it
+    goes on, so that each piece can be read, and indexed, by itself. `first`
+    is the room for the first piece, where it goes into a part that already
+    holds something. A single line longer than a piece is not cut.
+    """
+    head, *hunks = re.split(r"(?m)^(?=@@ )", text)
+    pieces, current = [], head
+
+    def room():
+        return first if first and not pieces else limit
+
+    for hunk in hunks:
+        if len(current) + len(hunk) <= room():
+            current += hunk
+            continue
+        if current != head and len(head) + len(hunk) <= limit:
+            pieces.append(current)
+            current = head + hunk
+            continue
+        # The hunk itself is too long: it is filled into pieces line by line.
+        lines = hunk.splitlines(True)
+        start = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", lines[0])
+        old, new = (int(start.group(1)), int(start.group(2))) if start else (1, 1)
+        opened = False  # whether the piece being filled holds a line of this hunk yet
+        for number, line in enumerate(lines[1:]):
+            if number == 0:
+                if current != head and len(current) + len(lines[0]) + len(line) > room():
+                    pieces.append(current)
+                    current = head
+                current += lines[0]
+            elif opened and len(current) + len(line) > room():
+                pieces.append(current)
+                current = head + "@@ -%d +%d @@ (the same hunk, continued)\n" % (old, new)
+            current += line
+            opened = True
+            old += 0 if line.startswith("+") else 1
+            new += 0 if line.startswith("-") else 1
+    if current != head or not pieces:
+        pieces.append(current)
+    return pieces
+
+
+def split_diff(diff, limit):
+    """Breaks a diff into parts of at most `limit` characters: at the borders between files where possible, inside a file where one is too long."""
+    parts, current = [], ""
+    for text in re.split(r"(?m)^(?=diff --git )", diff):
+        if not text.strip():
+            continue
+        pieces = [text]
+        if len(text) > limit:
+            # A long file starts in what is left of the current part, if that is room worth having.
+            left = limit - len(current)
+            pieces = split_file(text, limit, left if current and left >= limit // 4 else None)
+        for piece in pieces:
+            if current and len(current) + len(piece) > limit:
+                parts.append(current)
+                current = ""
+            current += piece
+    if current:
+        parts.append(current)
+    return parts
+
+
+# How a line of code names what it defines, in the languages a project is likely to be written in. The first group
+# is the name. FUNCTIONS are things that are called, VARIABLES things that hold a value.
+FUNCTIONS = [
+    re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)"),  # JavaScript, TypeScript
+    re.compile(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"),
+    re.compile(r"^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"),  # a class, in most languages
+    re.compile(r"^(?:async\s+)?def\s+([A-Za-z_]\w*)"),  # Python, Ruby
+    re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)"),  # Go
+    re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)"),  # Rust
+    re.compile(r"^(?:(?:public|private|protected|static|async|override|final)\s+)*([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?::\s*[\w<>\[\], |]+)?\s*\{$"),  # a method
+]
+VARIABLES = [
+    re.compile(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?="),  # JavaScript, TypeScript
+    re.compile(r"^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=(?!=)"),  # a constant, in most languages
+]
+MODULE_VARIABLE = re.compile(r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")  # Python and the like: an assignment that is not indented
+# Words that stand in front of a bracket without being the name of anything called.
+NOT_CALLS = frozenset(
+    "if for while switch catch return function typeof await new def class elif and or not in is with lambda super sizeof assert raise yield del throw "
+    "else do try except finally import from export print case when unless until match fn func let const var async static public private protected".split()
+)
+INDEX_NAMES = 20  # how many names an index names of one kind before it says "and n more"
+
+
+def index_part(text):
+    """What one part of a diff holds: its files and lines, and the names it defines, removes, calls and mentions.
+
+    Returns a dict: files (a list of dicts with path, added, removed, first,
+    last, new, deleted, and the next four for that file alone), functions and
+    variables (defined on added lines),
+    gone (defined on removed lines), inside (the functions the changed lines
+    lie in, as the hunk headers say), calls (called on added lines), names
+    (every identifier on added lines, for finding what a part uses of
+    another) and lines (for every definition: its file, line number and the
+    line itself).
+    """
+    entry = {"files": [], "functions": set(), "variables": set(), "gone": set(), "inside": set(), "calls": set(), "names": set(), "chars": len(text), "lines": {}}
+    current, line_no = None, 0
+
+    def definitions(code, indented):
+        for pattern in FUNCTIONS:
+            found = pattern.match(code)
+            if found and found.group(1) not in NOT_CALLS:
+                return "functions", found.group(1)
+        for pattern in VARIABLES + ([] if indented else [MODULE_VARIABLE]):
+            found = pattern.match(code)
+            if found and found.group(1) not in NOT_CALLS:
+                return "variables", found.group(1)
+        return None, None
+
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            current = {"path": line.rsplit(" b/", 1)[-1], "added": 0, "removed": 0, "first": None, "last": None, "new": False, "deleted": False}
+            current.update(functions=set(), variables=set(), inside=set(), gone=set())  # what index_part finds, for this file alone
+            entry["files"].append(current)
+        elif current is None:
+            continue
+        elif line.startswith("@@"):
+            hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)", line)
+            if hunk:
+                line_no = int(hunk.group(1))
+                kind, name = definitions(hunk.group(2).strip(), True)
+                if kind == "functions":
+                    entry["inside"].add(name)
+                    current["inside"].add(name)
+        elif line.startswith(("+++ ", "--- ", "index ", "similarity ", "rename ", "old mode", "new mode", "Binary files")):
+            continue
+        elif line.startswith("new file mode"):
+            current["new"] = True
+        elif line.startswith("deleted file mode"):
+            current["deleted"] = True
+        elif line.startswith("+"):
+            code = line[1:]
+            current["added"] += 1
+            current["first"] = line_no if current["first"] is None else min(current["first"], line_no)
+            current["last"] = line_no if current["last"] is None else max(current["last"], line_no)
+            kind, name = definitions(code.strip(), code[:1] in (" ", "\t"))
+            if kind:
+                entry[kind].add(name)
+                current[kind].add(name)
+                entry["lines"].setdefault(name, (current["path"], line_no, code.strip()[:140]))
+            line_no += 1
+            entry["names"].update(re.findall(r"[A-Za-z_$][\w$]+", code))
+            entry["calls"].update(called for called in re.findall(r"([A-Za-z_$][\w$]+)\s*\(", code) if called not in NOT_CALLS and called != name)
+        elif line.startswith("-"):
+            current["removed"] += 1
+            kind, name = definitions(line[1:].strip(), line[1:2] in (" ", "\t"))
+            if kind:
+                entry["gone"].add(name)
+                current["gone"].add(name)
+        else:
+            line_no += 1
+    return entry
+
+
+def diff_index(parts):
+    """An index of a diff that was broken into parts: for every part what it holds, and how the parts hang together.
+
+    To what index_part finds, this adds for every part: uses (names it
+    mentions that another part defines, with that part's number), outside
+    (functions it calls that no part defines: code this ticket does not
+    change), removes (definitions it takes away that no part puts back) and
+    elsewhere (for every name in uses: the part, file, line number and line
+    of its definition).
+    """
+    entries = [index_part(text) for text in parts]
+    defined = {}
+    for number, entry in enumerate(entries, 1):
+        for name in sorted(entry["functions"] | entry["variables"]):
+            defined.setdefault(name, number)
+    functions = set().union(*[entry["functions"] for entry in entries]) if entries else set()
+    for number, entry in enumerate(entries, 1):
+        own = entry["functions"] | entry["variables"]
+        entry["uses"] = {name: defined[name] for name in entry["names"] if name in defined and name not in own and defined[name] != number}
+        entry["elsewhere"] = {name: (part,) + entries[part - 1]["lines"][name] for name, part in entry["uses"].items() if name in entries[part - 1]["lines"]}
+        entry["outside"] = entry["calls"] - set(defined)
+        entry["removes"] = entry["gone"] - set(defined)
+        entry["inside"] -= own
+        for item in entry["files"]:
+            item["inside"] -= own
+            item["removes"] = item["gone"] - set(defined)
+    for entry in entries:
+        entry["all_functions"] = functions
+    return entries
+
+
+def file_index(diff):
+    """The index of a diff file by file, for a reader who is not given it in parts."""
+    return diff_index([text for text in re.split(r"(?m)^(?=diff --git )", diff) if text.strip()])
+
+
+def render_index(entries, current=None, numbered=True, unread=0):
+    """The index as text for a prompt. `current` marks the part the reader has in front of them; the last `unread` parts are marked as not read."""
+
+    def listed(names, mark=lambda name: name):
+        names = sorted(names)
+        shown = ", ".join(mark(name) for name in names[:INDEX_NAMES])
+        return shown + (" and %d more" % (len(names) - INDEX_NAMES) if len(names) > INDEX_NAMES else "")
+
+    lines = []
+    for number, entry in enumerate(entries, 1):
+        call = lambda name, known=entry["all_functions"]: name + "()" if name in known else name  # noqa: E731
+        if numbered:
+            mark = "   <- the part in front of you" if number == current else "   (not read: beyond the limit of %d parts)" % DIFF_PARTS if number > len(entries) - unread else ""
+            lines.append("Part %d of %d (%d characters)%s" % (number, len(entries), entry["chars"], mark))
+        for item in entry["files"]:
+            where = "new file" if item["new"] else "deleted" if item["deleted"] else ("lines %d-%d" % (item["first"], item["last"]) if item["first"] else "lines removed")
+            lines.append("  %s (%s, +%d -%d)" % (item["path"], where, item["added"], item["removed"]))
+            if item["functions"] or item["variables"]:
+                lines.append("    defines: " + listed(item["functions"] | item["variables"], lambda name, f=item: name + "()" if name in f["functions"] else name))
+            if item["inside"]:
+                lines.append("    changes inside: " + listed(item["inside"], lambda name: name + "()"))
+            if item["removes"]:
+                lines.append("    removes: " + listed(item["removes"]))
+        if entry["uses"] and numbered:
+            lines.append("    uses from other parts: " + listed(entry["uses"], lambda name, e=entry, c=call: "%s [part %d]" % (c(name), e["uses"][name])))
+        if entry["outside"]:
+            lines.append("    calls, not changed by this ticket: " + listed(entry["outside"], lambda name: name + "()"))
+    text = "\n".join(lines)
+    return text if len(text) <= INDEX_CHARS else text[:INDEX_CHARS].rsplit("\n", 1)[0] + "\n[... the index goes on; it was cut off after %d characters ...]" % INDEX_CHARS
+
+
+def branch_changes():
+    """The changes made for the ticket so far, as a step is to be told of them.
+
+    Returns a dict: diff (all of it), parts (the texts it is read in when it
+    is too long to be shown at once; empty when it is not, or when reading in
+    parts is switched off), entries (the index of all parts) and unread (how
+    many parts lie beyond the limit and are indexed but not read).
+    """
+    diff = full_diff()
+    changes = {"diff": diff, "parts": [], "entries": [], "unread": 0}
+    if len(diff) > DIFF_CHARS and DIFF_PARTS > 0:
+        parts = split_diff(diff, DIFF_CHARS)
+        changes["entries"] = diff_index(parts)
+        changes["unread"] = max(0, len(parts) - DIFF_PARTS)
+        changes["parts"] = parts[:DIFF_PARTS]
+    return changes
+
+
+def unread_files(changes):
+    """The files of the parts that were indexed but not read."""
+    entries = changes["entries"][len(changes["parts"]):]
+    return sorted({item["path"] for entry in entries for item in entry["files"]})
+
+
+def changes_section(changes, analyse, agentic, reading=0, notes=()):
+    """The lines of a prompt that tell a step what was changed for its ticket so far.
+
+    A report step is shown the diff. One that is too long is given to an
+    agent as an index with the command to read it, and to Aider part by part:
+    `reading` is the number of the part the prompt is for (0: the prompt
+    after the last part), `notes` what the model noted on the parts before.
+    A code step works in the files themselves and is given the index only.
+    """
+    diff, parts, entries = changes["diff"], changes["parts"], changes["entries"]
+    names = "Names followed by () are functions or classes, the others variables."
+    if not analyse:
+        if not diff.strip():
+            return []
+        return [
+            "",
+            "# What has been changed for this ticket so far",
+            "Earlier steps changed these files on the ticket's branch (%d characters of diff against `%s`). The working" % (len(diff), BASE_BRANCH),
+            "copy is in that state: build on it and do not start over. This is what the changes define and call.",
+            names,
+            "",
+            render_index(file_index(diff), numbered=False),
+        ]
+    if not parts:
+        if len(diff) > DIFF_CHARS:
+            diff = diff[:DIFF_CHARS] + "\n[... diff cut off after %d characters ...]" % DIFF_CHARS
+        return ["", "# Changes made for this ticket so far (diff against the base branch)", diff or "(no code has been changed for this ticket yet)"]
+    if agentic:
+        return [
+            "",
+            "# Changes made for this ticket so far",
+            "The diff against the base branch is %d characters long, too long to show here. Read it yourself, a file at" % len(diff),
+            "a time: `git diff origin/%s...HEAD -- <file>` (without a file name it prints all of it). This index says" % BASE_BRANCH,
+            "what it holds, so that you can read it in an order that makes sense and leave nothing out.",
+            names,
+            "",
+            render_index(file_index(diff), numbered=False),
+        ]
+    total = len(entries)
+    left_out = unread_files(changes)
+    lines = ["", "# Changes made for this ticket so far" + (": part %d of %d" % (reading, total) if reading else " (read in %d parts)" % len(parts))]
+    if reading:
+        lines += [
+            "The diff against the base branch is %d characters long, too long to read at once. It was broken into" % len(diff),
+            "%d parts. You are given them one after the other and write notes on each; after the last one you write" % total,
+            "the result of this step from your notes. This index says what every part holds.",
+        ]
+    else:
+        lines += [
+            "The diff against the base branch is %d characters long, too long to read at once. You were given it in" % len(diff),
+            "parts and wrote notes on each. The notes are what you have of the diff now: base the result of this step",
+            "on them. This index says what every part holds.",
+        ]
+    lines += [names, "", render_index(entries, current=reading or None, unread=changes["unread"])]
+    if left_out:
+        lines += [
+            "",
+            "The parts marked as not read are not given to you. Say in the result of this step that it does not cover",
+            "the changes in: %s." % ", ".join(left_out),
+        ]
+    elsewhere = entries[reading - 1]["elsewhere"] if reading else {}
+    if elsewhere:
+        lines += ["", "## Defined in other parts and used in this one"]
+        for name in sorted(elsewhere)[:INDEX_NAMES]:
+            part, path, line_no, code = elsewhere[name]
+            lines += ["- `%s`  (%s line %d, part %d)" % (code, path, line_no, part)]
+    if notes:
+        lines += ["", "## Your notes on the parts before this one" if reading else "## Your notes on the parts"]
+        for number, text in enumerate(notes, 1):
+            lines += ["", "### Part %d" % number, text]
+    if reading:
+        lines += ["", "## Part %d of %d" % (reading, total), parts[reading - 1]]
+    return lines
+
+
+def comment_size(entry):
+    """What a comment takes in a prompt, in characters."""
+    return len(entry["body"]) + 60
+
+
+def conversation(item):
+    """The conversation on a ticket as a prompt carries it: (the summary of its older part or None, the comments that summary covers, the comments after it)."""
+    comments = item.get("comments") or []
+    digest = item.get("digest") if (item.get("digest") or {}).get("body") else None
+    upto = digest["upto"] if digest else 0
+    return digest, [entry for entry in comments if entry["id"] <= upto], [entry for entry in comments if entry["id"] > upto]
+
+
+def kept(entry):
+    """A comment by the human or by GitHub from the summarised stretch, as it is handed on word for word."""
+    body = entry["body"]
+    return body if len(body) <= KEPT_CHARS else body[:KEPT_CHARS] + "\n[... cut off after %d characters; the summary above covers the rest ...]" % KEPT_CHARS
+
+
+def conversation_size(item):
+    digest, covered, fresh = conversation(item)
+    said = sum(len(kept(entry)) + 60 for entry in covered if entry["author"] in KEPT_AUTHORS)
+    return (len(digest["body"]) if digest else 0) + said + sum(comment_size(entry) for entry in fresh)
+
+
+def summary_prompt(item, earlier, entries, room):
+    """The prompt that has the model write the summary which later steps are given in place of the older comments."""
+    cut = lambda text: text if len(text) <= 3000 else text[:3000] + "\n[... cut off ...]"  # noqa: E731
+    lines = [
+        'You keep the notes on ticket #%d of a project board: "%s".' % (item["id"], item["title"]),
+        "A model works on the ticket in steps (plan, code, review and so on). Every step is given the ticket and the",
+        "conversation on it, in which each step leaves its result and the human leaves instructions. That conversation",
+        "has become too long to hand on in full. Write the summary that the next steps are given in place of its",
+        "older part. They will not see the comments themselves, so whatever you leave out is lost to them.",
+        "",
+        "# What the summary must hold",
+        "- The plan in force: what is to be built and how, with the decisions taken and the reason for each. Where a",
+        "  later comment changed the plan, only what holds now.",
+        "- What has been done: the files, functions, classes and variables that were added or changed, by name, and",
+        "  what each is for.",
+        "- What was found wrong (by a review, a test, a check, the human) and, for each point, whether it has been",
+        "  fixed since. A point that is still open must not be lost.",
+        '- Everything "human" asked for or decided, as close to their words as it can be said briefly.',
+        "- Assumptions that were stated, and questions that were asked together with their answers.",
+        "",
+        "# Rules",
+        "- Keep names exact: file paths, functions, variables, commands, error messages, numbers.",
+        "- Leave out what no longer matters: findings that were fixed and are settled, how a result was arrived at,",
+        "  repetitions, pleasantries.",
+        "- Add nothing that is not in the conversation. Do not judge the work and do not propose anything.",
+        "- At most %d words. Plain text with a few short headings and lists." % max(150, room // 6),
+        "- Your answer is the summary and nothing else: no introduction, no closing remark, no STEP RESULT line.",
+        "",
+        "# Ticket description",
+        cut(item["description"] or "(none)"),
+        "",
+        "# Acceptance criteria",
+        cut(item["acceptance_criteria"] or "(none given)"),
+    ]
+    if earlier:
+        lines += [
+            "",
+            "# The summary so far",
+            "It covers the comments before the ones below. Bring it up to date with them: one summary of everything,",
+            "not the old one with something appended.",
+            "",
+            earlier,
+        ]
+    lines += ["", "# Comments to take into the summary (oldest first)"]
+    for head, body in entries:
+        lines += ["", head, body]
+    return "\n".join(lines) + "\n"
+
+
+def summary_batches(comments, limit):
+    """The comments to summarise as (heading, text) pairs, in batches of at most about `limit` characters. A comment longer than that is cut into pieces."""
+    pieces = []
+    for entry in comments:
+        head = "[%s] %s wrote:" % (entry["created_at"], entry["author"])
+        body = entry["body"]
+        for start in range(0, max(1, len(body)), limit):
+            pieces.append((head if start == 0 else head[:-1] + " (continued):", body[start : start + limit]))
+    batches, current, used = [], [], 0
+    for piece in pieces:
+        size = len(piece[0]) + len(piece[1]) + 2
+        if current and used + size > limit:
+            batches.append(current)
+            current, used = [], 0
+        current.append(piece)
+        used += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+def summarise_conversation(item, tool, model):
+    """Replaces the older part of a conversation that has grown too long by a summary, which BotTheBuilder keeps with the ticket.
+
+    It happens when what a prompt would carry of the conversation exceeds
+    HARNESS_HISTORY_CHARS, or when the human asked for it on the ticket. The
+    newest comments stay as they are (as many as fit into half that measure,
+    the newest one always; only the newest one if the human asked). The ones
+    before them, together with an earlier summary, are summarised by the
+    step's own coding tool and model. `item` is changed to carry the new
+    summary. If the summary cannot be written, the item is left as it is and
+    the step is given the conversation as before.
+    """
+    digest, _, fresh = conversation(item)
+    wanted = bool(item.get("digest_wanted"))
+    size = conversation_size(item)
+    if not wanted and (HISTORY_CHARS <= 0 or size <= HISTORY_CHARS):
+        return
+    measure = HISTORY_CHARS if HISTORY_CHARS > 0 else DEFAULT_HISTORY_CHARS
+    keep, used = [], 0
+    for entry in reversed(fresh):
+        if keep and (wanted or used + comment_size(entry) > measure // 2):
+            break
+        keep.insert(0, entry)
+        used += comment_size(entry)
+    old = fresh[: len(fresh) - len(keep)]
+    if not old:
+        if not wanted:
+            log("the conversation on this ticket is %d characters long, but it is the newest comment that makes it so; nothing is summarised" % size)
+        return
+    why = "the human asked for a summary" if wanted and (HISTORY_CHARS <= 0 or size <= HISTORY_CHARS) else "the conversation on this ticket is %d characters long (the limit is %d)" % (size, HISTORY_CHARS)
+    log("%s: summarising %d comment(s)%s; the newest %d stay as they are" % (why, len(old), " together with the summary there was" if digest else "", len(keep)))
+    room = min(MAX_DIGEST_CHARS, max(1500, measure // 4))
+    summary = digest["body"] if digest else ""
+    before = len(summary) + sum(comment_size(entry) for entry in old)
+    for batch in summary_batches(old, measure):
+        code, _, stopped, answer = ask_model(tool, summary_prompt(item, summary, batch, room), model, bare=True)
+        answer = "\n".join(line for line in (answer or "").splitlines() if not line.startswith("STEP RESULT:")).strip()
+        if stopped or code != 0 or not answer:
+            reason = stopped or ("%s exited with code %s" % (TOOL_NAMES[tool], code) if code != 0 else "the model wrote nothing")
+            log("the summary could not be written (%s); this step is given the conversation as it is" % reason)
+            return
+        summary = answer[:MAX_DIGEST_CHARS]
+    if len(summary) >= before:
+        log("the summary came out no shorter than what it summarises (%d characters for %d); it is not used" % (len(summary), before))
+        return
+    upto = old[-1]["id"]
+    status, body = api("POST", "/items/%d/digest" % item["id"], {"summary": summary, "upto": upto, "agent": AGENT_NAME})
+    if status != 200:
+        log("the summary could not be stored with the ticket (HTTP %s: %s); it is used for this step only" % (status, (body or {}).get("error")))
+    item["digest"] = {"body": summary, "upto": upto}
+    log("the summary takes %d characters in place of %d; the conversation is now %d characters in a prompt" % (len(summary), before, conversation_size(item)))
 
 
 def send_back_target(steps, index):
@@ -383,7 +868,14 @@ def send_back_target(steps, index):
     return -1
 
 
-def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider", lessons=()):
+def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(), images=(), unseen=(), general="", tool="aider", lessons=(), changes=None, reading=0, notes=()):
+    """The prompt for one model step.
+
+    `changes` is what branch_changes found (it is looked up if not given).
+    With `reading` set, the prompt is for one part of a diff that is read in
+    parts: it asks for notes on that part instead of the step's result.
+    `notes` are the notes on the parts read so far.
+    """
     step = steps[index]
     analyse = step["kind"] == "analyse"
     # Aider is handed files and answers once. The other tools are agents: they look around and act by themselves.
@@ -432,10 +924,20 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         "# Acceptance criteria",
         item["acceptance_criteria"] or "(none given)",
     ]
-    comments = item.get("comments") or []
-    if comments:
+    digest, covered, fresh = conversation(item)
+    if digest or fresh:
         lines += ["", "# Conversation on this ticket so far (oldest first)"]
-        for entry in comments:
+        if digest:
+            # The older part of a long conversation is handed on as a summary; what the human said in it also word for word.
+            lines += ["", "The first %d comment(s) are not shown in full, to save room. This is a summary of them:" % len(covered), "", digest["body"].strip()]
+            said = [entry for entry in covered if entry["author"] in KEPT_AUTHORS]
+            if said:
+                lines += ["", 'What "human" and "github" wrote in those comments, word for word:']
+                for entry in said:
+                    lines += ["", "[%s] %s wrote:" % (entry["created_at"], entry["author"]), kept(entry)]
+            if fresh:
+                lines += ["", "The comments since then, in full:"]
+        for entry in fresh:
             lines += ["", "[%s] %s wrote:" % (entry["created_at"], entry["author"]), entry["body"]]
         lines += [
             "",
@@ -447,9 +949,7 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             'The same goes for comments by "github": they pass on what a reviewer or a failed check said about the',
             "pull request of this ticket.",
         ]
-    if analyse:
-        diff = branch_diff()
-        lines += ["", "# Changes made for this ticket so far (diff against the base branch)", diff or "(no code has been changed for this ticket yet)"]
+    lines += changes_section(changes or branch_changes(), analyse, agentic, reading, notes)
     if images:
         lines += [
             "",
@@ -481,6 +981,23 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             "resolve every conflict: keep what both sides intended (this ticket's change and the change from `%s`)" % BASE_BRANCH,
             "and remove all the markers. Then do the task of this step.",
         ]
+    if reading:
+        total = len((changes or {}).get("entries") or [])
+        lines += [
+            "",
+            "# What to write now",
+            "Not the result of this step: that comes after the last part. Write your notes on part %d." % reading,
+            "- The notes are all you will have of this part when you write the result, so name files, line numbers,",
+            "  functions and variables exactly. At most %d words." % max(100, min(PART_NOTES_CHARS, DIFF_CHARS // max(1, total)) // 6),
+            "- Note everything in this part that bears on your task in this step: what is wrong, missing or against",
+            "  the plan or the acceptance criteria, with the place and the reason. Do not list what is fine.",
+            "- What can only be judged together with another part (a function called here and defined there, a",
+            "  variable set there), note as an open point and name that part; the index says where each name is",
+            "  defined. If this part settles an open point of your earlier notes, say so.",
+            "- If there is nothing to note on this part, write: Nothing to note.",
+            "- Do not change any file. Write no STEP RESULT, FOLLOW-UP or LESSON line.",
+        ]
+        return "\n".join(lines) + "\n"
     lines += ["", "# Rules"]
     if analyse:
         lines += [
@@ -547,7 +1064,8 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
     return "\n".join(lines) + "\n"
 
 
-def aider_command(prompt_file, kind, files=(), images=(), step_model=""):
+def aider_command(prompt_file, kind, files=(), images=(), step_model="", bare=False):
+    """The command line for Aider. `bare`: for a question that needs no code (a summary), so without the repository, its map and its files."""
     command = AIDER_CMD + [
         "--message-file", prompt_file,
         "--yes-always",
@@ -578,7 +1096,9 @@ def aider_command(prompt_file, kind, files=(), images=(), step_model=""):
         with open(MODEL_SETTINGS, "w", encoding="utf-8") as handle:
             handle.write("- name: %s\n  use_temperature: false\n" % json.dumps(model))
         command += ["--model-settings-file", MODEL_SETTINGS]
-    for name in READ_FILES:
+    if bare:
+        command += ["--no-git", "--map-tokens", "0"]
+    for name in () if bare else READ_FILES:
         if os.path.isfile(os.path.join(CLONE, name)):
             command += ["--read", name]
     # Attached images are given read-only: Aider sends them to a model that accepts images.
@@ -592,8 +1112,8 @@ def aider_command(prompt_file, kind, files=(), images=(), step_model=""):
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
-def run_process(command, name, stdin_text=None, show=None, env=None):
-    """Runs a coding tool in the working copy and passes what it prints on to the log.
+def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
+    """Runs a coding tool in the working copy (or in `cwd`) and passes what it prints on to the log.
 
     Returns (exit code or None if it was stopped, last lines of what was
     logged, reason it was stopped or None). It is stopped when it exceeds the
@@ -604,7 +1124,7 @@ def run_process(command, name, stdin_text=None, show=None, env=None):
     log("running: " + " ".join(shlex.quote(part) for part in command))
     try:
         process = subprocess.Popen(
-            command, cwd=CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            command, cwd=cwd or CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
         )
     except OSError as error:
         raise TicketFailed(
@@ -658,6 +1178,7 @@ def run_process(command, name, stdin_text=None, show=None, env=None):
 # What the coding tool of this run has used so far: tokens sent to the model and received from it, and what
 # that cost in US dollars (None while no price has been reported, as with a local model).
 USAGE = {"tokens_sent": 0, "tokens_received": 0, "cost_usd": None}
+SESSION = {"cost_before": 0.0}  # what the calls of Aider before the current one cost, in this run
 
 
 def token_count(text):
@@ -679,14 +1200,14 @@ def note_aider_usage(line):
     $0.05 session." (the cost only for a model whose price Aider knows; with
     prompt caching there are also "cache write" and "cache hit" figures, which
     were sent as well). The session cost is a running total, so the last one
-    counts.
+    counts, on top of what earlier calls of Aider in this run cost.
     """
     if "Tokens:" in line:
         for amount, what in re.findall(r"(\d[\d.,]*[kKmM]?) (sent|received|cache write|cache hit)", line.split("Tokens:", 1)[1]):
             USAGE["tokens_received" if what == "received" else "tokens_sent"] += token_count(amount)
         session = re.search(r"\$([\d,]*\.?\d+) session", line)
         if session:
-            USAGE["cost_usd"] = float(session.group(1).replace(",", ""))
+            USAGE["cost_usd"] = SESSION["cost_before"] + float(session.group(1).replace(",", ""))
     return line
 
 
@@ -701,12 +1222,22 @@ def report_usage(item_id):
     log("this run used %d tokens sent, %d received%s" % (USAGE["tokens_sent"], USAGE["tokens_received"], cost))
 
 
-def run_aider(prompt, kind, conflicts=(), images=(), model=""):
-    """Runs Aider for one step. Returns (exit code or None, last output lines, reason it was stopped or None, the model's answer)."""
+def run_aider(prompt, kind, conflicts=(), images=(), model="", bare=False):
+    """Runs Aider once. Returns (exit code or None, last output lines, reason it was stopped or None, the model's answer).
+
+    A step can call it several times (a summary first, a long diff part by
+    part). Each call is a conversation of its own: the chat history of the
+    one before is removed, so that the answer read from it is this call's.
+    """
     prompt_file = os.path.join(WORK_DIR, "prompt.md")
     with open(prompt_file, "w", encoding="utf-8") as handle:
         handle.write(prompt)
-    code, output, stopped = run_process(aider_command(prompt_file, kind, conflicts, images, model), "Aider", show=note_aider_usage)
+    if os.path.exists(CHAT_HISTORY):
+        os.remove(CHAT_HISTORY)
+    SESSION["cost_before"] = USAGE["cost_usd"] or 0.0
+    if bare:
+        os.makedirs(EMPTY_DIR, exist_ok=True)
+    code, output, stopped = run_process(aider_command(prompt_file, kind, conflicts, images, model, bare), "Aider", show=note_aider_usage, cwd=EMPTY_DIR if bare else None)
     return code, output, stopped, written_answer()
 
 
@@ -837,6 +1368,15 @@ def step_tool(step, item=None):
     return tool if tool in TOOL_NAMES else "aider"
 
 
+def ask_model(tool, prompt, model="", bare=False):
+    """Has a coding tool answer a prompt without changing any file. Returns like run_aider."""
+    if tool == "aider":
+        return run_aider(prompt, "analyse", (), (), MODEL_PREFIX + model if model else "", bare)
+    if tool == "claude":
+        return run_claude(prompt, "analyse", (), model)
+    return run_custom(prompt, "analyse", model)
+
+
 def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), images=(), unseen=(), general="", lessons=()):
     """Has the step's coding tool do one analyse or code step.
 
@@ -847,10 +1387,40 @@ def run_model_step(item, steps, index, may_send_back, may_ask, conflicts=(), ima
     step = steps[index]
     tool = step_tool(step, item)
     model = item.get("run_model") or step.get("model") or ""
-    prompt = build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general, tool, lessons)
+    summarise_conversation(item, tool, model)
+    changes = branch_changes()
+    parts = changes["parts"] if step["kind"] == "analyse" and tool == "aider" else []
+    notes = []
+    if len(parts) > 1:
+        # Too long a diff for one prompt: the model reads it part by part and takes notes, then answers from the notes.
+        left_out = unread_files(changes)
+        log(
+            "the changes for this ticket are %d characters long: reading them in %d parts of at most %d%s"
+            % (len(changes["diff"]), len(parts), DIFF_CHARS, " (%d more are not read: %s)" % (changes["unread"], ", ".join(left_out)) if left_out else "")
+        )
+        room = max(600, min(PART_NOTES_CHARS, DIFF_CHARS // len(changes["entries"])))
+        for number in range(1, len(parts) + 1):
+            log("reading part %d of %d" % (number, len(changes["entries"])))
+            prompt = build_prompt(item, steps, index, False, False, (), (), unseen, general, tool, lessons, changes, number, notes)
+            code, output, stopped, answer = ask_model(tool, prompt, model)
+            if stopped or code != 0:
+                return code, output, stopped, ""
+            text = "\n".join(line for line in answer.splitlines() if not line.startswith("STEP RESULT:")).strip()
+            notes.append(text[:room] if text else "(no notes were written on this part)")
+        log("all parts read; writing the result of the step from the notes")
+    prompt = build_prompt(item, steps, index, may_send_back, may_ask, conflicts, images, unseen, general, tool, lessons, changes, 0, notes)
     if tool == "aider":
         # A model of the local LLM server is addressed through the same provider as the server's default model.
-        return run_aider(prompt, step["kind"], conflicts, images, MODEL_PREFIX + model if model else "")
+        code, output, stopped, answer = run_aider(prompt, step["kind"], conflicts, images, MODEL_PREFIX + model if model else "")
+        if notes and answer:
+            left_out = unread_files(changes)
+            note = "_The changes for this ticket (%d characters of diff) were read in %d parts.%s_" % (
+                len(changes["diff"]),
+                len(parts),
+                " %d more part(s) were beyond the limit and were not read: %s." % (changes["unread"], ", ".join(left_out)) if left_out else "",
+            )
+            answer = "%s\n\n%s" % (note, answer)
+        return code, output, stopped, answer
     if tool == "claude":
         result = run_claude(prompt, step["kind"], images, model)
     else:

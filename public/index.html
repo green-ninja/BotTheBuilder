@@ -188,6 +188,17 @@
 
       <section id="comments-box">
         <h3>Comments</h3>
+        <div id="digest-box" class="digest" hidden>
+          <p id="digest-text" class="hint"></p>
+          <details id="digest-details" hidden>
+            <summary>Read the summary the model is given</summary>
+            <div id="digest-summary" class="text"></div>
+          </details>
+          <div class="actions">
+            <button type="button" id="digest-request" title="Have the model write a summary of this conversation when the ticket's next step starts. Later steps are then given the summary in place of the older comments, which keeps their prompts short. You still see every comment.">Summarise for the model</button>
+            <button type="button" id="digest-discard" title="The model is given the whole conversation again.">Discard the summary</button>
+          </div>
+        </div>
         <ol id="comments" class="comments"></ol>
         <p id="hold-note" class="docs skipped" hidden><span id="hold-text"></span>
           <button type="button" id="hold-resume" title="Let the harness go on with this ticket. A ticket that used up its budget gets the same budget once more.">Resume</button></p>
@@ -359,6 +370,26 @@
         </select>
       </label>
       <p id="settings-images-status" class="hint"></p>
+      <fieldset class="budgets">
+        <legend>Long tickets</legend>
+        <label>Summarise the conversation on a ticket for the model once it is longer than this many characters
+          <input name="history_chars" type="number" min="0" max="400000" step="1000" required>
+        </label>
+        <p class="hint">Every step is given all comments on its ticket, and after a few rounds that is more than a
+          model can take in. Past this length the model first writes a summary of the older comments; from then on
+          steps are given that summary, what you wrote word for word, and the newest comments in full. You still see
+          everything. 0 means never. You can also ask for a summary on any ticket ("Summarise for the model").</p>
+        <label>Show a report step this many characters of a ticket's changes at once
+          <input name="diff_chars" type="number" min="4000" max="400000" step="1000" required>
+        </label>
+        <label>Read longer changes in up to this many parts
+          <input name="diff_parts" type="number" min="0" max="40" step="1" required>
+        </label>
+        <p class="hint">A review of a large change reads it part by part, with an index of the functions and variables
+          each part defines and uses, takes notes on each and then writes its result. 0 means a longer diff is cut off
+          instead. These are characters, not tokens (about four characters make a token): for a local model with a
+          small context window, lower the first two numbers.</p>
+      </fieldset>
       <label class="check"><input type="checkbox" name="dep_cache"> Keep a download cache per project, so that test commands such as "npm ci" need not fetch every package again in each fresh container</label>
       <label class="check"><input type="checkbox" name="require_ready"> Only take tickets from To Do that say enough: a description of a sentence or more, and acceptance criteria. Others stay in To Do with a "needs detail" badge.</label>
       <label class="check"><input type="checkbox" name="merge_on_done"> When I move a ticket to Done, merge its branch into the main branch, so the files appear in the project folder</label>
