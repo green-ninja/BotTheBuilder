@@ -107,7 +107,9 @@ CREATE TABLE IF NOT EXISTS attachments (
   mime       TEXT    NOT NULL,
   size       INTEGER NOT NULL,
   data       BLOB    NOT NULL,
-  created_at TEXT    NOT NULL
+  created_at TEXT    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'human',
+  step       INTEGER
 );
 CREATE INDEX IF NOT EXISTS attachments_by_item ON attachments (item_id, id);
 
@@ -257,6 +259,13 @@ function migrate(db) {
   if (!itemColumns.some((column) => column.name === 'pull')) {
     db.exec('ALTER TABLE items ADD COLUMN pull TEXT');
     db.exec('ALTER TABLE items ADD COLUMN github_issue INTEGER');
+  }
+
+  // 1.31: who attached a file (the human, or the harness: a screenshot of the running app) and, for a
+  // screenshot, which pipeline step took it
+  if (!db.prepare('PRAGMA table_info(attachments)').all().some((column) => column.name === 'source')) {
+    db.exec("ALTER TABLE attachments ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
+    db.exec('ALTER TABLE attachments ADD COLUMN step INTEGER');
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
@@ -751,22 +760,32 @@ export function openDb(path = './data.db') {
 
   /** The files attached to an item, oldest first, without their content. */
   function listAttachments(itemId) {
-    return q('SELECT id, item_id, name, mime, size, created_at FROM attachments WHERE item_id = ? ORDER BY id').all(itemId).map((row) => ({ ...row }));
+    return q('SELECT id, item_id, name, mime, size, created_at, source, step FROM attachments WHERE item_id = ? ORDER BY id').all(itemId).map((row) => ({ ...row }));
   }
 
-  function countAttachments(itemId) {
-    return q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ?').get(itemId).n;
+  /** How many files an item has attached by `source`: 'human', or 'agent' for the harness's screenshots. */
+  function countAttachments(itemId, source = 'human') {
+    return q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ? AND source = ?').get(itemId, source).n;
   }
 
-  /** Stores a file with an item and notes it in the activity log. `data` is a Buffer. Returns the attachment without its content. */
-  function addAttachment(itemId, { name, mime, data }, actor = 'human') {
+  /**
+   * Stores a file with an item and notes it in the activity log. `data` is a
+   * Buffer. `source` is 'human', or 'agent' for a screenshot the harness took
+   * in pipeline step `step`. Returns the attachment without its content.
+   */
+  function addAttachment(itemId, { name, mime, data, source = 'human', step = null }, actor = 'human') {
     return tx(() => {
       const t = now();
-      const { lastInsertRowid } = q('INSERT INTO attachments (item_id, name, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(itemId, name, mime, data.length, data, t);
+      const { lastInsertRowid } = q('INSERT INTO attachments (item_id, name, mime, size, data, created_at, source, step) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(itemId, name, mime, data.length, data, t, source, step);
       q('UPDATE items SET updated_at = ? WHERE id = ?').run(t, itemId);
       logActivity(itemId, actor, 'edited', { detail: `attachments (added ${name})` });
-      return { id: Number(lastInsertRowid), item_id: itemId, name, mime, size: data.length, created_at: t };
+      return { id: Number(lastInsertRowid), item_id: itemId, name, mime, size: data.length, created_at: t, source, step };
     });
+  }
+
+  /** Removes the screenshots the harness took of an item in one pipeline step, so that a repeated step replaces them. */
+  function clearScreenshots(itemId, step) {
+    q("DELETE FROM attachments WHERE item_id = ? AND source = 'agent' AND step = ?").run(itemId, step);
   }
 
   /** One attachment of an item with its content (`data`, a Buffer), or undefined. */
@@ -1089,6 +1108,7 @@ export function openDb(path = './data.db') {
     listAttachments,
     countAttachments,
     addAttachment,
+    clearScreenshots,
     getAttachment,
     deleteAttachment,
     askQuestion,

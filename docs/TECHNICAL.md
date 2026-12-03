@@ -57,7 +57,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `runs.tokens_sent`, `runs.tokens_received` and `runs.cost_usd`, and
 `items.hold_kind`, `items.hold_reason`, `items.round_run` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
-(1.28); add `items.pull` and `items.github_issue` (1.30). The table `plans` (1.29) is new and is created like any table of a
+(1.28); add `items.pull` and `items.github_issue` (1.30); add
+`attachments.source` and `attachments.step` (1.31). The table `plans` (1.29) is new and is created like any table of a
 new database.
 
 ### `items`
@@ -147,8 +148,8 @@ with their item.
 
 ### `attachments`
 
-Images and videos the human attached to an item. Rows are deleted with their
-item.
+Images and videos the human attached to an item, and the screenshots the
+harness took of the running app. Rows are deleted with their item.
 
 | Column | Type | Notes |
 | --- | --- | --- |
@@ -159,7 +160,10 @@ item.
 | `size` | INTEGER | bytes |
 | `data` | BLOB | the file |
 | `created_at` | TEXT | NOT NULL |
+| `source` | TEXT | `human`, or `agent` for a screenshot (`POST /api/agent/items/:id/screenshots`: PNG or JPEG, at most 8 MB, at most 8 per item, only while the item is In Progress) |
+| `step` | INTEGER | for a screenshot, the pipeline step that took it; a step that runs again replaces its pictures (`db.clearScreenshots`) |
 
+The limit of 10 attachments per item counts the human's only.
 Every item is returned with `attachment_count`; a single item also with
 `attachments` (these columns without `data`).
 
@@ -1025,9 +1029,13 @@ edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
   step's own `prompt`. It is part of the pipeline object, so a project's own
   pipeline has its own, and replacing a pipeline replaces it too.
 - Kinds: `analyse` (the model writes an answer; nothing is changed), `code`
-  (the model changes the code) and `test` (no model: the step's `command` is
-  run; it has no `prompt`). A `test` step is only accepted if a `code` step
-  comes before it.
+  (the model changes the code), `test` (no model: the step's `command` is
+  run; it has no `prompt`) and `screenshot` (no model: the app is started
+  with the optional `command` and pictures of the pages in `url` are attached
+  to the item; `url` holds 1 to 5 addresses on `localhost`). A `test` or
+  `screenshot` step (`CHECK_KINDS`) is only accepted if a `code` step comes
+  before it, since that is where it sends the ticket back to; the other kinds
+  skip such steps when they send back.
 - Position: `items.pipeline_step` is the index of the step the item is on. It
   is set by a claim (to 0, or to the item's `resume_step`: the human can pass
   `restart_step` with a move to To Do, typically a rejection, to have the next
@@ -1161,6 +1169,26 @@ Per step:
   several answers: the last one is used, unless an earlier one is more than
   one and a half times as long (a real answer followed by a brief
   follow-up). No answer at all is a failure.
+- A `screenshot` step (`run_screenshots`): the command, if any, is started
+  with `sh -c` in the clone in its own process group, with the environment of
+  a test step. The harness waits until the first address answers (any HTTP
+  answer counts; `HARNESS_SHOT_WAIT_SECONDS`, default 90), then
+  `take_pictures` opens each address in headless Chromium through Playwright
+  (which the Aider image contains; imported only here, so `harness.py` stays
+  standard library otherwise), at 1280 by 800, waits for the network to be
+  idle (30 seconds at most) and saves a picture of the whole page, collecting
+  console errors and script errors. `--no-sandbox` is passed: the container
+  has no privileges for the browser's own sandbox, and is one itself. The app
+  is killed, the pictures are uploaded with `POST
+  /api/agent/items/:id/screenshots` (`fresh=1` on the first, so a repeated
+  step replaces its pictures), and the step is reported as done with the list
+  and the page errors. If the command ends, or nothing answers in time, the
+  step reports `send_back` with what the app printed. A missing browser, an
+  upload that fails, and exit codes 126 and 127 fail the run instead.
+  `HARNESS_SCREENSHOT_CMD` (host only) replaces the browser with a command
+  that is given an address and a file name.
+- Screenshots reach later steps like any attached image (`fetch_attachments`;
+  the prompt says which pictures the harness took, and in which step).
 - A `test` step (`run_command`): the command runs with `sh -c` in the clone,
   on the ticket's branch, in its own process group, with the step's time
   limit. Its environment is a short allow-list (`COMMAND_ENV`: `PATH`, `HOME`
@@ -1511,6 +1539,9 @@ README.
 | GitHub is polled, not listened to | Webhooks would need the board to be reachable from the internet, which it deliberately is not. A request a minute for each open pull request is far inside the API's limits. |
 | A review or a failed check on GitHub rejects as the actor `github` | It is not the human at the board, and saying "human" in the activity log would be untrue. The harness treats comments by `github` like the human's rejection comments. |
 | Failing checks only send a ticket back if asked to, and once per commit | A flaky check would otherwise bounce a ticket for ever. The human decides whether checks are a gate for the agent, and an agent that changes nothing is not sent round again. |
+| Screenshots are a step without a model, and attachments | What a change looks like is evidence, like a test result: it should not depend on a model's willingness to look. As attachments the pictures are where the human reviews, and the existing path for images shows them to later steps. |
+| Only pages on `localhost` can be photographed | The step is for the app the ticket changes, running in the container. An address elsewhere would turn the harness into something that fetches arbitrary pages with a browser. |
+| The agent can attach screenshots and nothing else | Attachments were the human's alone. The exception is narrow on purpose: images only, only while the item is In Progress, a small number, marked as the harness's. |
 | Several tickets at a time is a setting, and it starts at 1 | Working side by side multiplies what is asked of the model at any moment: a local server may not manage it, and a hosted one bills for it. Sequential work is also easier to follow. So the human opts in, to a number they choose. The ceiling is set on the host, because it bounds what the launcher will do for any caller. |
 | Parallel tickets need no locking of the repository | Each container works in its own clone and pushes only its ticket's branch into the mounted repository; git serialises the pushes (the harness retries one that finds the repository locked for a moment). The base branch changes only when the human approves a ticket. What two tickets do to the same lines shows up as a merge conflict then, which the existing hand-back deals with; work that builds on other work is ordered with `blocked_by`. |
 | A failed step puts its ticket on hold; it does not stop the harness | A ticket that cannot be done should not keep the others from being done, which matters most when nobody is watching. It is still never retried without the human: the hold lasts until Resume. |

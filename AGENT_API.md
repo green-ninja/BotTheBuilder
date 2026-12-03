@@ -357,6 +357,16 @@ If you want to work step by step, the item tells you where it stands:
     and the coding tool (`aider`, `claude` or `custom`) the human wants that
     step done with. They are meant for the built-in harness; if you can
     switch models, use the one named.
+  - `screenshot`: no judgement either. Start the app with `command` (if the
+    step has one) in your working copy of the ticket's branch, wait until
+    the first address in `url` answers, take a picture of each address and
+    attach the pictures with `POST /api/agent/items/<id>/screenshots?step=<index>&name=<file>`
+    (the body is the PNG or JPEG itself; add `&fresh=1` to the first one to
+    replace what an earlier run of the step attached). Then stop the app and
+    report the step as `done` with a list of the pictures. If the app does
+    not come up, report `send_back` with what it printed; the item returns
+    to the nearest `code` step. This is the only kind of attachment you can
+    add.
   - `test`: do not use your own judgement. Run `command` in your working copy
     of the ticket's branch. Exit code 0: report the step as `done`. Any other
     exit code: report `send_back` with the command's output. The item then

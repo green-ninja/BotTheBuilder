@@ -5341,6 +5341,185 @@ test('harness.py does a step with the coding tool it names: Aider, Claude Code o
   assert.match(run.stdout, /plan \d+ is not waiting to be written any more \(it is discarded\)/);
 });
 
+test('a screenshot step is defined by the pages to show; the agent can attach pictures of the running app, and nothing else', async (t) => {
+  const { human, agent, itemIn, base } = await start(t);
+  const code = { name: 'Build', kind: 'code', prompt: 'Build it.' };
+  const shot = { name: 'Look at it', kind: 'screenshot', command: ' npm start ', url: 'http://localhost:3000/,  http://127.0.0.1:3000/settings', tool: 'claude', model: 'opus', prompt: 'ignored' };
+  const saved = await human('PUT', '/api/harness/pipeline', { steps: [code, shot, { name: 'QA', kind: 'analyse', prompt: 'Check it.' }, { name: 'Static', kind: 'screenshot', url: 'http://localhost:8000/' }] });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.steps[1], { name: 'Look at it', kind: 'screenshot', url: 'http://localhost:3000/ http://127.0.0.1:3000/settings', command: 'npm start' }, 'the pages and the command; a step without a model has no tool or model');
+  assert.deepEqual(saved.data.steps[3], { name: 'Static', kind: 'screenshot', url: 'http://localhost:8000/' }, 'the command is optional');
+  for (const [bad, message] of [
+    [{ ...shot, url: '' }, /url is required/],
+    [{ ...shot, url: 'https://example.com/' }, /each starting with http:\/\/localhost/],
+    [{ ...shot, url: 'http://localhost:3000/ file:///etc/passwd' }, /each starting with http:\/\/localhost/],
+    [{ ...shot, url: Array.from({ length: 6 }, (unused, n) => `http://localhost:3000/${n}`).join(' ') }, /1 to 5 addresses/],
+  ]) {
+    const refused = await human('PUT', '/api/harness/pipeline', { steps: [code, bad] });
+    assert.equal(refused.status, 422, bad.url);
+    assert.match(refused.data.error, message);
+  }
+  const early = await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, shot] });
+  assert.match(early.data.error, /a screenshot step needs a code step somewhere before it/);
+  // What it finds wrong is for the code step to put right, and report steps skip over it when they send back.
+  assert.deepEqual([sendBackTarget(saved.data.steps, 1), sendBackTarget(saved.data.steps, 2), sendBackTarget(saved.data.steps, 3)], [0, 0, 0]);
+
+  // The pictures: only images, only while the item is being worked on, and a limited number.
+  const id = await itemIn('To Do');
+  const send = async (query, body, token = TOKEN) => {
+    const res = await fetch(`${base}/api/agent/items/${id}/screenshots${query}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png' }, body });
+    return { status: res.status, data: await res.json() };
+  };
+  assert.equal((await send('?step=1', MEDIA.png, 'wrong')).status, 401);
+  assert.equal((await send('?step=1', MEDIA.png)).status, 409, 'not before the item is In Progress');
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  for (const [query, body] of [['', MEDIA.png], ['?step=x', MEDIA.png], ['?step=1', MEDIA.mp4], ['?step=1', MEDIA.gif], ['?step=1', Buffer.from('<html>not a picture</html>')]]) {
+    assert.equal((await send(query, body)).status, 422, query);
+  }
+  const first = await send('?step=1&name=step-2-page-1.png&fresh=1', MEDIA.png);
+  assert.deepEqual([first.status, first.data.name, first.data.mime, first.data.source, first.data.step], [201, 'step-2-page-1.png', 'image/png', 'agent', 1]);
+  await send('?step=1&name=step-2-page-2.png', MEDIA.jpeg);
+  await send('?step=3&name=step-4-page-1.png', MEDIA.png);
+  const names = async () => (await human('GET', `/api/items/${id}`)).data.attachments.map((entry) => [entry.name, entry.source, entry.step]);
+  assert.deepEqual(await names(), [['step-2-page-1.jpg', 'agent', 1], ['step-2-page-2.jpg', 'agent', 1], ['step-4-page-1.png', 'agent', 3]].map((entry, index) => (index === 0 ? ['step-2-page-1.png', 'agent', 1] : entry)));
+  // A step that is repeated replaces its own pictures, and only those.
+  await send('?step=1&name=step-2-page-1.png&fresh=1', MEDIA.png);
+  assert.deepEqual(await names(), [['step-4-page-1.png', 'agent', 3], ['step-2-page-1.png', 'agent', 1]]);
+  // What the human attaches is counted apart, and is untouched by all this.
+  const own = await fetch(`${base}/api/items/${id}/attachments?name=mockup.png`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: MEDIA.png });
+  assert.deepEqual([own.status, (await own.json()).source], [201, 'human']);
+  for (let n = 0; n < 6; n++) assert.equal((await send(`?step=5&name=more-${n}.png`, MEDIA.png)).status, 201, String(n));
+  const full = await send('?step=5&name=one-too-many.png', MEDIA.png);
+  assert.deepEqual([full.status, full.data.error], [409, `Item #${id} already has 8 screenshots.`]);
+  assert.equal((await human('GET', `/api/items/${id}`)).data.attachments.filter((entry) => entry.source === 'human').length, 1);
+  // The agent sees them like any attachment, and the human can remove one.
+  const shown = (await agent('GET', `/items/${id}`)).data.attachments;
+  assert.equal(shown.filter((entry) => entry.source === 'agent').length, 8);
+  assert.equal((await human('DELETE', `/api/items/${id}/attachments/${shown[0].id}`)).status, 204);
+});
+
+test('harness.py does a screenshot step: it starts the app, takes a picture of each page and attaches them', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  // A port nobody uses, for the app the step starts.
+  const port = await new Promise((resolve) => {
+    const probe = http.createServer().listen(0, '127.0.0.1', () => {
+      const free = probe.address().port;
+      probe.close(() => resolve(free));
+    });
+  });
+  const steps = [
+    { name: 'Build', kind: 'code', prompt: 'Build it.' },
+    { name: 'Look at it', kind: 'screenshot', command: `${python} -m http.server ${port} --bind 127.0.0.1`, url: `http://127.0.0.1:${port}/ http://127.0.0.1:${port}/page.html` },
+    { name: 'QA', kind: 'analyse', prompt: 'Check it.' },
+  ];
+  await human('PUT', '/api/harness/pipeline', { steps });
+  const dir = mkdtempSync(join(tmpdir(), 'btb-shots-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+
+  const stubLog = join(dir, 'stub-log.jsonl');
+  // Plays Aider: the code step adds a page; the report step answers.
+  const aider = join(dir, 'stub-aider.mjs');
+  writeFileSync(aider, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'aider', args, prompt }) + '\\n');
+    if (args[args.indexOf('--chat-mode') + 1] === 'ask') {
+      appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n#### prompt\\n\\nIt looks right.\\n\\n> Tokens: 10 sent, 10 received.\\n');
+    } else {
+      appendFileSync('page.html', '<h1>Hello</h1>\\n'); // appended, so that a repeated step changes something too
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'add a page']);
+    }
+  `);
+  // Plays the browser: asks the app for the page, to prove it runs, and writes a "picture" that says what it got.
+  const camera = join(dir, 'stub-camera.mjs');
+  writeFileSync(camera, `
+    import { appendFileSync, writeFileSync } from 'node:fs';
+    const [url, file] = process.argv.slice(2);
+    const res = await fetch(url);
+    const text = await res.text();
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'camera', url, status: res.status, sawPage: text.includes('<h1>Hello</h1>') }) + '\\n');
+    writeFileSync(file, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(' picture of ' + url)]));
+    if (url.endsWith('page.html')) console.log('console error: favicon.ico not found');
+  `);
+  const node = `"${process.execPath}"`;
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), STUB_LOG: stubLog, HARNESS_IMAGES: '1', HARNESS_AIDER_CMD: `${node} "${aider}"`, HARNESS_SCREENSHOT_CMD: `${node} "${camera}"`, ...extraEnv };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const calls = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const answering = () => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => false);
+  const id = await itemIn('To Do', { title: 'Add a page' });
+
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  // The screenshot step: the app is started from the ticket's branch, each page is photographed, and the app is stopped.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(calls().filter((call) => call.tool === 'camera'), [
+    { tool: 'camera', url: `http://127.0.0.1:${port}/`, status: 200, sawPage: false },
+    { tool: 'camera', url: `http://127.0.0.1:${port}/page.html`, status: 200, sawPage: true },
+  ], 'the app served the page the code step had just added');
+  assert.equal(await answering(), false, 'the app is not left running');
+  let ticket = await item(id);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.deepEqual(ticket.attachments.map((entry) => [entry.name, entry.mime, entry.source, entry.step]), [['step-2-page-1.png', 'image/png', 'agent', 1], ['step-2-page-2.png', 'image/png', 'agent', 1]]);
+  assert.equal(
+    ticket.comments.at(-1).body,
+    `**Step 2/3 · Look at it**\n\nStarted the app with \`${steps[1].command}\` and took 2 screenshots, attached to the ticket:\n- \`step-2-page-1.png\`: http://127.0.0.1:${port}/\n- \`step-2-page-2.png\`: http://127.0.0.1:${port}/page.html\n  - console error: favicon.ico not found`,
+  );
+  const picture = await fetch(`${base}/api/items/${id}/attachments/${ticket.attachments[1].id}`);
+  assert.match(Buffer.from(await picture.arrayBuffer()).toString('latin1'), /picture of http:\/\/127\.0\.0\.1:\d+\/page\.html$/);
+
+  // The step after it is shown the pictures, and told what they are.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  const qa = calls().at(-1);
+  assert.equal(qa.args.filter((arg, index) => qa.args[index - 1] === '--read' && /attachments\/\d+-step-2-page-\d\.png$/.test(arg)).length, 2);
+  assert.match(qa.prompt, /Those marked as screenshots of the running app show what the work on this ticket looks like so far:\n- \d+-step-2-page-1\.png \(attached as "screenshot of the running app, taken in step 2"\)/);
+  assert.equal((await item(id)).status, 'Review');
+
+  // An app that does not come up is the code's problem: the ticket goes back to the code step with what the app printed.
+  await human('PUT', '/api/harness/pipeline', { steps: [steps[0], { ...steps[1], command: 'echo "Error: Cannot find module express"; exit 1' }, steps[2]] });
+  const second = await itemIn('To Do', { title: 'Second' });
+  await runHarness();
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(second);
+  assert.deepEqual([ticket.pipeline_step, ticket.pipeline_returns, ticket.attachments.length], [0, 1, 0]);
+  assert.match(ticket.comments.at(-1).body, /sent back to step 1 \(Build\)[\s\S]*ended with exit code 1 before nothing answered at http:\/\/127\.0\.0\.1:\d+\/, so no screenshot could be taken\.\n\nWhat it printed:\n```\nError: Cannot find module express\n```\n\nFix the code so that the app starts/);
+  // So is one that starts but never answers; the wait has a limit.
+  await human('PUT', '/api/harness/pipeline', { steps: [steps[0], { ...steps[1], command: 'sleep 30' }, steps[2]] });
+  await runHarness();
+  run = await runHarness({ HARNESS_SHOT_WAIT_SECONDS: '1' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /was started, but after 1 seconds nothing answered at/);
+  // Without a browser in the image the step cannot be done at all, which is said, and is not the code's fault.
+  await human('PUT', '/api/harness/pipeline', { steps });
+  await runHarness();
+  run = await runHarness({ HARNESS_SCREENSHOT_CMD: '' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it\./);
+  assert.equal(await answering(), false);
+});
+
 test('openapi.json documents exactly the routes the server has', async (t) => {
   const { human } = await start(t);
   const spec = (await human('GET', '/openapi.json')).data;

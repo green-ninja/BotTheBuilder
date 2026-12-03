@@ -16,7 +16,9 @@ A step is one of three kinds. An "analyse" step asks Aider for a written
 answer (a plan, a review, a QA report) and changes nothing. A "code" step lets
 Aider change the code, and its commits are pushed. A "test" step does not use
 the model at all: it runs a command (the project's tests, say) in the working
-copy. What one step produced reaches the next only through the ticket's
+copy. Nor does a "screenshot" step: it starts the app, opens its pages in a
+headless browser and attaches pictures of them to the ticket, for the human
+and for later steps to look at. What one step produced reaches the next only through the ticket's
 comments and the ticket's branch.
 
 A step that finds its requirements unmet can send the ticket back to an
@@ -112,6 +114,16 @@ COMMAND_OUTPUT_CHARS = 6000
 # What a test step's command gets in its environment. The agent token and the
 # model provider's keys are not passed on to the project's own code.
 COMMAND_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR", "VIRTUAL_ENV")
+# A screenshot step: how long the app may take to answer after it was started, how long one page may take to
+# load, and how many pages one step may take pictures of.
+SHOT_WAIT_SECONDS = float(os.environ.get("HARNESS_SHOT_WAIT_SECONDS", "90"))
+SHOT_PAGE_SECONDS = 30
+MAX_SHOTS = 5
+SHOTS_DIR = os.path.join(WORK_DIR, "screenshots")
+# Instead of the browser that is built in (Playwright's Chromium, as the harness image has it): a command that is
+# given an address and a file name and writes a PNG picture of the page there. A setting of the host only.
+SHOT_CMD = shlex.split(os.environ.get("HARNESS_SCREENSHOT_CMD", ""))
+CHECK_KINDS = ("test", "screenshot")  # steps without a model, which send the ticket back to a code step
 DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
 DOC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml")
 
@@ -207,7 +219,8 @@ def fetch_attachments(item):
         path = os.path.join(ATTACHMENTS_DIR, "%d-%s%s" % (entry["id"], stem, suffix))
         with open(path, "wb") as handle:
             handle.write(data)
-        images.append((path, entry["name"]))
+        # A picture the harness took itself in an earlier step is told from what the human attached.
+        images.append((path, entry["name"] if entry.get("source") != "agent" else "screenshot of the running app, taken in step %d" % ((entry.get("step") or 0) + 1)))
     return images, unseen
 
 
@@ -349,10 +362,10 @@ def branch_diff():
 
 def send_back_target(steps, index):
     """The step a ticket returns to when step `index` is not satisfied, or -1. The same rule as sendBackTarget in server.js."""
-    is_test = steps[index]["kind"] == "test"
+    is_check = steps[index]["kind"] in CHECK_KINDS
     for i in range(index - 1, -1, -1):
         kind = steps[i]["kind"]
-        if (kind == "code") if is_test else (kind != "test"):
+        if (kind == "code") if is_check else (kind not in CHECK_KINDS):
             return i
     return -1
 
@@ -424,8 +437,9 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
         lines += [
             "",
             "# Images attached to the ticket",
-            "The human attached these images. %s look at them," % ("They are files on this machine; open each one and" if agentic else "They are part of this conversation as image files;"),
-            "they belong to the task (a screenshot of the problem, a mock-up of what is wanted, and so on):",
+            "These images belong to the ticket. %s look at them." % ("They are files on this machine; open each one and" if agentic else "They are part of this conversation as image files;"),
+            "Those the human attached are part of the task (a screenshot of the problem, a mock-up of what is wanted,",
+            "and so on). Those marked as screenshots of the running app show what the work on this ticket looks like so far:",
         ]
         lines += ['- %s (attached as "%s")' % (path if agentic else os.path.basename(path), name) for path, name in images]
         lines += ["They are for you to look at. Do not add them to the repository or refer to their path in the code."]
@@ -855,6 +869,136 @@ def run_command(command):
     return (None if stopped else process.returncode), "\n".join(tail).strip()
 
 
+def page_answers(url):
+    """Whether something answers at `url`. Any HTTP answer counts, also an error page: the app is up."""
+    try:
+        with urllib.request.urlopen(url, timeout=3):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def take_pictures(urls):
+    """Opens each address in a headless browser and saves a picture of the whole page.
+
+    Returns [(file, address, problems)], where problems are the errors the
+    page logged and what went wrong while loading it. Uses the command in
+    HARNESS_SCREENSHOT_CMD if the host set one, else Playwright's Chromium.
+    """
+    shutil.rmtree(SHOTS_DIR, ignore_errors=True)
+    os.makedirs(SHOTS_DIR)
+    shots = []
+    if SHOT_CMD:
+        for number, url in enumerate(urls, 1):
+            path = os.path.join(SHOTS_DIR, "%d.png" % number)
+            done = subprocess.run(SHOT_CMD + [url, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=SHOT_PAGE_SECONDS * 4)
+            if done.returncode != 0 or not os.path.isfile(path):
+                raise TicketFailed("The screenshot command failed for %s (exit code %d):\n%s" % (url, done.returncode, done.stdout.strip()[-1500:]))
+            shots.append((path, url, [line for line in done.stdout.strip().splitlines() if line][:10]))
+        return shots
+    try:
+        from playwright.sync_api import sync_playwright  # not part of Python: it comes with the Aider image
+    except ImportError:
+        raise TicketFailed(
+            "A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it. This harness image (HARNESS_IMAGE) has none; "
+            "add it there, or set HARNESS_SCREENSHOT_CMD in .env to a command that takes pictures."
+        )
+    with sync_playwright() as playwright:
+        # The container is the sandbox: it has no privileges for the browser to build one of its own with.
+        browser = playwright.chromium.launch(args=["--no-sandbox"])
+        try:
+            for number, url in enumerate(urls, 1):
+                problems = []
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on("console", lambda message, seen=problems: seen.append("console error: " + message.text) if message.type == "error" else None)
+                page.on("pageerror", lambda error, seen=problems: seen.append("script error: " + str(error)))
+                try:
+                    page.goto(url, wait_until="networkidle", timeout=SHOT_PAGE_SECONDS * 1000)
+                except Exception as error:  # a page that keeps loading is still worth a picture
+                    problems.append("while loading: " + str(error).splitlines()[0])
+                path = os.path.join(SHOTS_DIR, "%d.png" % number)
+                page.screenshot(path=path, full_page=True)
+                page.close()
+                shots.append((path, url, problems[:10]))
+        finally:
+            browser.close()
+    return shots
+
+
+def run_screenshots(item, step, index):
+    """Does a screenshot step: starts the app, takes a picture of each page and attaches the pictures to the ticket.
+
+    Returns (whether the ticket has to go back to the code step, the text of
+    the step's result). It goes back when the app does not come up; that is
+    for the code to put right. A browser that is missing is a failure of the
+    run instead.
+    """
+    urls = (step.get("url") or "").split()[:MAX_SHOTS]
+    command = step.get("command") or ""
+    output_path = os.path.join(WORK_DIR, "app-output.log")
+    process = None
+    if command:
+        log("starting the app: " + command)
+        env = {name: os.environ[name] for name in COMMAND_ENV if name in os.environ}
+        env["CI"] = "1"
+        process = subprocess.Popen(["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=open(output_path, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+
+    def printed():
+        try:
+            with open(output_path, encoding="utf-8", errors="replace") as handle:
+                return handle.read().strip()[-COMMAND_OUTPUT_CHARS:]
+        except OSError:
+            return ""
+
+    try:
+        deadline = time.time() + SHOT_WAIT_SECONDS
+        while not page_answers(urls[0]):
+            ended = process.poll() if process else None
+            if ended in (126, 127):
+                raise TicketFailed("The command `%s` could not be run (exit code %d). It runs inside the harness container, so the program it calls has to be installed in the harness image (HARNESS_IMAGE)." % (command, ended))
+            if ended is not None or time.time() > deadline:
+                why = "ended with exit code %d before" % ended if ended is not None else "was started, but after %g seconds" % SHOT_WAIT_SECONDS
+                shown = printed()
+                started = "The command `%s` %s" % (command, why) if command else "Nothing was started for this step, and after %g seconds" % SHOT_WAIT_SECONDS
+                return True, "%s nothing answered at %s, so no screenshot could be taken.%s\n\nFix the code so that the app starts and serves that address." % (
+                    started,
+                    urls[0],
+                    "\n\nWhat it printed:\n```\n%s\n```" % shown if shown else "",
+                )
+            time.sleep(1)
+        shots = take_pictures(urls)
+    finally:
+        if process and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)  # the app and everything it started
+            except OSError:
+                pass
+    lines = []
+    for number, (path, url, problems) in enumerate(shots, 1):
+        name = "step-%d-page-%d.png" % (index + 1, number)
+        with open(path, "rb") as handle:
+            data = handle.read()
+        request = urllib.request.Request(
+            "%s/api/agent/items/%d/screenshots?step=%d&name=%s%s" % (BOTTHEBUILDER_URL, item["id"], index, urllib.parse.quote(name), "&fresh=1" if number == 1 else ""), data=data, method="POST"
+        )
+        request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
+        request.add_header("Content-Type", "image/png")
+        try:
+            with urllib.request.urlopen(request, timeout=120):
+                pass
+        except urllib.error.HTTPError as error:
+            raise TicketFailed("The screenshot of %s could not be attached to the ticket (HTTP %s): %s" % (url, error.code, (parse_json(error.read()) or {}).get("error")))
+        except (urllib.error.URLError, OSError) as error:
+            raise TicketFailed("The screenshot of %s could not be attached to the ticket: %s" % (url, error))
+        lines.append("- `%s`: %s" % (name, url))
+        lines += ["  - " + problem[:300] for problem in problems]
+    log("took %d screenshot(s)" % len(shots))
+    started = "Started the app with `%s` and took" % command if command else "Took"
+    return False, "%s %d screenshot%s, attached to the ticket:\n%s" % (started, len(shots), "" if len(shots) == 1 else "s", "\n".join(lines))
+
+
 def answers_in(history):
     """Splits the text of Aider's chat history file into the answers the model gave.
 
@@ -976,6 +1120,10 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
             else:
                 result = "The command `%s` passed.%s" % (command, shown)
             answer = ""
+        elif step["kind"] == "screenshot":
+            # No model here either: the app is started and pictures of its pages are attached to the ticket.
+            send_back, result = run_screenshots(item, step, index)
+            answer = ""
         else:
             # A step that changes code first brings the branch up to date with the base branch.
             behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
@@ -1004,9 +1152,9 @@ def run_step(item, steps, index, max_returns, questions=False, general=""):
                 log("ticket #%d: %s asked the human a question; the ticket waits for the answer" % (item_id, label))
                 return "asked"
 
-        if step["kind"] != "test":
+        if step["kind"] not in CHECK_KINDS:
             suggest_follow_ups(item_id, answer)
-        if step["kind"] == "test":
+        if step["kind"] in CHECK_KINDS:
             pass
         elif step["kind"] == "analyse":
             if not answer:

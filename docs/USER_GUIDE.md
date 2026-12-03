@@ -438,6 +438,16 @@ the ticket's branch.
     comment on the ticket. It changes no code. Use it for planning, checking,
     reviewing and quality assurance.
   - Kind "Code" means the step changes the code and commits it.
+  - Kind "Screenshot" means the step starts your app and takes pictures of
+    the pages you name, without asking the model. It has a field for the
+    command that starts the app (`npm start`, say) and one for the addresses
+    of the pages, which start with `http://localhost` because the app runs
+    inside the harness. The pictures are attached to the ticket: open the
+    ticket in Review and you see what the change looks like. Steps that come
+    after it are shown the pictures too, if your model can see images. If the
+    app does not start, the ticket goes back to the last Code step with what
+    the app printed. Put it after the step that writes the code, and before
+    quality assurance if you want that step to look at the result.
   - Kind "Test" means the step runs a **command** instead of asking the model,
     for example `python3 -m unittest` or `make test`. It has a command field
     in place of the instructions. If the command succeeds the ticket moves

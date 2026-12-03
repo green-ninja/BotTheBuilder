@@ -237,7 +237,7 @@ const LAUNCHER_ONLY = new Set([
 ]);
 // Harness settings that only the host's .env may set: what is executed, and
 // the paths the harness script works in.
-const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
+const HOST_ONLY = new Set([...LAUNCHER_ONLY, 'HARNESS_AIDER_CMD', 'HARNESS_CLAUDE_CMD', 'HARNESS_AGENT_CMD', 'HARNESS_SCREENSHOT_CMD', 'HARNESS_REPO_DIR', 'HARNESS_WORK_DIR']);
 
 function isForwardable(name) {
   return /^(AIDER|HARNESS|ANTHROPIC|CLAUDE_CODE)_[A-Z0-9_]+$/.test(name) || /^[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION)$/.test(name);

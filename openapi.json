@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.30.0",
+    "version": "1.31.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -37,7 +37,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.30.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.31.0" }, "paths": {} } } }
           }
         }
       }
@@ -1103,6 +1103,29 @@
         }
       }
     },
+    "/api/agent/items/{id}/screenshots": {
+      "post": {
+        "tags": ["Agent"],
+        "summary": "Attach a screenshot of the running app",
+        "description": "Adds a picture to an In Progress item: what the app looks like with the work done so far. The built-in harness does this in a pipeline step of kind `screenshot`. The request body is the image itself (PNG or JPEG, at most 8 MB). The picture is listed with the item's attachments, marked `source: agent` with the `step` that took it; the human sees it in the ticket, and later steps are shown it if the model accepts images. An item can hold 8 screenshots. With `fresh=1` the pictures the same step attached before are removed first, so a step that is repeated replaces its pictures. This is the only kind of attachment an agent can add.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ItemId" },
+          { "name": "step", "in": "query", "required": true, "description": "Index (0 = first) of the pipeline step that took the picture", "schema": { "type": "integer", "minimum": 0 }, "example": 3 },
+          { "name": "name", "in": "query", "required": false, "description": "A file name to show", "schema": { "type": "string" }, "example": "step-4-page-1.png" },
+          { "name": "fresh", "in": "query", "required": false, "description": "1: first remove the screenshots this step attached earlier", "schema": { "type": "string", "enum": ["1"] } }
+        ],
+        "security": [{ "agentToken": [] }],
+        "requestBody": { "required": true, "content": { "image/png": { "schema": { "type": "string", "format": "binary" } }, "image/jpeg": { "schema": { "type": "string", "format": "binary" } } } },
+        "responses": {
+          "201": { "description": "The stored screenshot", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Attachment" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The item is not In Progress, is archived, or has 8 screenshots already", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "Item #7 already has 8 screenshots." } } } },
+          "422": { "$ref": "#/components/responses/Invalid" }
+        }
+      }
+    },
     "/api/agent/items/{id}/claim": {
       "post": {
         "tags": ["Agent"],
@@ -1656,11 +1679,12 @@
         "required": ["name", "kind"],
         "properties": {
           "name": { "type": "string", "maxLength": 80, "description": "Short name, shown on the card and in the heading of the step's comment" },
-          "kind": { "type": "string", "enum": ["analyse", "code", "test"], "description": "analyse: the model reads and writes an answer, which becomes the step's comment; no file is changed. code: the model changes the code; its commits are pushed to the ticket's branch. test: no model is used; `command` is run in the ticket's working copy, and if it fails the ticket is sent back to the nearest code step before it" },
+          "kind": { "type": "string", "enum": ["analyse", "code", "test", "screenshot"], "description": "screenshot: no model; the harness starts the app with `command` (if given), waits until the first address of `url` answers, opens each address in a headless browser and attaches a picture of the whole page to the item, with the errors the page logged in the step's comment. If the app does not come up, the item goes back to the nearest code step before it, like after a failing test. analyse: the model reads and writes an answer, which becomes the step's comment; no file is changed. code: the model changes the code; its commits are pushed to the ticket's branch. test: no model is used; `command` is run in the ticket's working copy, and if it fails the ticket is sent back to the nearest code step before it" },
           "prompt": { "type": "string", "maxLength": 8000, "description": "Required for analyse and code steps: the instructions for this step. The harness adds the ticket, its comment history and, for analyse steps, the diff of the ticket's branch. Not stored for test steps" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "Optional, for analyse and code steps: the coding tool this step is done with. aider: the model proposes the changes and Aider applies them, in one go. claude: Claude Code, which reads files and runs commands on its own until it is done (it must be in the harness image). custom: the agent command set on the host as HARNESS_AGENT_CMD. Left out: the `tool` of the harness settings. Not stored for test steps" },
           "model": { "type": "string", "maxLength": 200, "description": "Optional, for analyse and code steps: the model for this step, instead of the one from the harness settings. With a local LLM server it is the name of a model of that server. Not stored for test steps" },
-          "command": { "type": "string", "maxLength": 500, "description": "Required for test steps, absent otherwise: one line, run with `sh -c` inside the harness container, in the ticket's working copy. Exit code 0 means passed. For example `python3 -m unittest`" }
+          "url": { "type": "string", "maxLength": 1000, "description": "Required for screenshot steps: 1 to 5 addresses of the app as it runs inside the harness container, separated by spaces, each starting with http://localhost or http://127.0.0.1. For example `http://localhost:3000/ http://localhost:3000/settings`" },
+          "command": { "type": "string", "maxLength": 500, "description": "For a screenshot step, optional: the command that starts the app, for example `npm start` or `python3 -m http.server 8000`; it is stopped when the pictures are taken. Required for test steps: one line, run with `sh -c` inside the harness container, in the ticket's working copy. Exit code 0 means passed. For example `python3 -m unittest`" }
         }
       },
       "Pipeline": {
@@ -1782,7 +1806,9 @@
           "name": { "type": "string", "description": "Display name, with the extension that matches the content" },
           "mime": { "type": "string", "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/quicktime", "video/webm"], "description": "The type found in the file's content" },
           "size": { "type": "integer", "description": "Bytes" },
-          "created_at": { "type": "string", "format": "date-time" }
+          "created_at": { "type": "string", "format": "date-time" },
+          "source": { "type": "string", "enum": ["human", "agent"], "description": "human: attached by the human. agent: a screenshot of the running app that the harness took" },
+          "step": { "type": ["integer", "null"], "description": "For a screenshot: the index of the pipeline step that took it" }
         }
       },
       "ProposedTicket": {

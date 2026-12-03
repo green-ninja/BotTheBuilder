@@ -227,6 +227,13 @@ you define the steps. The built-in default is:
   "Write the code" or "Fix the review findings" in the Pipeline editor. The
   command runs inside the harness container, so the tools it calls must be in
   that image; see "Test steps and the harness image" below.
+- A **screenshot** step uses no model either: it starts your app in the
+  ticket's working copy, opens the pages you name in a headless browser and
+  attaches a picture of each to the ticket. You see what the change looks
+  like without checking anything out, and the steps after it (quality
+  assurance, say) are shown the pictures if the model accepts images. If the
+  app does not come up, the ticket goes back to the last code step with what
+  the app printed. See "Screenshot steps" below.
 - **Every step runs in its own brand-new container** with no memory of the
   other steps. What a step produced is posted on the ticket as a comment
   ("Step 3/6 · Write the code ..."), and those comments plus the ticket's
@@ -526,6 +533,36 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   (`PATH`, `HOME`, `CI=1`, ...) without the agent token or your API keys, and
   has the time limit of a step.
 
+### Screenshot steps
+
+Add a step of kind **Screenshot** after a code step in the Pipeline editor
+and give it:
+
+- **the command that starts the app**, for example `npm start` or
+  `python3 -m http.server 8000`. It runs in the ticket's working copy inside
+  the harness container, with the same reduced environment as a test step,
+  and is stopped as soon as the pictures are taken. Leave it empty if nothing
+  has to be started.
+- **the pages to show**: up to five addresses, each starting with
+  `http://localhost` (the app runs inside the container).
+
+The step waits up to 90 seconds for the first address to answer, then takes a
+picture of each whole page at a width of 1280 pixels. The pictures appear in
+the ticket's Attachments, marked as screenshots of that step, and the step's
+comment lists them together with any errors the page logged in the browser's
+console. A step that runs again replaces its own pictures; a ticket holds at
+most eight.
+
+- The browser is the Chromium that the Aider image brings along for
+  Playwright, so the default harness image needs nothing added. With another
+  image, either add Playwright and Chromium to it or set
+  `HARNESS_SCREENSHOT_CMD` in `.env` to a command that is given an address
+  and a file name and writes a PNG there.
+- Pictures show how a page looks when it has loaded. They do not click or
+  type; for behaviour, use a test step.
+- The app can reach whatever the harness container can reach. If it needs a
+  database or other services, start them in the command or stub them.
+
 ### What it does
 
 - **One ticket at a time, one step per container.** The harness container
@@ -628,6 +665,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_GITHUB_URL` | `https://github.com` | The web address of your GitHub, if it is a GitHub Enterprise server. Ticket branches are only ever pushed to repositories there |
 | `GITHUB_API_URL` | `https://api.github.com` | The address of its API (for Enterprise: `https://<host>/api/v3`). Read by the board, not the launcher |
 | `HARNESS_CLAUDE_CODE` | not set | A version of Claude Code (`latest`, or a number) to add to `botthebuilder-harness:local`. Takes effect at the next `docker compose up -d --build` |
+| `HARNESS_SCREENSHOT_CMD` | not set | A command that takes pictures for screenshot steps instead of the built-in browser: it is given an address and a file name and writes a PNG |
 | `HARNESS_CLAUDE_CMD` | `claude` | The command run for a step done with Claude Code |
 | `HARNESS_AGENT_CMD` | not set | The command behind the coding tool "the agent command of this machine" |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |

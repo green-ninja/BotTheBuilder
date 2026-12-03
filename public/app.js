@@ -642,7 +642,7 @@ function attachmentRow(itemId, attachment) {
     {},
     el('a', { href: url, target: '_blank', rel: 'noopener', className: 'thumb' }, preview(url, attachment.mime, attachment.name)),
     el('span', { className: 'file-name', textContent: attachment.name }),
-    el('span', { className: 'file-size', textContent: formatSize(attachment.size) }),
+    el('span', { className: 'file-size', textContent: attachment.source === 'agent' ? `${formatSize(attachment.size)} · screenshot by the harness, step ${(attachment.step ?? 0) + 1}` : formatSize(attachment.size) }),
     remove,
   );
 }
@@ -1110,6 +1110,7 @@ function readPipelineDraft() {
     kind: row.querySelector('[name=kind]').value,
     prompt: row.querySelector('[name=prompt]')?.value ?? pipelineDraft[index]?.prompt ?? '',
     command: row.querySelector('[name=command]')?.value ?? pipelineDraft[index]?.command ?? '',
+    url: row.querySelector('[name=url]')?.value ?? pipelineDraft[index]?.url ?? '',
     tool: row.querySelector('[name=tool]')?.value ?? pipelineDraft[index]?.tool ?? '',
     model: row.querySelector('[name=model]')?.value ?? pipelineDraft[index]?.model ?? '',
   }));
@@ -1124,25 +1125,44 @@ function renderPipelineDraft() {
       el('option', { value: 'analyse', textContent: 'Report: reads and writes an answer' }),
       el('option', { value: 'code', textContent: 'Code: changes the code' }),
       el('option', { value: 'test', textContent: 'Test: runs a command, no model' }),
+      el('option', { value: 'screenshot', textContent: 'Screenshot: starts the app and takes pictures of it, no model' }),
     );
     kind.value = step.kind;
     kind.addEventListener('change', () => {
       readPipelineDraft();
       renderPipelineDraft();
     });
+    const shots =
+      step.kind !== 'screenshot'
+        ? null
+        : el(
+            'div',
+            {},
+            el(
+              'label',
+              { textContent: 'Command that starts the app (in the ticket\'s working copy inside the harness container; leave empty if nothing has to be started)' },
+              el('input', { name: 'command', value: step.command ?? '', maxLength: 500, placeholder: 'for example npm start, or python3 -m http.server 8000', autocomplete: 'off', spellcheck: false }),
+            ),
+            el(
+              'label',
+              { textContent: 'Pages to take a picture of (up to 5 addresses, separated by spaces; the app runs inside the harness container, so they start with http://localhost)' },
+              el('input', { name: 'url', value: step.url ?? '', required: true, maxLength: 1000, placeholder: 'for example http://localhost:8000/ http://localhost:8000/settings.html', autocomplete: 'off', spellcheck: false }),
+            ),
+          );
     const body =
-      step.kind === 'test'
+      shots ??
+      (step.kind === 'test'
         ? el(
             'label',
             { textContent: 'Command (run in the ticket\'s working copy inside the harness container; if it fails, the ticket goes back to the last code step)' },
             el('input', { name: 'command', value: step.command ?? '', required: true, maxLength: 500, placeholder: 'for example npm test, or pytest', autocomplete: 'off', spellcheck: false }),
           )
-        : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 }));
+        : el('label', { textContent: 'Instructions for this step' }, el('textarea', { name: 'prompt', value: step.prompt ?? '', rows: 5, required: true, maxLength: 8000 })));
     // A model step may be done with another coding tool and another model than the ones in Settings.
     const tool = el('select', { name: 'tool' }, el('option', { value: '', textContent: 'As in Settings' }), ...Object.entries(TOOL_LABELS).map(([value, textContent]) => el('option', { value, textContent })));
     tool.value = step.tool ?? '';
     const own =
-      step.kind === 'test'
+      step.kind === 'test' || step.kind === 'screenshot'
         ? null
         : el(
             'div',

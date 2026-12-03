@@ -3,6 +3,48 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-03 · (no ticket id) Screenshot steps: seeing what a change looks like
+
+Requested directly by the human ("Implement all of the suggestions one by
+one"), so there is no ticket id. Seventh of the suggestions.
+
+What changed:
+
+- New step kind `screenshot`, with `url` (1 to 5 addresses on `localhost`)
+  and an optional `command`. The harness starts the app in the ticket's
+  working copy, waits until it answers, takes a picture of each page in
+  headless Chromium (Playwright, which the harness image already has) and
+  attaches the pictures to the ticket. The step's comment lists them with the
+  errors the page logged. No model is used.
+- If the app does not come up, the ticket goes back to the nearest code step
+  with what the app printed, like after a failing test (`CHECK_KINDS`).
+- New agent endpoint `POST /api/agent/items/{id}/screenshots` (PNG or JPEG,
+  8 per item, In Progress only; `fresh=1` replaces the step's earlier
+  pictures). Attachments have `source` (`human` or `agent`) and `step`. The
+  limit of 10 attachments now counts the human's only.
+- Later steps are shown the screenshots like other attached images, and are
+  told which pictures the harness took.
+- New host setting `HARNESS_SCREENSHOT_CMD` for an image without Playwright.
+- UI: the kind "Screenshot" in the Pipeline editor with its two fields;
+  screenshots are marked in the ticket's attachments.
+- Existing databases get the new columns on startup.
+- API version is now 1.31.0.
+
+Files touched:
+
+- `harness.py` (`run_screenshots`, `take_pictures`, `page_answers`,
+  `CHECK_KINDS`, `send_back_target`, `fetch_attachments`, `build_prompt`,
+  `run_step`), `server.js` (`STEP_KINDS`, `CHECK_KINDS`, `sendBackTarget`,
+  `validatePipeline`, `openRun`, the route), `db.js` (`attachments.source`,
+  `attachments.step`, `migrate`, `addAttachment`, `countAttachments`,
+  `listAttachments`, `clearScreenshots`), `launcher.js` (`HOST_ONLY`)
+- `public/app.js` (`renderPipelineDraft`, `readPipelineDraft`,
+  `attachmentRow`)
+- `.env.example`
+- `openapi.json`, `package.json`, `package-lock.json`, `test/server.test.js`
+- `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+  `docs/CODEMAP.md`, `docs/CHANGELOG.md`
+
 ## 2026-12-03 · (no ticket id) Delivery by pull request on GitHub, and issues as tickets
 
 Requested directly by the human ("Implement all of the suggestions one by

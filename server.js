@@ -26,6 +26,9 @@ const MAX_ATTACHMENTS = 10; // files per item
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME = 120;
+const MAX_SCREENSHOTS = 8; // pictures the harness may attach to one item
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const MAX_SHOT_URLS = 5; // pages one screenshot step may take a picture of
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How long the harness waits before it tries a step again that failed because the model provider had trouble:
 // after the first such failure, the second, and so on.
@@ -417,7 +420,10 @@ export function withoutTickets(tickets, skip) {
 const MAX_PIPELINE_STEPS = 12;
 // analyse: the model reads and writes a report. code: the model changes the code.
 // test: no model; a command is run, and if it fails the ticket goes back to the code step before it.
-const STEP_KINDS = ['analyse', 'code', 'test'];
+// screenshot: no model either; the app is started and pictures of its pages are attached to the ticket.
+const STEP_KINDS = ['analyse', 'code', 'test', 'screenshot'];
+// The kinds that check the code without a model. What they find wrong is for a code step to put right.
+const CHECK_KINDS = ['test', 'screenshot'];
 const MAX_COMMAND = 500;
 // What a model step is done with. aider: the model proposes changes and Aider applies them, in one go.
 // claude: Claude Code, which works on its own (reads files, runs commands, tries again) until it is done.
@@ -433,7 +439,7 @@ const MODEL_NAME = /^[\w.:/@-]*$/;
  * changes nothing).
  */
 export function sendBackTarget(steps, index) {
-  const wanted = steps[index]?.kind === 'test' ? (step) => step.kind === 'code' : (step) => step.kind !== 'test';
+  const wanted = CHECK_KINDS.includes(steps[index]?.kind) ? (step) => step.kind === 'code' : (step) => !CHECK_KINDS.includes(step.kind);
   for (let i = index - 1; i >= 0; i--) if (wanted(steps[i])) return i;
   return -1;
 }
@@ -539,6 +545,14 @@ export function validatePipeline(steps) {
     if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
     const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
     if (step.kind === 'test') return { name, kind: 'test', command: singleLine(requiredText(step.command, `${where}: command`, MAX_COMMAND), `${where}: command`, MAX_COMMAND) };
+    if (step.kind === 'screenshot') {
+      // The pages to take pictures of are pages of the app the step starts, inside the harness container: nothing else.
+      const urls = singleLine(requiredText(step.url, `${where}: url`, 1000), `${where}: url`, 1000).split(/[\s,]+/).filter(Boolean);
+      const local = (url) => ['localhost', '127.0.0.1'].includes(URL.parse(url)?.hostname) && URL.parse(url).protocol === 'http:';
+      if (urls.length > MAX_SHOT_URLS || !urls.every(local)) throw new HttpError(422, `${where}: url must be 1 to ${MAX_SHOT_URLS} addresses of the app as it runs in the harness container, each starting with http://localhost, for example http://localhost:3000/`);
+      const command = step.command === undefined || step.command === null ? '' : singleLine(step.command, `${where}: command`, MAX_COMMAND);
+      return { name, kind: 'screenshot', url: urls.join(' '), ...(command ? { command } : {}) };
+    }
     // A model step may name its own model and its own coding tool; left out, the harness settings apply.
     const own = {};
     const model = step.model === undefined || step.model === null ? '' : singleLine(step.model, `${where}: model`, 200, MODEL_NAME);
@@ -550,8 +564,8 @@ export function validatePipeline(steps) {
     return { name, kind: step.kind, prompt: requiredText(step.prompt, `${where}: prompt`, 8000), ...own };
   });
   checked.forEach((step, i) => {
-    if (step.kind === 'test' && sendBackTarget(checked, i) < 0) {
-      throw new HttpError(422, `step ${i + 1}: a test step needs a code step somewhere before it, because that is where a failing command sends the ticket back to`);
+    if (CHECK_KINDS.includes(step.kind) && sendBackTarget(checked, i) < 0) {
+      throw new HttpError(422, `step ${i + 1}: a ${step.kind} step needs a code step somewhere before it, because that is where a failing command sends the ticket back to`);
     }
   });
   return checked;
@@ -1437,8 +1451,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       // Who does this run: the harness's agent name, with which coding tool, and the model it is given.
       // A step may name its own tool and model; a test step uses neither.
       agent: last.agent ?? '',
-      tool: steps[step]?.kind === 'test' ? '' : steps[step]?.tool || configFor(item.project).tool,
-      model: steps[step]?.kind === 'test' ? '' : steps[step]?.model || (llm?.model ?? configFor(item.project).model),
+      tool: CHECK_KINDS.includes(steps[step]?.kind) ? '' : steps[step]?.tool || configFor(item.project).tool,
+      model: CHECK_KINDS.includes(steps[step]?.kind) ? '' : steps[step]?.model || (llm?.model ?? configFor(item.project).model),
       slot,
       started_at: new Date(now()).toISOString(),
     });
@@ -2439,6 +2453,24 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   // The agent can look at what the human attached; adding and removing attachments is the human's.
   app.get('/api/agent/items/:id/attachments/:attachment', sendAttachment);
+
+  // A picture the harness took of the running app in a screenshot step. The agent can add these, and only these:
+  // images, while it works on the item, a limited number, and a repeated step replaces its earlier pictures.
+  app.post('/api/agent/items/:id/screenshots', express.raw({ type: () => true, limit: MAX_SCREENSHOT_BYTES }), (req, res) => {
+    const item = existingItem(req);
+    const data = req.body;
+    const step = Number(req.query.step);
+    if (!Number.isInteger(step) || step < 0 || step > 99) throw new HttpError(422, 'step is required: the index of the pipeline step that took the picture');
+    if (!Buffer.isBuffer(data) || data.length === 0) throw new HttpError(422, 'The request body must be the picture itself: a PNG or JPEG image.');
+    const kind = sniffMedia(data);
+    if (!kind || !['image/png', 'image/jpeg'].includes(kind.mime)) throw new HttpError(422, 'A screenshot must be a PNG or JPEG image.');
+    assertNotArchived(item, AGENT_ARCHIVED_HINT);
+    if (item.status !== 'In Progress') throw new HttpError(409, `Item #${item.id} is in "${item.status}". Screenshots can only be added while it is "In Progress".`);
+    if (req.query.fresh === '1') db.clearScreenshots(item.id, step);
+    if (db.countAttachments(item.id, 'agent') >= MAX_SCREENSHOTS) throw new HttpError(409, `Item #${item.id} already has ${MAX_SCREENSHOTS} screenshots.`);
+    const name = attachmentName(typeof req.query.name === 'string' ? req.query.name : '', kind.ext, 'screenshot');
+    res.status(201).json(db.addAttachment(item.id, { name, mime: kind.mime, data, source: 'agent', step }, item.claimed_by ?? 'agent'));
+  });
 
   app.post('/api/agent/items/:id/claim', (req, res) => {
     const item = existingItem(req);
