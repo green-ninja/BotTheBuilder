@@ -41,6 +41,15 @@ What changed:
   Suggestions, Lessons, Plan Tickets, Import CSV, the API documentation and
   the list of shortcuts are in the More menu, which carries a dot when
   suggestions or proposed lessons wait.
+- **The toolbar ends at the inspector.** At first its right end (the search
+  field and "New Ticket") stood above the open ticket. The human: "when 'New
+  ticket' is clicked and the side panel opens, the search bar remains fully
+  visible and on top. That is not correct." The inspector is now a pane of
+  its own from the top of the window, the toolbar ends where it begins, and
+  its items drop their words by the toolbar's own width. In a window of
+  1280 pixels or less the inspector lies over the board and over the end of
+  the toolbar. The pipeline editor follows the same rule; its settings go
+  under the blocks at 1100 pixels or less (was 900).
 - **Filters.** The search field is always in the toolbar; the other filters
   are in a popover. Filters in force are named in a line under the toolbar
   and mark the Filters button. The bar that could be hidden, and the

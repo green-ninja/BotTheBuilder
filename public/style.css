@@ -761,7 +761,9 @@ body.resizing-sidebar {
   padding-top: 60px;
 }
 
-/* The toolbar floats across the top of the window. Its trailing part stands above the inspector. */
+/* The toolbar floats across the top of the board. It never lies over a pane at the right (the inspector of a
+   ticket, the settings of a step): it ends where that pane begins, and its items make do with the room that is
+   left. Which words they drop for that goes by its own width (a container query), not by that of the window. */
 .toolbar {
   position: fixed;
   z-index: 4;
@@ -773,6 +775,7 @@ body.resizing-sidebar {
   height: 52px;
   padding-left: calc(var(--sidebar-space) + 20px);
   pointer-events: none;
+  container: toolbar / inline-size;
 }
 
 .toolbar > * > * {
@@ -787,20 +790,20 @@ body.resizing-sidebar {
 }
 
 .tb-leading {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  padding-right: 14px;
+  padding-right: 10px;
 }
 
 .tb-trailing {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   justify-content: flex-end;
-  width: var(--panel-width);
-  padding: 0 14px 0 12px;
+  padding: 0 14px 0 0;
 }
 
 .tb-title {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 80px;
   line-height: 1.2;
 }
@@ -885,9 +888,9 @@ body.resizing-sidebar {
 }
 
 .search {
-  flex: 1;
+  flex: 0 1 240px;
   gap: 6px;
-  max-width: 240px;
+  min-width: 120px;
   padding: 0 12px;
   color: var(--label-2);
 }
@@ -921,39 +924,69 @@ button.tb-primary {
   font-weight: 600;
 }
 
-/* With less room, toolbar items keep their symbol and drop their words. */
-@media (max-width: 1240px) {
-  .tb-leading .tb-label {
-    display: none;
+/* With an inspector beside the board, the toolbar of the board ends at it. */
+@media (min-width: 1281px) {
+  body.panel-open .page > .toolbar {
+    right: var(--panel-width);
   }
 }
 
-@media (max-width: 1040px) {
-  .tb-trailing {
-    width: auto;
-  }
-
-  .tb-trailing .tb-label {
-    display: none;
-  }
-
-  .toolbar .search {
-    flex: none;
-    width: 150px;
-  }
-
-  .toolbar button.tb-primary {
-    width: 36px;
-    padding: 0;
-  }
-
+/* In a smaller window the inspector lies over the board, and over the end of the toolbar with it. */
+@media (max-width: 1280px) {
   .panel {
     position: fixed;
-    z-index: 3;
+    z-index: 6;
     top: 0;
     right: 0;
     bottom: 0;
     box-shadow: -12px 0 40px var(--shadow-2);
+  }
+}
+
+/* The toolbar of the pipeline editor ends at the settings of the chosen step, while those stand beside the blocks. */
+@media (min-width: 1101px) {
+  .pipeline-view > .toolbar {
+    right: var(--panel-width);
+  }
+}
+
+/* What the harness is doing gives way first: its words are cut short before anything else has to go. */
+#harness {
+  flex: 0 100 auto;
+  min-width: 0;
+}
+
+#harness .harness-state {
+  flex: 0 1 auto;
+  min-width: 44px;
+}
+
+/* With less room, toolbar items keep their symbol and drop their words. */
+@container toolbar (max-width: 720px) {
+  .tb-label {
+    display: none;
+  }
+
+  .search {
+    flex-basis: 150px;
+  }
+
+  button.tb-primary {
+    width: 36px;
+    padding: 0;
+  }
+}
+
+/* With less still, the search field goes; the "/" key and the filters are not for a window this small. */
+@container toolbar (max-width: 560px) {
+  .search,
+  .tb-title span,
+  .pipeline-view .tb-title {
+    display: none;
+  }
+
+  .tb-title {
+    min-width: 0;
   }
 }
 
@@ -983,6 +1016,7 @@ button.tb-primary {
 
 .harness-state .tb-label {
   max-width: 250px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1301,7 +1335,8 @@ p.docs span {
   width: min(var(--panel-width), 100vw);
   display: flex;
   flex-direction: column;
-  padding-top: 60px;
+  /* A pane of its own from the top of the window to its foot: nothing of the toolbar is above it. */
+  padding-top: 12px;
   border-left: 1px solid var(--separator);
   background: var(--pane);
 }
@@ -2230,10 +2265,17 @@ body.editing-pipeline .notice {
   margin-top: -60px;
 }
 
-.pipeline-view .toolbar select {
-  flex: none;
-  height: 28px;
+/* Whose steps these are: the list gives way when the toolbar has little room. */
+.pipeline-scope {
+  flex: 0 1 auto;
+  display: flex;
+  min-width: 90px;
   max-width: 220px;
+}
+
+.pipeline-view .toolbar select {
+  min-width: 0;
+  height: 28px;
   border-radius: 14px;
   padding-left: 12px;
 }
@@ -2543,8 +2585,8 @@ button.pipe-add.beside {
   width: var(--panel-width);
   display: flex;
   flex-direction: column;
-  /* The pane reaches the top of the window; what is in it scrolls in the room under the toolbar. */
-  padding-top: 60px;
+  /* A pane of its own from the top of the window to its foot: the toolbar of the editor ends at it. */
+  padding-top: 14px;
   border-left: 1px solid var(--separator);
   background: var(--pane);
 }
@@ -2722,7 +2764,7 @@ dialog.alert p {
 
 /* --- Small windows ---------------------------------------------------------------------------------- */
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   /* The settings of the chosen step go under the blocks, and the two scroll as one. */
   .pipeline-body {
     flex-direction: column;
@@ -2748,18 +2790,10 @@ dialog.alert p {
     overflow-y: visible;
   }
 
-  .pipeline-view .toolbar .tb-label {
-    display: none;
-  }
 }
 
 /* (Under 900px app.js shows the panel at the left as its rail, which leaves the toolbar room.) */
 @media (max-width: 640px) {
-  .tb-title span,
-  .toolbar .search {
-    display: none;
-  }
-
   .toolbar {
     padding-left: calc(var(--sidebar-space) + 10px);
   }

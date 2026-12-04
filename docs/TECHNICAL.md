@@ -872,8 +872,15 @@ step. Its look follows Apple's Human Interface Guidelines for macOS 26.
   comes from `--sidebar-space`, which follows `--sidebar-width`; `app.js`
   sets that one on the root element when the panel is resized or minimised.
   The inspector (`#panel`) is in the flow of the page at the right, so the
-  board makes room for it; under 1040 pixels it lies over the board. The
-  trailing part of the toolbar has the inspector's width and stands above it.
+  board makes room for it; in a window of 1280 pixels or less it lies over
+  the board instead. The toolbar never lies over a pane at the right: while
+  the inspector stands beside the board the toolbar ends where it begins
+  (`body.panel-open`), and so does the toolbar of the pipeline editor at the
+  settings of the chosen step; where the inspector lies over the board, it
+  lies over the end of the toolbar too. The toolbar is a query container:
+  which words its items drop, and when the search field goes, depends on the
+  toolbar's own width (`@container toolbar`), not on the window's. What the
+  harness is doing is cut short first.
 - **Tokens.** Colours, surfaces, glass, shadows and the two fonts are custom
   properties on `:root`, each given for light and dark with `light-dark()`;
   `color-scheme: light dark` makes the system decide. `--accent` is the
