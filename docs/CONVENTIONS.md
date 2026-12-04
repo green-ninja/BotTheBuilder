@@ -62,8 +62,8 @@ db.js                 SQLite schema, queries, atomic state changes
 openapi.json          hand-maintained API description (served at /openapi.json)
 AGENT_API.md          instructions for the agent (served at /api/agent/instructions)
 public/               static UI: index.html, app.js, style.css, docs.html (/docs); filters.js, notice.js, diff.js,
-                      digest.js, dismiss.js, models.js, pipeline.js, sidebar.js and ready.js hold logic without DOM access (ready.js and
-                      pipeline.js are also imported by server.js)
+                      digest.js, dismiss.js, floating.js, models.js, pipeline.js, shortcuts.js, sidebar.js and ready.js hold
+                      logic without DOM access (ready.js and pipeline.js are also imported by server.js)
 launcher.js           sidecar that holds the Docker socket; starts/stops the harness containers
 harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
 scripts/codemap.js    npm run codemap
@@ -144,6 +144,36 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   `innerHTML`, `insertAdjacentHTML` or inline scripts and styles; ticket text
   may come from an agent, and the Content-Security-Policy forbids inline code.
 - The UI must work offline: no CDN links, no external fonts or scripts.
+- The page looks and behaves like a macOS app (Apple's Human Interface
+  Guidelines, macOS 26). When you add to it:
+  - Use the tokens on `:root` in `public/style.css` (`--label`, `--well`,
+    `--accent`, `--separator` and so on) and the classes that are there
+    (`.form-group` with `.form-row`, `label.field`, `.box`, `.badge`,
+    `button.primary`, `button.danger`, `.menu`, `.popover`). Do not write a
+    colour, a shadow or a font of your own, and never one that only fits
+    light or only dark: every token has both.
+  - Glass (`--glass`, `--blur`) is for what floats above the content: the
+    panel at the left, the toolbar, menus, popovers, sheets. Content
+    (columns, tickets, forms) stands on plain surfaces.
+  - One marked button (`.primary`) per view: the one the view is about.
+  - Ask in the page, never with `confirm()`, `prompt()` or `alert()`: use
+    `confirmAlert` (with `danger: true` for what cannot be undone) and
+    `askText` in `public/app.js`. Cancel stands before the button that goes
+    on.
+  - What opens from a toolbar button is a menu or a popover (`floatUnder`);
+    what needs an answer or shows much is a sheet (a `<dialog>` opened with
+    `showModal()`); a ticket is shown in the inspector, not in a sheet.
+  - Symbols come from the `<symbol>` set at the top of `public/index.html`
+    (`icon('name')` in `app.js`). Draw a new one in the same style (16 by 16,
+    lines of 1.4, round ends) if none fits; do not use symbols of Apple or
+    of an icon font.
+  - Buttons, menu items, tabs and titles are written in Title Case ("New
+    Ticket", "Send Back"); labels of fields and explanations in sentence
+    case. A button that opens something that asks for more ends in "…". The
+    page says "ticket", not "item".
+  - A new shortcut goes into the table in `public/shortcuts.js`, so that the
+    list under "?" has it too. Single keys must not work while the human is
+    typing.
 
 ## Commands
 

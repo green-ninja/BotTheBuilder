@@ -1,7 +1,8 @@
 // A check of the board's page without a browser: runs public/app.js against a simulated page (jsdom) that talks
-// to the real server, and clicks through the left panel, the pipeline editor and Settings. It finds what the
-// tests of the DOM-free modules cannot: a handler that throws, a field that is not there, a click that lands on
-// the wrong thing. It does not see layout: how the page looks still has to be looked at.
+// to the real server, and clicks through the left panel, the pipeline editor, the board with its menus and
+// popovers, the inspector, the keyboard shortcuts and Settings. It finds what the tests of the DOM-free modules
+// cannot: a handler that throws, a field that is not there, a click that lands on the wrong thing. It does not
+// see layout: how the page looks still has to be looked at.
 //
 // jsdom is not a dependency of the project. Install it somewhere and say where:
 //
@@ -40,10 +41,10 @@ globalThis.fetch = (path, options) => realFetch(String(path).startsWith('http') 
 window.fetch = globalThis.fetch;
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.matchMedia = window.matchMedia;
-let confirmAnswer = true; const confirms = [];
-globalThis.confirm = window.confirm = (text) => { confirms.push(text); return confirmAnswer; };
-globalThis.alert = window.alert = () => {};
-for (const [name, fn] of [['showModal', function () { this.setAttribute('open', ''); }], ['close', function () { this.removeAttribute('open'); this.dispatchEvent(new window.Event('close')); }]]) {
+// The page asks in its own alerts; a box of the browser would be a mistake.
+const boxes = [];
+for (const name of ['confirm', 'prompt', 'alert']) globalThis[name] = window[name] = (text) => { boxes.push(`${name}: ${text}`); return null; };
+for (const [name, fn] of [['showModal', function () { this.setAttribute('open', ''); }], ['close', function (value) { if (value !== undefined) this.returnValue = value; this.removeAttribute('open'); this.dispatchEvent(new window.Event('close')); }]]) {
   if (typeof window.HTMLDialogElement.prototype[name] !== 'function') window.HTMLDialogElement.prototype[name] = fn;
 }
 window.addEventListener('error', (event) => errors.push('window error: ' + (event.error?.stack ?? event.message)));
@@ -57,6 +58,9 @@ const fire = (node, type, init = {}) => node.dispatchEvent(Object.assign(new win
 const type = async (selector, value) => { const node = $(selector); node.value = value; fire(node, 'input'); await wait(5); };
 const pick = async (selector, value) => { const node = $(selector); if (![...node.options].some((o) => o.value === value)) throw new Error(`${selector} has no option ${JSON.stringify(value)}: ${[...node.options].map((o) => o.value)}`); node.value = value; fire(node, 'change'); await wait(30); };
 const click = async (node) => { if (!node) throw new Error('nothing to click'); fire(node, 'click'); await wait(30); };
+// A button that sends a form has to be pressed for real: only a click of the mouse kind submits.
+const submit = async (node) => { if (!node) throw new Error('nothing to press'); node.click(); await wait(30); };
+const pane = (name) => $(`#panel .panel-body > [data-pane=${name}]`);
 const blocks = () => $$('.pipe-column').map((column) => [...column.querySelectorAll('.pipe-block')].map((block) => block.querySelector('.pipe-name').textContent));
 const checks = [];
 const check = (what, ok, detail = '') => { checks.push([ok, what, detail]); };
@@ -73,7 +77,8 @@ await click($('#sidebar-toggle'));
 check('the panel minimises', $('#sidebar').classList.contains('minimised'));
 await click($('#sidebar-toggle'));
 fire($('#sidebar-resize'), 'keydown', { key: 'ArrowRight' });
-same('an arrow key on the edge widens the panel', $('#sidebar').style.getPropertyValue('--sidebar-width'), '236px');
+same('an arrow key on the edge widens the panel', document.documentElement.style.getPropertyValue('--sidebar-width'), '236px');
+check('Settings and New Project stand at the foot of the panel', !$('#harness-settings').hidden && !$('#new-project').hidden && $('#harness-settings').closest('.sidebar-foot') !== null);
 
 // --- the pipeline editor
 await click($('#harness-pipeline'));
@@ -83,6 +88,8 @@ same('six blocks, one per column', blocks().map((c) => c.length), [1, 1, 1, 1, 1
 same('block names', blocks().flat(), ['Plan', 'Check the plan against the codebase', 'Write the code', 'Review the code', 'Fix the review findings', 'Quality assurance']);
 check('arrows are drawn', $$('#pipeline-flow svg path.pipe-arrow').length === 1 + 6 + 5, `${$$('#pipeline-flow svg path.pipe-arrow').length} paths`);
 check('with nothing chosen the inspector shows what holds for every step', $('#pipeline-inspector h3').textContent === 'For every step' && $('#pipeline-inspector [name=max_returns]') !== null);
+same('the toolbar of the editor counts the steps', $('#pipeline-summary').textContent, '6 steps');
+check('each block carries the symbol of its kind', $$('.pipe-block .pipe-glyph svg use').length === 6 && $$('.pipe-block')[2].querySelector('use').getAttribute('href') === '#i-code');
 check('nothing to save yet', $('#pipeline-dirty').hidden);
 
 await click($$('.pipe-block')[3]);
@@ -125,10 +132,10 @@ same('and back beside the review through the list', blocks()[3], ['Review', 'Tes
 // move buttons
 const buttons = () => Object.fromEntries($$('#pipeline-inspector .actions button').map((b) => [b.textContent, b]));
 await click($$('.pipe-block')[0]);
-check('the first step cannot move left', buttons()['← Move left'].disabled === true);
-await click(buttons()['Move right →']);
+check('the first step cannot move left', buttons()['Move Left'].disabled === true);
+await click(buttons()['Move Right']);
 same('move right swaps with the neighbour', blocks().slice(0, 2), [['Check the plan against the codebase'], ['Plan']]);
-await click(buttons()['← Move left']);
+await click(buttons()['Move Left']);
 same('and left again', blocks().slice(0, 2), [['Plan'], ['Check the plan against the codebase']]);
 
 // drag and drop
@@ -152,7 +159,7 @@ same('a report step dropped on the column joins it', [taken, blocks().map((c) =>
 await click($$('.pipe-block').find((b) => b.querySelector('.pipe-name').textContent === 'Check the plan against the codebase'));
 await pick('#pipeline-inspector [name=beside]', '');
 same('"By itself" gives it a column after them', blocks().map((c) => c[0]), ['Plan', 'Write the code', 'Review', 'Check the plan against the codebase', 'Fix the review findings', 'Quality assurance']);
-await click(buttons()['Remove this step']);
+await click(buttons()['Remove Step']);
 same('removing a step', blocks().flat(), ['Plan', 'Write the code', 'Review', 'Tests', 'Fix the review findings', 'Quality assurance']);
 
 // the settings for every step
@@ -195,13 +202,14 @@ await wait(200);
 check('what the server refuses is shown', /step 6: command is required/.test($('#pipeline-error').textContent), $('#pipeline-error').textContent);
 same('and the draft is kept', blocks().flat().length, 6);
 
-// leaving with changes asks
-confirmAnswer = false;
+// leaving with changes asks, in an alert of the page
 await click($('#pipeline-close'));
-check('leaving with changes asks, and "no" stays', confirms.length === 1 && !$('#pipeline-view').hidden, confirms.join(' | '));
-confirmAnswer = true;
+same('leaving with changes asks', [$('#alert-dialog').hasAttribute('open'), $('#alert-title').textContent, $('#alert-confirm').textContent, $('#alert-confirm').className], [true, 'Leave the pipeline without saving?', 'Discard Changes', 'danger']);
+await click($('#alert-cancel'));
+check('Cancel stays in the editor', !$('#alert-dialog').hasAttribute('open') && !$('#pipeline-view').hidden);
 await click($('#pipeline-close'));
-check('"yes" goes back to the board', $('#pipeline-view').hidden && !document.body.classList.contains('editing-pipeline'));
+await click($('#alert-confirm'));
+check('Discard Changes goes back to the board', $('#pipeline-view').hidden && !document.body.classList.contains('editing-pipeline'));
 
 // the board badge of a ticket that is on steps side by side
 const created = await (await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Shaped', project: 'alpha' }) })).json();
@@ -216,11 +224,137 @@ await click($('#projects .project'));
 await wait(2600);
 same('a card says which steps it is on', $$('.badge.step').map((b) => b.textContent), ['steps 3–4/6: Review + Tests (1 of 2 done)']);
 
-// pop-ups still open and close
-await click($('#harness-settings'));
+// --- the board: toolbar, search and filters
+const press = async (key, init = {}) => { fire(document.activeElement ?? document.body, 'keydown', { key, metaKey: false, ctrlKey: false, altKey: false, ...init }); await wait(80); };
+const tokens = () => $$('#filter-tokens .token').map((token) => token.textContent);
+same('the toolbar says whose tickets these are', [$('#board-title').textContent, $('#board-count').textContent], ['alpha', '1 ticket']);
+same('columns have a dot, a name and a count', $$('.column > header').map((h) => [h.querySelector('.dot') !== null, h.querySelector('h2').textContent, h.querySelector('.count').textContent].join(' ')), ['true Backlog 0', 'true To Do 0', 'true In Progress 1', 'true Review 0', 'true Done 0']);
+check('no filter in force, no line about filters', $('#scope').hidden && $('#filters').hidden);
+await type('#search', 'nothing-like-this');
+same('typing in the search field of the toolbar filters the board', [$$('.card').length, $('#scope').hidden, $('#filter-summary').textContent, tokens()], [0, false, 'Showing 0 of 1 tickets', ['“nothing-like-this”']]);
+await click($('#scope-clear'));
+same('Clear Filters brings the tickets back', [$$('.card').length, $('#scope').hidden, $('#search').value], [1, true, '']);
+await click($('#filters-toggle'));
+check('the Filters button opens its popover', !$('#filters').hidden && $('#filters-toggle').getAttribute('aria-expanded') === 'true');
+$('#filters [name=maxPriority]').value = '0';
+fire($('#filters [name=maxPriority]'), 'input');
+await wait(20);
+same('a filter in force marks the button and is named', [$('#filters-toggle').classList.contains('on'), tokens(), $$('.card').length], [true, ['Priority up to 0'], 0]);
+await click($('#clear-filters'));
+check('and can be cleared in the popover, which stays open', $$('.card').length === 1 && !$('#filters').hidden && !$('#filters-toggle').classList.contains('on'));
+fire(document.body, 'pointerdown');
+check('a press elsewhere closes the popover', $('#filters').hidden && $('#filters-toggle').getAttribute('aria-expanded') === 'false');
+
+// --- menus
+await click($('#more-open'));
+same('the More button opens its menu', [$('#more-menu').hidden, $$('#more-menu button, #more-menu a').filter((item) => !item.hidden).map((item) => item.textContent)], [false, ['Plan Tickets…', 'Lessons', 'Import CSV…', 'API Documentation', 'Keyboard Shortcuts']]);
+await click($('#import-items'));
+check('a menu item opens its sheet and closes the menu', $('#import-dialog').hasAttribute('open') && $('#more-menu').hidden);
+await click($('#import-cancel'));
+await click($('#harness-state'));
+check('the harness button says what the harness is doing, with the switch to start it by itself', !$('#harness-popover').hidden && /^Idle\./.test($('#harness-detail').textContent) && $('#harness-popover #harness-auto') !== null, $('#harness-detail').textContent);
+await press('Escape');
+check('Escape closes it', $('#harness-popover').hidden);
+check('Start is offered while the harness is idle, Stop is not', !$('#harness-start').hidden && $('#harness-stop').hidden);
+fire($('.card'), 'contextmenu', { clientX: 300, clientY: 200 });
+await wait(20);
+same('a right-click on a ticket opens its menu', [$('#card-menu').hidden, $$('#card-menu button').map((b) => b.textContent)], [false, ['Open', 'Backlog', 'To Do', 'In Progress', 'Review', 'Done', 'Archive', 'Delete…']]);
+same('the column the ticket is in is ticked', $$('#card-menu button').filter((b) => b.querySelector('use').getAttribute('href') === '#i-check').map((b) => b.textContent), ['In Progress']);
+await click($$('#card-menu button').at(-1));
+same('Delete asks in an alert, with Cancel under the Return key', [$('#alert-dialog').hasAttribute('open'), $('#alert-title').textContent, $('#alert-confirm').textContent, document.activeElement?.id, $('#card-menu').hidden], [true, `Delete ticket #${created.id}?`, 'Delete', 'alert-cancel', true]);
+await click($('#alert-cancel'));
+await wait(100);
+check('Cancel keeps the ticket', $$('.card').length === 1);
+
+// --- the inspector
+await click($('.card'));
 await wait(200);
-check('Settings opens', $('#settings-dialog').hasAttribute('open'));
-same('and has the fields for long tickets', ['history_chars', 'diff_chars', 'diff_parts'].map((n) => $(`#settings-form [name=${n}]`)?.value), ['30000', '20000', '8']);
+check('a click on a ticket opens the inspector on its details', !$('#panel').hidden && !pane('details').hidden && pane('comments').hidden && !$('#panel-tabs').hidden);
+same('with its heading and its title', [$('#panel-heading').textContent, $('#panel .title-field').value], [`Ticket #${created.id} · In Progress`, 'Shaped']);
+check('the ticket is marked on the board', $('.card').classList.contains('selected'));
+check('a ticket that is not in Review has Save as its button', $('#approve').hidden && $('#reject').hidden && $('#save-item').classList.contains('primary'));
+await click($('#panel-tabs [data-pane=comments]'));
+check('a tab shows its pane', pane('details').hidden && !pane('comments').hidden && $('#panel-tabs [data-pane=comments]').getAttribute('aria-selected') === 'true');
+same('the tab counts the comments', $('#comments-count').textContent, String($$('#comments .comment').length));
+$('#comment-body').value = 'Looks fine so far.';
+await submit($('#comment-submit'));
+await wait(300);
+check('a comment is added', $$('#comments .comment').some((c) => c.querySelector('.text').textContent === 'Looks fine so far.'));
+await click($('#panel-tabs [data-pane=work]'));
+check('the Work tab lists the runs or says that there is nothing yet', !pane('work').hidden && ($('#work-empty').hidden !== $('#runs-box').hidden || !$('#changes-box').hidden));
+$('#panel .title-field').value = 'Shaped again';
+await submit($('#save-item'));
+await wait(400);
+same('Save at the foot of the inspector saves the title above the tabs', (await (await fetch(`/api/items/${created.id}`)).json()).title, 'Shaped again');
+same('and the card follows', $('.card .card-title').textContent, 'Shaped again');
+
+// --- keys
+$('#panel-close').focus();
+await press('Escape');
+check('Escape closes the ticket', $('#panel').hidden && !$('.card').classList.contains('selected'));
+await press('?');
+same('? lists the shortcuts', [$('#shortcuts-dialog').hasAttribute('open'), $$('#shortcuts-list dt').length, $$('#shortcuts-list dt')[0].textContent, $$('#shortcuts-list dd')[0].textContent], [true, 11, 'New ticket', 'N']);
+await press('n');
+check('a single key does nothing while a sheet is open', $('#panel').hidden);
+await click($('#shortcuts-close'));
+await press('n');
+check('N opens a new ticket: fields and nothing else', !$('#panel').hidden && $('#panel-heading').textContent === 'New Ticket' && $('#panel-tabs').hidden && $('#delete-item').hidden && $('#save-item').textContent === 'Create' && document.activeElement === $('#panel .title-field'));
+await press('n');
+check('typing an n in the title is not a shortcut', $('#panel-heading').textContent === 'New Ticket');
+$('#panel .title-field').value = 'From the keyboard';
+await press('s', { metaKey: true });
+await wait(500);
+const made = (await (await fetch('/api/items?project=alpha')).json()).find((item) => item.title === 'From the keyboard');
+check('Command-S saves it', made !== undefined && $('#panel-heading').textContent === `Ticket #${made?.id} · Backlog`, $('#panel-heading').textContent);
+$('#panel-close').focus();
+await press('Escape');
+await press('ArrowDown');
+check('an arrow key goes to the first ticket', document.activeElement?.dataset?.id === String(made?.id), document.activeElement?.outerHTML?.slice(0, 80));
+await press('ArrowRight');
+check('and on to the next column that has one', document.activeElement?.dataset?.id === String(created.id));
+await press('/');
+check('/ goes to the search field', document.activeElement === $('#search'));
+await press('p');
+check('and P typed there is a letter, not the pipeline', $('#pipeline-view').hidden);
+$('#search').blur();
+await press('[');
+check('[ minimises the panel at the left', $('#sidebar').classList.contains('minimised'));
+await press('[');
+
+// deleting through the menu, for real this time
+fire($(`.card[data-id="${made.id}"]`), 'contextmenu', { clientX: 10, clientY: 10 });
+await wait(20);
+await click($$('#card-menu button').at(-1));
+await click($('#alert-confirm'));
+await wait(400);
+same('Delete in the alert deletes the ticket', $$('.card').map((c) => c.dataset.id), [String(created.id)]);
+
+// --- Settings: panes, and one Save for all of them
+await press(',');
+await wait(300);
+check('the comma opens Settings on its first pane', $('#settings-dialog').hasAttribute('open') && !$('#settings-form [data-pane=general]').hidden && $('#settings-form [data-pane=long]').hidden);
+await click($('#settings-tabs [data-pane=long]'));
+check('a tab shows its pane', $('#settings-form [data-pane=general]').hidden && !$('#settings-form [data-pane=long]').hidden);
+same('which has the fields for long tickets', ['history_chars', 'diff_chars', 'diff_parts'].map((n) => $(`#settings-form [name=${n}]`)?.value), ['30000', '20000', '8']);
+$('#settings-form [name=diff_parts]').value = '6';
+check('the project on screen has a pane of its own', !$('#settings-tab-project').hidden);
+await click($('#settings-tab-project'));
+same('whose fields belong to their own form', [$('#project-settings-heading').textContent, $('#project-settings-form').elements.base_branch?.placeholder], ['Only for alpha', 'As for all projects']);
+$('#project-settings-form').elements.base_branch.value = 'develop';
+await submit($('#settings-save'));
+await wait(500);
+same('Save saves every pane and closes the sheet', [$('#settings-dialog').hasAttribute('open'), $('#settings-error').textContent, $('#project-settings-error').textContent], [false, '', '']);
+same('the server has both', [(await (await fetch('/api/harness/config')).json()).diff_parts, (await (await fetch('/api/projects/alpha/settings')).json()).base_branch], [6, 'develop']);
+await click($('#harness-settings'));
+await wait(300);
+check('Settings opens again on the pane it was left on', $('#settings-dialog').hasAttribute('open') && !$('#project-settings').hidden);
+$('#settings-form [name=timeout_minutes]').value = '0';
+await submit($('#settings-save'));
+await wait(300);
+check('what the server or the browser refuses keeps the sheet open', $('#settings-dialog').hasAttribute('open'));
+await click($('#settings-close'));
+same('Cancel closes it without saving', [$('#settings-dialog').hasAttribute('open'), (await (await fetch('/api/harness/config')).json()).timeout_minutes > 0], [false, true]);
+same('no box of the browser was used', boxes, []);
 
 } catch (error) { crashed = error; }
 same('no errors while clicking through', errors, []);

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BotTheBuilder API",
-    "version": "1.37.0",
+    "version": "1.38.0",
     "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
@@ -58,7 +58,7 @@
         "responses": {
           "200": {
             "description": "The OpenAPI document",
-            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.37.0" }, "paths": {} } } }
+            "content": { "application/json": { "example": { "openapi": "3.1.0", "info": { "title": "BotTheBuilder API", "version": "1.38.0" }, "paths": {} } } }
           }
         }
       }

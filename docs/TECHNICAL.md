@@ -272,7 +272,7 @@ Full reference: `openapi.json`, rendered at `/docs`.
 
 `POST /api/items/import` takes `{"csv": "<text>"}` and creates one Backlog item
 per row. There is no file upload; the UI sends the text pasted into its import
-dialog.
+sheet.
 
 - Parsing and validation happen on the server (`parseCsv` and `importRows` in
   `server.js`), so the UI and API clients get identical behaviour.
@@ -385,7 +385,7 @@ ended (`done`, `sent_back`, `question`, `failed`; everything else under
 `other`). Steps of the current pipeline (of the project asked for, else the
 shared one) come first, in pipeline order. Nothing is stored for this: it is
 computed on request, which is cheap for the few thousand rows a local board
-collects. The board shows it in the Timings dialog, and sums up the runs of
+collects. The board shows it in the Timings sheet, and sums up the runs of
 one ticket itself from `runs` in the item detail.
 
 ### Cost, budgets and holds
@@ -825,9 +825,19 @@ its column, claim, comments, docs checklist and activity log.
 
 ### Board filters
 
-The filter bar narrows down which tickets the board shows. It is a view
-setting in the browser only: no API was added for it, nothing is stored, and
-the agent is unaffected.
+The search field in the toolbar and the filters in the popover under the
+Filters button narrow down which tickets the board shows. They are a view
+setting in the browser only: no API was added for them, nothing is stored,
+and the agent is unaffected.
+
+- One form (`#filters`, the popover) holds them all. The search field stands
+  in the toolbar, outside that form's markup, and belongs to it by name
+  (`form="filters"`), so `new FormData(filterForm)` reads every filter in one
+  go and `filterForm.reset()` clears them all. Its typing does not bubble
+  through the form, so `app.js` listens on the field itself as well.
+- Filters in force are never silent: `filterTokens` (in `public/filters.js`,
+  tested) words each one, `renderScope` shows them in a line under the
+  toolbar with how many tickets are shown, and marks the Filters button.
 
 - The board fetches the item list as before and filters it in the browser with
   `matchesFilters` from `public/filters.js`. That module has no DOM access, so
@@ -848,6 +858,69 @@ the agent is unaffected.
 - The "next" badge is computed from all active To Do items, not the filtered
   ones, so it always matches what the agent will take.
 - Filter state lives in memory. A page load starts with the defaults.
+
+### The page
+
+The board is one static page (`public/index.html`, `public/style.css`,
+`public/app.js` and its DOM-free modules), with no framework and no build
+step. Its look follows Apple's Human Interface Guidelines for macOS 26.
+
+- **Layers.** What the human steers with floats on glass above the content:
+  the panel at the left (`.sidebar`, fixed), the toolbar (`.toolbar`, fixed
+  across the window), menus, popovers and sheets. Content is plain: columns,
+  tickets, forms. The board scrolls under the panel, so its left padding
+  comes from `--sidebar-space`, which follows `--sidebar-width`; `app.js`
+  sets that one on the root element when the panel is resized or minimised.
+  The inspector (`#panel`) is in the flow of the page at the right, so the
+  board makes room for it; under 1040 pixels it lies over the board. The
+  trailing part of the toolbar has the inspector's width and stands above it.
+- **Tokens.** Colours, surfaces, glass, shadows and the two fonts are custom
+  properties on `:root`, each given for light and dark with `light-dark()`;
+  `color-scheme: light dark` makes the system decide. `--accent` is the
+  system's `AccentColor` where the browser knows that keyword (`@supports`),
+  else Apple's blue. Tints are mixed from the tokens with `color-mix()`.
+  `prefers-reduced-transparency` and `prefers-contrast` replace the glass by
+  solid surfaces and strengthen lines; `prefers-reduced-motion` drops the
+  animations.
+- **No inline styles.** The Content-Security-Policy allows styles and scripts
+  of this origin only. Positions that are computed (a menu at the pointer,
+  the width of the panel) are set through the style object of an element,
+  which the policy does not restrict; nothing writes a `style` attribute.
+  Symbols are `<symbol>` elements at the top of `index.html`, drawn for this
+  page, and used with `<use href="#i-name">`; `icon(name)` in `app.js` makes
+  one. Apple's own symbols may not be used on a web page.
+- **Menus and popovers.** One is open at a time (`floating` in `app.js`).
+  `showFloating` measures it and asks `public/floating.js` where it goes:
+  `placeAt` for a right-click, `placeUnder` for a toolbar button; both keep it
+  inside the window and are tested. A press outside, Escape, a resize or the
+  start of a drag closes it. A ticket's menu is built for that ticket when it
+  is asked for (`showCardMenu`), with only what can be done with it.
+- **Sheets and alerts.** Every sheet is a modal `<dialog>`. Questions that
+  must be answered first go through `confirmAlert`, which resolves to true or
+  false when `#alert-dialog` closes; `askText` does the same for one text.
+  The page calls no `confirm()`, `prompt()` or `alert()` of the browser. For
+  something that cannot be undone the alert focuses Cancel, so the Return key
+  never deletes.
+- **Forms across the layout.** A control that stands outside its form's
+  markup names the form (`form="…"`): the title field and the Save button of
+  the inspector (`item-form`), the search field (`filters`), and inside
+  Settings the fields of the project's own settings (`project-settings-form`)
+  and of a new API key (`variable-form`). The last two exist because two
+  forms cannot be nested and the project's fields carry the same names as the
+  shared ones. Settings is one form with a pane per subject; a field that
+  fails the browser's validation on a pane that is not shown has that pane
+  shown first (`invalid`, listened for in the capture phase), and the same
+  goes for the tabs of the inspector.
+- **Keys.** `public/shortcuts.js` decides what a key press means
+  (`shortcutFor`) from what `app.js` tells it about the page, and which
+  ticket an arrow key leads to (`nextCard`); both are tested. The list under
+  "?" is rendered from the same table (`SHORTCUTS`).
+- **How it is checked.** `scripts/ui-smoke.mjs` runs `app.js` on a simulated
+  page (jsdom) against the real server and clicks and types through the panel
+  at the left, the pipeline editor, the board, its menus and popovers, the
+  inspector, the shortcuts and Settings. It does not see layout. For that,
+  the page has been photographed in a headless Chromium on a copy of the
+  server with made-up tickets and no network.
 
 ## Aider harness
 
@@ -1084,7 +1157,7 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
   `DELETE` removes summary and request (`db.requestDigest`,
   `db.clearDigest`). Comments are never changed or removed. The board's item
   list carries `digest` without its text; `public/digest.js` (`digestNote`)
-  words what the ticket dialog says.
+  words what the Comments tab of the inspector says.
 
 **A long diff in parts** (`branch_changes`, `split_diff`, `diff_index`,
 `changes_section`).
@@ -1136,7 +1209,7 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
 ### Changes of a ticket
 
 `GET /api/items/:id/changes` returns what the item's branch changes, for the
-"Changes" section of the panel.
+"Changes" section on the Work tab of the inspector.
 
 - The supervisor's `changes` asks the launcher's `diffTicket` with the item's
   project as the repository, the item's id and `base_branch` from the
@@ -1331,7 +1404,7 @@ uses; `harness.py` has the same in Python (`stages_of`, `stage_exits`,
 #### The Pipeline editor
 
 A section of the page (`#pipeline-view`) that takes the place of the board
-(`body.editing-pipeline`), not a dialog. Its draft is a list of columns
+(`body.editing-pipeline`), not a sheet. Its draft is a list of columns
 (`toColumns`: one per stage, with ids for steps and columns so that targets
 survive moving things about); `fromColumns` and `storedStep` turn it back
 into the stored list. `renderPipelineFlow` draws blocks, gaps and columns;
@@ -1342,9 +1415,11 @@ blocks but not the inspector, so the cursor stays; a choice from a list
 redraws both. Drag and drop is the HTML one (`dragstart` on a block; `drop`
 on a gap gives `moveStep(..., { at })`, on a column `{ column }`), and every
 move is also a button or a list in the inspector. Nothing is sent before
-"Save pipeline" (`savePipeline(draftSteps())`); `pipelineChanged` guards
-leaving, switching project and unloading the page. `scripts/ui-smoke.mjs`
-clicks through it on a simulated page against the real server.
+"Save" (`savePipeline(draftSteps())`); `pipelineChanged` guards leaving,
+switching project (`mayDropPipelineChanges` asks in an alert) and unloading
+the page. The editor has a toolbar of its own, and both its panes scroll in
+the room under it. `scripts/ui-smoke.mjs` clicks through it on a simulated
+page against the real server.
 
 ### Harness (`harness.py`, inside the Aider image)
 

@@ -48,6 +48,33 @@ export function activeFilterCount(filters) {
   return Object.keys(DEFAULT_FILTERS).filter((key) => filters[key] !== DEFAULT_FILTERS[key]).length;
 }
 
+// A YYYY-MM-DD day the way the human's own system writes dates: "1 Dec 2026".
+function dayLabel(date) {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/**
+ * The filters in force, each as a few words, for the line under the toolbar
+ * that says why tickets are missing from the board. `formatDay` turns a
+ * YYYY-MM-DD day into text. Nothing in force gives an empty list.
+ */
+export function filterTokens(filters, formatDay = dayLabel) {
+  const tokens = [];
+  const range = (what, from, to) => {
+    if (from && to) tokens.push(`${what} ${formatDay(from)} – ${formatDay(to)}`);
+    else if (from) tokens.push(`${what} from ${formatDay(from)}`);
+    else if (to) tokens.push(`${what} until ${formatDay(to)}`);
+  };
+  if (filters.text.trim()) tokens.push(`“${filters.text.trim()}”`);
+  if (filters.maxPriority !== '') tokens.push(`Priority up to ${filters.maxPriority}`);
+  range('Created', filters.createdFrom, filters.createdTo);
+  range('Updated', filters.updatedFrom, filters.updatedTo);
+  if (filters.archived === 'archived') tokens.push('Archived tickets');
+  if (filters.archived === 'all') tokens.push('Active and archived');
+  return tokens;
+}
+
 /**
  * Translates a drop position on a filtered board into a position in the full
  * column. `columnIds` are all movable tickets of the column in server order,

@@ -1,50 +1,84 @@
+/* BotTheBuilder: the look of the board.
+   Follows Apple's Human Interface Guidelines as of macOS 26: glass for the layer you steer with
+   (the panel at the left, the toolbar, menus, sheets), plain surfaces for the content (columns, tickets, forms).
+   Light and dark come from the system; the accent colour is the one set in System Settings, where the browser
+   tells. Colours, radii and shadows are tokens on :root: use those, not values of your own. */
+
+/* --- Tokens ------------------------------------------------------------------------------------ */
+
 :root {
   color-scheme: light dark;
-  --bg: #f4f5f7;
-  --surface: #ffffff;
-  --column: #e9ebef;
-  --text: #1c2026;
-  --muted: #5d6673;
-  --border: #d3d7de;
-  --accent: #2459d6;
-  --accent-text: #ffffff;
-  --danger: #b3261e;
-  --ok-bg: #e2f3e6;
-  --ok-text: #17592b;
-  --warn-bg: #ffe9c2;
-  --warn-text: #6b3d00;
-  --warn-border: #d98a00;
-  --agent-bg: #e6e4fb;
-  --agent-text: #3a2e9c;
-  --del-bg: #fde3e1;
-  --del-text: #8c1d18;
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.12);
-  --panel-width: 460px;
+
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+
+  --accent: light-dark(#0088ff, #0091ff);
+  --on-accent: #ffffff;
+  --ink: light-dark(#000000, #ffffff);
+
+  /* Text */
+  --label: light-dark(rgb(0 0 0 / 0.86), rgb(255 255 255 / 0.9));
+  --label-2: light-dark(rgb(0 0 0 / 0.56), rgb(255 255 255 / 0.6));
+  --label-3: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.3));
+
+  /* Lines */
+  --separator: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+  --edge: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.55));
+  --field-edge: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.16));
+
+  /* Surfaces of the content layer */
+  --window: light-dark(#f2f2f5, #1a1a1c);
+  --content: light-dark(#ffffff, #2a2a2d);
+  --pane: light-dark(#fafafc, #212123);
+  --field: light-dark(#ffffff, rgb(255 255 255 / 0.06));
+  --well: light-dark(rgb(0 0 0 / 0.035), rgb(255 255 255 / 0.04));
+  --fill: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07));
+  --fill-2: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.13));
+  --control: light-dark(#ffffff, rgb(255 255 255 / 0.13));
+
+  /* Glass: the layer that floats above the content */
+  --glass: light-dark(rgb(255 255 255 / 0.62), rgb(52 52 56 / 0.6));
+  --glass-thick: light-dark(rgb(247 247 249 / 0.88), rgb(38 38 41 / 0.88));
+  --glass-rim: light-dark(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.13));
+  --blur: blur(28px) saturate(1.8);
+
+  --shadow-1: light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.32));
+  --shadow-2: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.48));
+  --shadow-3: light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.62));
+
+  /* System colours */
+  --blue: light-dark(#0088ff, #0091ff);
+  --green: light-dark(#34c759, #30d158);
+  --orange: light-dark(#ff8d28, #ff9230);
+  --red: light-dark(#ff383c, #ff4245);
+  --yellow: light-dark(#ffcc00, #ffd600);
+  --purple: light-dark(#cb30e0, #db34f2);
+  --indigo: light-dark(#6155f5, #6d7cff);
+  --teal: light-dark(#00c3d0, #00d2e0);
+  --pink: light-dark(#ff2d55, #ff375f);
+  --gray: light-dark(#8e8e93, #98989d);
+  --red-text: light-dark(#d70015, #ff6961);
+
+  /* What code and patches are shown on */
+  --add-bg: color-mix(in srgb, var(--green) 16%, transparent);
+  --del-bg: color-mix(in srgb, var(--red) 14%, transparent);
+  --green-text: color-mix(in srgb, var(--green) 52%, var(--ink));
+  --orange-text: color-mix(in srgb, var(--orange) 60%, var(--ink));
+
+  /* The width of the panel at the left is set by app.js on the root element: dragged, or the rail when minimised. */
+  --sidebar-width: 220px;
+  --sidebar-space: calc(var(--sidebar-width) + 8px);
+  --panel-width: 400px;
 }
 
-@media (prefers-color-scheme: dark) {
+/* The accent colour the Mac is set to, where the browser tells. */
+@supports (color: AccentColor) {
   :root {
-    --bg: #15171b;
-    --surface: #22262d;
-    --column: #1b1e24;
-    --text: #e7e9ee;
-    --muted: #9aa3b1;
-    --border: #363c47;
-    --accent: #7ea2ff;
-    --accent-text: #0d1320;
-    --danger: #ff8a80;
-    --ok-bg: #173323;
-    --ok-text: #9fe0b3;
-    --warn-bg: #4a3200;
-    --warn-text: #ffd589;
-    --warn-border: #e0a030;
-    --agent-bg: #2c2a55;
-    --agent-text: #c3bdff;
-    --del-bg: #4a1f1c;
-    --del-text: #ffb4ab;
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+    --accent: AccentColor;
   }
 }
+
+/* --- Base -------------------------------------------------------------------------------------- */
 
 * {
   box-sizing: border-box;
@@ -62,89 +96,52 @@ body {
 body {
   margin: 0;
   display: flex;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  overflow: hidden;
+  /* A breath of the accent colour behind the glass, as a desktop picture shows through a real window. */
+  background:
+    radial-gradient(900px 520px at 0 0, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%),
+    var(--window);
+  color: var(--label);
+  font: 13px/1.4 var(--font);
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--accent);
+  cursor: default;
 }
 
 h1,
 h2,
-h3 {
+h3,
+h4,
+p {
   margin: 0;
-  font-weight: 600;
 }
 
 a {
   color: var(--accent);
+  text-decoration: none;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
+a:hover {
+  text-decoration: underline;
 }
 
-button {
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  cursor: pointer;
+code {
+  font: 12px var(--mono);
 }
 
-button:hover:not(:disabled) {
-  border-color: var(--accent);
+summary {
+  cursor: default;
 }
 
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
-button.danger {
-  color: var(--danger);
-}
-
-button.icon {
-  padding: 0 8px;
-  border: none;
-  background: none;
-  font-size: 22px;
-  line-height: 1;
-}
-
-input,
-select,
-textarea {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-}
-
-input[type='checkbox'] {
-  width: auto;
-}
-
-textarea {
-  resize: vertical;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+svg.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .visually-hidden {
@@ -156,283 +153,1310 @@ textarea {
   white-space: nowrap;
 }
 
-/* --- Top bar --------------------------------------------------------------- */
-
-.topbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
 }
 
+/* --- Buttons ----------------------------------------------------------------------------------- */
 
-.topbar nav {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-left: auto;
+button,
+input,
+select,
+textarea {
+  margin: 0;
+  font: inherit;
+  color: inherit;
 }
 
-
-.offline {
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-/* --- Project switcher (top bar) ---------------------------------------------- */
-
-/* Everything but the project list: the top bar, the filters and the board, one under the other. */
-.page {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* The project list at the left. Its width is set by app.js (--sidebar-width): dragged, or the narrow rail when minimised. */
-.sidebar {
-  position: relative;
-  flex: none;
-  width: var(--sidebar-width, 220px);
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--border);
-  background: var(--surface);
-}
-.sidebar-head,
-.sidebar-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-}
-/* The name of the product, at the top of the panel. Minimised, its mark is what is left of it. */
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 16px;
-  white-space: nowrap;
-}
-.brand-mark {
-  flex: none;
+button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--control);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 1.5px var(--shadow-1);
+  white-space: nowrap;
+  cursor: default;
+}
+
+button:active:not(:disabled) {
+  background: color-mix(in srgb, var(--control) 86%, var(--ink));
+}
+
+button:disabled {
+  opacity: 0.4;
+}
+
+/* The one button a view is about. */
+button.primary {
+  background: var(--accent) linear-gradient(rgb(255 255 255 / 0.16), rgb(255 255 255 / 0));
+  color: var(--on-accent);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 1px 1.5px var(--shadow-1);
+}
+
+button.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+}
+
+button.danger {
+  color: var(--red-text);
+}
+
+/* No bezel: for rows of the panel at the left, and for symbols. */
+button.plain,
+button.icon {
+  background: none;
+  box-shadow: none;
+}
+
+button.plain:hover:not(:disabled),
+button.icon:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+button.plain:active:not(:disabled),
+button.icon:active:not(:disabled) {
+  background: var(--fill-2);
+}
+
+button.icon {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 15px;
-  font-weight: 700;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--label-2);
 }
+
+/* --- Fields ------------------------------------------------------------------------------------ */
+
+input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+select,
+textarea {
+  width: 100%;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--field);
+  box-shadow: inset 0 0 0 1px var(--field-edge);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--label-3);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 0;
+}
+
+textarea {
+  height: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+/* Text that is code: a command, CSV. */
+textarea.code {
+  font: 12px/1.5 var(--mono);
+}
+
+/* A pop-up button: a list to choose one from. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: auto;
+  max-width: 100%;
+  padding: 0 24px 0 9px;
+  background: var(--control)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%238a8a8e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E")
+    no-repeat right 7px center;
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 1.5px var(--shadow-1);
+  text-overflow: ellipsis;
+}
+
+input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+/* A switch: a setting that is on or off. */
+input[type='checkbox'].switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 0.5px var(--field-edge);
+  transition: background 0.18s;
+}
+
+input[type='checkbox'].switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 24px;
+  height: 18px;
+  border-radius: 9px;
+  background: #ffffff;
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 1px 3px rgb(0 0 0 / 0.25);
+  transition: transform 0.18s cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+
+input[type='checkbox'].switch:checked {
+  background: var(--accent);
+}
+
+input[type='checkbox'].switch:checked::before {
+  transform: translateX(10px);
+}
+
+/* A segmented control: a few views of one thing. */
+.segmented {
+  display: flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+
+.segmented button {
+  flex: 1;
+  height: 22px;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--label);
+}
+
+.segmented button[aria-selected='true'] {
+  background: var(--control);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 2px var(--shadow-1);
+  font-weight: 500;
+}
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--control);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 0 var(--shadow-2);
+  font: 12px var(--font);
+}
+
+/* --- Forms: grouped rows, a label at the left and its control at the right ----------------------- */
+
+.group-title {
+  margin: 0 0 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.form-group {
+  margin: 0 0 18px;
+  border: 0;
+  padding: 0;
+  border-radius: 10px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 0.5px var(--separator);
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 38px;
+  padding: 7px 12px;
+}
+
+.form-row + .form-row {
+  border-top: 1px solid var(--separator);
+}
+
+.row-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-label small,
+.caption {
+  display: block;
+  margin-top: 1px;
+  color: var(--label-2);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.form-row > input:not([type='checkbox']),
+.form-row > select {
+  flex: none;
+  width: 190px;
+}
+
+.form-row > input[type='number'] {
+  width: 84px;
+  text-align: right;
+}
+
+.form-row > input.wide {
+  width: 300px;
+}
+
+/* A row whose control needs the whole width: a long text. */
+.form-row.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 12px 11px;
+}
+
+.group-note {
+  margin: -10px 12px 18px;
+  color: var(--label-2);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.hint {
+  color: var(--label-2);
+}
+
+.hint.ok {
+  color: var(--green-text);
+}
+
+.hint.error {
+  color: var(--red-text);
+}
+
+.hint code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--fill);
+  color: var(--label);
+}
+
+.empty {
+  color: var(--label-2);
+}
+
+.form-error {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A field with its name above it: for text that needs the whole width. */
+label.field {
+  display: block;
+  margin-bottom: 12px;
+  font-weight: 500;
+}
+
+label.field > input,
+label.field > select,
+label.field > textarea {
+  display: block;
+  margin-top: 5px;
+  font-weight: 400;
+}
+
+label.field > select {
+  width: 100%;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* A box of its own inside a pane: what a ticket's work changed, how it is delivered. */
+.box {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 0.5px var(--separator);
+}
+
+.box > .hint,
+.box > p {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.box > .actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.box > :last-child {
+  margin-bottom: 0;
+}
+
+/* --- The panel at the left: floats above the board, which scrolls under it ------------------------- */
+
+.sidebar {
+  position: fixed;
+  z-index: 5;
+  top: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), inset 0 1px 0 var(--glass-rim), 0 0 0 0.5px var(--edge), 0 8px 28px var(--shadow-1);
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 10px 0 13px;
+}
+
+.brand {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .brand .sidebar-label {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.brand-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--accent) linear-gradient(155deg, rgb(255 255 255 / 0.32), rgb(255 255 255 / 0) 60%);
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 1px 2px var(--shadow-1);
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .project-list {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
+
 .project-list h2 {
-  margin: 0;
-  padding: 6px 12px;
-  color: var(--muted);
-  font-size: 12px;
+  padding: 8px 18px 4px;
+  color: var(--label-2);
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
-.sidebar-foot {
-  border-top: 1px solid var(--border);
-}
-.sidebar-foot button {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-}
+
 .projects {
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: 0 8px 8px;
+  padding: 0 10px;
   list-style: none;
   overflow-y: auto;
 }
+
 .project {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 8px;
   width: 100%;
-  margin-bottom: 2px;
-  padding: 6px 8px;
-  border: 0;
+  height: 32px;
+  margin-bottom: 1px;
+  padding: 0 8px;
+  border-radius: 8px;
   background: none;
-  color: inherit;
-  font: inherit;
+  box-shadow: none;
   text-align: left;
 }
+
 .project:hover {
-  background: var(--column);
+  background: var(--fill);
 }
+
 .project.current {
-  background: var(--column);
-  box-shadow: inset 3px 0 0 var(--accent);
-  font-weight: 600;
+  background: var(--fill-2);
+  font-weight: 500;
 }
-.project .avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  font-size: 11px;
-}
-.project.missing .avatar {
-  opacity: 0.45;
-}
+
 .project-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
+
 .project-count {
   flex: none;
-  color: var(--muted);
+  color: var(--label-2);
   font-size: 12px;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
-/* Minimised: a rail with the initials of each project and nothing else. */
+
+.project.missing .avatar {
+  opacity: 0.45;
+}
+
+/* New Project and Settings, at the foot of the panel also when there is no project to list yet. */
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: auto;
+  padding: 8px 10px 10px;
+}
+
+.sidebar-foot .plain {
+  flex: 1;
+  justify-content: flex-start;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--label-2);
+  overflow: hidden;
+}
+
+/* Minimised: a rail with the initials of each project. */
 .sidebar.minimised .sidebar-label {
   display: none;
 }
+
 .sidebar.minimised .sidebar-head,
 .sidebar.minimised .sidebar-foot {
-  justify-content: center;
-  padding: 10px 6px;
-}
-.sidebar.minimised .sidebar-head {
   flex-direction: column;
+  height: auto;
+  padding: 13px 0 8px;
 }
+
+.sidebar.minimised .brand {
+  flex: none;
+}
+
 .sidebar.minimised .projects {
-  padding: 0 6px 8px;
+  padding: 0 8px;
 }
+
 .sidebar.minimised .project {
   justify-content: center;
-  padding: 6px 0;
+  height: 40px;
+  padding: 0;
 }
-.sidebar.minimised .sidebar-foot button {
-  padding: 6px 0;
+
+.sidebar.minimised .project .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 11px;
 }
-/* The edge that is dragged to resize the list. */
+
+.sidebar.minimised .sidebar-foot .plain {
+  flex: none;
+  width: 28px;
+  justify-content: center;
+  padding: 0;
+}
+
+/* The edge that is dragged to make the panel wider or narrower. */
 .sidebar-resize {
   position: absolute;
-  top: 0;
-  right: -4px;
-  bottom: 0;
-  z-index: 1;
-  width: 8px;
+  top: 18px;
+  right: -5px;
+  bottom: 18px;
+  width: 10px;
+  border-radius: 5px;
   cursor: col-resize;
   touch-action: none;
 }
+
 .sidebar-resize:hover,
 .sidebar-resize:focus-visible,
 body.resizing-sidebar .sidebar-resize {
-  background: var(--accent);
-  opacity: 0.35;
   outline: none;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
+
 body.resizing-sidebar {
   cursor: col-resize;
   user-select: none;
 }
 
-button {
-  padding: 3px 10px;
+/* Initials on a colour: a project (a rounded square) or an agent (a circle). */
+.avatar {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c, var(--gray)) 86%, #000);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
-/* --- Harness status (top bar) and log dialog -------------------------------- */
+.avatar.agent {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 8.5px;
+}
 
-.harness {
+.hue-0 { --c: var(--blue); }
+.hue-1 { --c: var(--green); }
+.hue-2 { --c: var(--orange); }
+.hue-3 { --c: var(--purple); }
+.hue-4 { --c: var(--red); }
+.hue-5 { --c: var(--teal); }
+.hue-6 { --c: var(--pink); }
+.hue-7 { --c: var(--gray); }
+
+/* --- The page: toolbar, board ------------------------------------------------------------------- */
+
+.page {
+  flex: 1;
+  min-width: 0;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  padding-top: 60px;
+}
+
+/* The toolbar floats across the top of the window. Its trailing part stands above the inspector. */
+.toolbar {
+  position: fixed;
+  z-index: 4;
+  top: 8px;
+  left: 0;
+  right: 0;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  height: 52px;
+  padding-left: calc(var(--sidebar-space) + 20px);
+  pointer-events: none;
 }
 
-.harness label.check {
-  margin: 0;
+.toolbar > * > * {
+  pointer-events: auto;
 }
 
-.harness button {
-  padding: 3px 10px;
+.tb-leading,
+.tb-trailing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
-.harness-state {
+.tb-leading {
+  flex: 1;
+  min-width: 0;
+  padding-right: 14px;
+}
+
+.tb-trailing {
+  flex: none;
+  justify-content: flex-end;
+  width: var(--panel-width);
+  padding: 0 14px 0 12px;
+}
+
+.tb-title {
+  flex: 1;
+  min-width: 80px;
+  line-height: 1.2;
+}
+
+.tb-title h1,
+.tb-title h2 {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-title span {
+  display: block;
+  color: var(--label-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* A group of toolbar items on one piece of glass. */
+.tb-group,
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  border-radius: 18px;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), inset 0 1px 0 var(--glass-rim), 0 0 0 0.5px var(--edge), 0 3px 12px var(--shadow-1);
+}
+
+.tb-group {
+  gap: 2px;
+  padding: 0 4px;
+}
+
+.tb-group button {
+  height: 28px;
+  min-width: 32px;
+  padding: 0 9px;
+  border-radius: 14px;
+  background: none;
+  box-shadow: none;
+}
+
+.tb-group button:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.tb-group button:active:not(:disabled),
+.tb-group button[aria-expanded='true'] {
+  background: var(--fill-2);
+}
+
+/* A toolbar item that is in force: filters that hide tickets. */
+.tb-group button.on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+}
+
+.tb-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--separator);
+}
+
+.search {
+  flex: 1;
+  gap: 6px;
+  max-width: 240px;
+  padding: 0 12px;
+  color: var(--label-2);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--label);
+}
+
+.search input:focus {
+  outline: none;
+}
+
+.search:focus-within {
+  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+button.tb-primary {
+  flex: none;
+  height: 36px;
+  padding: 0 15px 0 11px;
+  border-radius: 18px;
+  background: var(--accent) linear-gradient(rgb(255 255 255 / 0.18), rgb(255 255 255 / 0));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25), 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--on-accent);
   font-weight: 600;
 }
 
-.harness-state.ok {
-  color: var(--ok-text);
+/* With less room, toolbar items keep their symbol and drop their words. */
+@media (max-width: 1240px) {
+  .tb-leading .tb-label {
+    display: none;
+  }
 }
 
-.harness-state.warn {
-  color: var(--warn-text);
+@media (max-width: 1040px) {
+  .tb-trailing {
+    width: auto;
+  }
+
+  .tb-trailing .tb-label {
+    display: none;
+  }
+
+  .toolbar .search {
+    flex: none;
+    width: 150px;
+  }
+
+  .toolbar button.tb-primary {
+    width: 36px;
+    padding: 0;
+  }
+
+  .panel {
+    position: fixed;
+    z-index: 3;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    box-shadow: -12px 0 40px var(--shadow-2);
+  }
 }
 
-.harness-state.error {
-  color: var(--danger);
+/* Something new waits behind a toolbar item: suggestions, or lessons an agent proposed. */
+.tb-group button.has-news {
+  position: relative;
 }
 
-#logs-dialog {
-  width: min(900px, calc(100vw - 32px));
+.tb-group button.has-news::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--glass-rim);
 }
 
-/* --- Attachments of a ticket (panel) ------------------------------------------ */
+/* What the harness is doing, in the toolbar. */
+.harness-state {
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
 
-.attachments-box {
-  margin: 12px 0;
+.harness-state .tb-label {
+  max-width: 250px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.harness-state .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--label-2);
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c, var(--gray));
+}
+
+.harness-state.ok .dot {
+  --c: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 24%, transparent);
+}
+
+.harness-state.warn .dot {
+  --c: var(--orange);
+}
+
+.harness-state.error .dot {
+  --c: var(--red);
+}
+
+.offline {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: color-mix(in srgb, var(--orange) 62%, var(--ink));
+  font-size: 12px;
+}
+
+/* A line under the toolbar: why waiting tickets are not picked up, or which filters are in force. */
+.notice,
+.scope {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 16px 8px calc(var(--sidebar-space) + 20px);
+}
+
+.notice {
+  padding: 7px 7px 7px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--yellow) 18%, var(--content));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--orange) 45%, transparent);
+}
+
+.notice .icon:first-child {
+  color: color-mix(in srgb, var(--orange) 80%, var(--ink));
+}
+
+.notice span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.notice button.icon {
+  width: 24px;
+  height: 24px;
+}
+
+.scope {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  color: var(--label-2);
+  font-size: 12px;
+}
+
+.scope .tokens {
+  display: contents;
+}
+
+.token {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
+}
+
+/* --- Board ------------------------------------------------------------------------------------- */
+
+.board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(204px, 1fr));
+  gap: 10px;
+  /* The columns start beside the panel at the left, and scroll under it. */
+  padding: 4px 16px 8px calc(var(--sidebar-space) + 16px);
+  overflow-x: auto;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 14px;
+  background: var(--well);
+}
+
+/* The column a dragged ticket would land in. */
+.column.drop {
+  background: color-mix(in srgb, var(--accent) 7%, var(--well));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.column > header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 14px 7px;
+}
+
+.column h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.count {
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.column[data-status='Backlog'] .dot { --c: var(--gray); }
+.column[data-status='To Do'] .dot { --c: var(--indigo); }
+.column[data-status='In Progress'] .dot { --c: var(--blue); }
+.column[data-status='Review'] .dot { --c: var(--orange); }
+.column[data-status='Done'] .dot { --c: var(--green); }
+
+.cards {
+  flex: 1;
+  margin: 0;
+  padding: 2px 8px 10px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.card {
+  margin-bottom: 8px;
+  padding: 9px 11px 10px;
+  border-radius: 10px;
+  background: var(--content);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 2px var(--shadow-1);
+}
+
+.card:hover {
+  box-shadow: 0 0 0 0.5px var(--edge), 0 3px 10px var(--shadow-1);
+}
+
+.card.selected {
+  box-shadow: 0 0 0 2.5px var(--accent), 0 3px 10px var(--shadow-1);
+}
+
+.card.dragging {
+  opacity: 0.4;
+}
+
+.card:focus-visible {
+  outline-offset: 2px;
+}
+
+.card.archived {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--label-2);
+}
+
+.card.archived.selected {
+  box-shadow: 0 0 0 2.5px var(--accent);
+}
+
+.card-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.card-id {
+  color: var(--label-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.assignee {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  color: var(--label-2);
+  font-size: 11px;
+}
+
+.assignee-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A word about a ticket, on its colour. */
+.badge {
+  --c: var(--gray);
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--c) 15%, transparent);
+  color: color-mix(in srgb, var(--c) 58%, var(--ink));
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.badge.priority {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.badge.next { --c: var(--accent); }
+.badge.step,
+.badge.claimed { --c: var(--indigo); }
+.badge.merged { --c: var(--green); }
+.badge.blocked,
+.badge.unresolved { --c: var(--orange); }
+.badge.question { --c: var(--red); font-weight: 600; }
+
+.badge.archived {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--label-2);
+}
+
+.drop-marker {
+  height: 3px;
+  margin: 0 2px 8px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Which documents a ticket's work updated: on cards in Review, and in the inspector. */
+.docs {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.docs strong {
+  font-weight: 600;
+}
+
+.docs ul {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.docs p {
+  margin: 2px 0 0;
+}
+
+.docs.ok {
+  background: color-mix(in srgb, var(--green) 13%, transparent);
+  color: var(--green-text);
+}
+
+.docs.skipped {
+  background: color-mix(in srgb, var(--orange) 15%, transparent);
+  color: var(--orange-text);
+}
+
+/* A note with a button in it: a ticket on hold, with Resume. */
+p.docs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+p.docs span {
+  flex: 1;
+}
+
+.docs.none {
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--label-2);
+}
+
+/* --- The inspector: the ticket you chose, beside the board ---------------------------------------- */
+
+.panel {
+  flex: none;
+  width: min(var(--panel-width), 100vw);
+  display: flex;
+  flex-direction: column;
+  padding-top: 60px;
+  border-left: 1px solid var(--separator);
+  background: var(--pane);
+}
+
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 0 18px;
+}
+
+.panel-head h2 {
+  flex: 1;
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.panel-title {
+  flex: none;
+  padding: 0 16px;
+}
+
+.panel-tabs {
+  flex: none;
+  padding: 0 16px 12px;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 16px 16px;
+  overflow-y: auto;
+}
+
+.panel-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--separator);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.panel h3 {
+  margin: 0 0 6px 2px;
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.panel .form-group,
+.panel textarea {
+  margin-bottom: 14px;
+}
+
+.panel .form-row > input:not([type='checkbox']),
+.panel .form-row > select {
+  width: 170px;
+}
+
+.panel .form-row > input[type='number'] {
+  width: 64px;
+}
+
+input.title-field {
+  width: calc(100% + 12px);
+  height: 30px;
+  margin: 0 -6px 10px;
+  padding: 0 6px;
+  background: none;
+  box-shadow: none;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+input.title-field:hover {
+  background: var(--fill);
+}
+
+input.title-field:focus {
+  background: var(--field);
+}
+
+.assignee-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--indigo) 10%, transparent);
+}
+
+.assignee-box .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+
+.assignee-box .assignee {
+  flex: none;
+  max-width: 50%;
+  color: var(--label);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.assignee-name.unassigned {
+  color: var(--label-2);
+  font-weight: 400;
+}
+
+.assignee-status {
+  color: var(--label-2);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions.spread {
+  justify-content: space-between;
+}
+
+/* The tabs of the inspector: how many comments there are, beside the word. */
+.tab-count {
+  margin-left: 4px;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* A ticket waiting for review: what the agent says it did to the documentation, and the box to tick. */
+.review-box .docs {
+  margin: 0 0 8px;
 }
 
 .attachments {
-  margin: 0 0 8px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .attachments li {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) auto;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
-  gap: 2px 10px;
+  gap: 1px 10px;
   align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--separator);
 }
 
 .attachments .thumb {
   grid-row: 1 / span 2;
   display: block;
-  width: 96px;
-  height: 72px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--column);
+  width: 72px;
+  height: 54px;
+  border-radius: 6px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 0.5px var(--separator);
   overflow: hidden;
 }
 
@@ -445,104 +1469,114 @@ button {
 }
 
 .attachments .file-name {
-  font-size: 13px;
+  align-self: end;
   overflow-wrap: anywhere;
 }
 
 .attachments .file-size {
   grid-column: 2;
   grid-row: 2;
-  color: var(--muted);
-  font-size: 12px;
+  align-self: start;
+  color: var(--label-2);
+  font-size: 11px;
 }
 
 .attachments button {
   grid-column: 3;
   grid-row: 1 / span 2;
-  padding: 2px 10px;
 }
 
-.badge.files {
-  background: var(--column);
-  color: var(--muted);
+/* What the model is given of a long conversation. */
+.digest summary {
+  margin-bottom: 8px;
+  color: var(--label-2);
+  font-size: 12px;
 }
 
-/* --- Pipeline timings (dialog) ------------------------------------------------- */
-
-#stats-dialog {
-  width: min(980px, calc(100vw - 32px));
-}
-
-.table-scroll {
-  overflow-x: auto;
-}
-
-.stats {
-  width: 100%;
-  margin: 0 0 12px;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.stats th,
-.stats td {
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--border);
-  text-align: right;
-  white-space: nowrap;
-}
-
-.stats th:first-child {
-  text-align: left;
-  white-space: normal;
-}
-
-.stats thead th {
-  color: var(--muted);
-  font-weight: 600;
-}
-
-/* --- Suggested follow-up tickets (dialog) ------------------------------------- */
-
-#suggestions-dialog {
-  width: min(680px, calc(100vw - 32px));
-}
-
-.suggestions {
-  max-height: 60vh;
-  margin: 0 0 12px;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-
-.suggestions li {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.suggestions p {
-  margin: 4px 0;
+.digest .text {
+  margin-bottom: 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* --- Harness runs of a ticket (panel) ---------------------------------------- */
+.comment.summarised .text {
+  opacity: 0.7;
+}
 
+.comments,
+.activity,
 .runs {
   margin: 0 0 12px;
   padding: 0;
   list-style: none;
-  font-size: 13px;
 }
 
+.comment {
+  margin-bottom: 8px;
+  padding: 8px 11px 9px;
+  border-radius: 12px;
+  background: var(--well);
+}
+
+.comment.from-agent {
+  background: color-mix(in srgb, var(--indigo) 10%, transparent);
+}
+
+.byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.byline strong {
+  flex: 1;
+  font-weight: 600;
+}
+
+.byline .badge {
+  font-weight: 400;
+}
+
+.byline time,
+.activity time {
+  color: var(--label-2);
+  font-weight: 400;
+}
+
+.comment .text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.activity time {
+  flex: none;
+  font-size: 11px;
+}
+
+/* One line per harness container that was started for the ticket. */
 .runs li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 10px;
+  gap: 1px 10px;
   align-items: center;
-  padding: 5px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 12px;
 }
 
 .runs .run-step {
@@ -552,48 +1586,24 @@ button {
 
 .runs .run-meta {
   grid-column: 1;
-  color: var(--muted);
+  color: var(--label-2);
+  font-size: 11px;
 }
 
 .runs li.failed .run-meta {
-  color: var(--danger);
+  color: var(--red-text);
 }
 
 .runs button {
   grid-column: 2;
   grid-row: 1 / span 2;
-  padding: 2px 10px;
-}
-
-/* A ticket on which the agent waits for the human's answer. */
-.badge.question {
-  border: 1px solid var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-weight: 700;
-}
-
-#question-note {
-  margin: 0 0 8px;
-}
-
-/* A ticket that waits for another ticket to be Done. */
-.badge.blocked {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-/* --- A ticket's changes: file list in the panel, diff in a dialog ------------ */
-
-#diff-dialog {
-  width: min(1100px, calc(100vw - 32px));
 }
 
 .changes-files {
   margin: 0 0 8px;
   padding: 0;
   list-style: none;
-  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 11.5px/1.7 var(--mono);
 }
 
 .changes-files li {
@@ -608,9 +1618,330 @@ button {
 
 .changes-files .counts {
   flex: none;
-  color: var(--muted);
+  color: var(--label-2);
 }
 
+.panel .row,
+.popover .row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.panel label.field {
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.panel label.field > input,
+.panel label.field > select,
+.panel label.field > textarea {
+  color: var(--label);
+  font-size: 13px;
+}
+
+/* Tables of numbers: timings, replays. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+.stats {
+  width: 100%;
+  margin: 0 0 12px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats th,
+.stats td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--separator);
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats th:first-child {
+  text-align: left;
+  white-space: normal;
+}
+
+.stats thead th {
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* --- Sheets: what used to be pop-ups ------------------------------------------------------------ */
+
+dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 20px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--glass-thick);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  backdrop-filter: blur(40px) saturate(1.8);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), 0 0 0 0.5px var(--edge), 0 30px 80px var(--shadow-3);
+  color: var(--label);
+  overflow-y: auto;
+}
+
+dialog[open] {
+  animation: sheet-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+dialog::backdrop {
+  background: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.5));
+  animation: fade-in 0.2s;
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+dialog h2 {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+dialog h2 + .hint {
+  margin-bottom: 16px;
+}
+
+dialog h2 + .form-error {
+  margin-top: 10px;
+}
+
+dialog .hint {
+  margin-bottom: 12px;
+}
+
+dialog .docs {
+  margin: 0 0 12px;
+}
+
+dialog label.check {
+  margin-bottom: 12px;
+}
+
+/* The buttons of a sheet: at the bottom right, the one that goes on last. */
+dialog .actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+dialog .actions button {
+  height: 30px;
+  min-width: 78px;
+  padding: 0 16px;
+  border-radius: 15px;
+}
+
+/* An alert: a question that has to be answered before anything else. */
+dialog.alert {
+  width: 300px;
+  padding: 20px 16px 16px;
+}
+
+dialog.alert .brand-mark {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  font-size: 23px;
+}
+
+dialog.alert h2 {
+  font-size: 13px;
+}
+
+dialog.alert p {
+  color: var(--label-2);
+  font-size: 12px;
+}
+
+dialog.alert .actions button {
+  flex: 1;
+}
+
+dialog.alert .actions button.danger {
+  background: color-mix(in srgb, var(--red) 14%, var(--control));
+  font-weight: 600;
+}
+
+/* Settings: one window, a pane per subject. */
+dialog.settings {
+  display: none;
+  width: min(760px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 48px));
+  padding: 0;
+  overflow: hidden;
+}
+
+dialog.settings[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-tabs {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.settings-tabs button {
+  flex-direction: column;
+  gap: 3px;
+  width: 92px;
+  height: 50px;
+  padding: 0;
+  border-radius: 9px;
+  background: none;
+  box-shadow: none;
+  color: var(--label-2);
+  font-size: 11px;
+}
+
+.settings-tabs button .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.settings-tabs button:hover {
+  background: var(--fill);
+}
+
+.settings-tabs button[aria-selected='true'] {
+  background: var(--fill-2);
+  color: var(--accent);
+}
+
+.settings-tabs button[aria-selected='true'] span {
+  color: var(--label);
+  font-weight: 500;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  padding: 20px 28px 6px;
+  overflow-y: auto;
+}
+
+dialog.settings > .actions {
+  flex: none;
+  margin: 0;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--separator);
+}
+
+.settings-body > .form-error {
+  margin-bottom: 16px;
+}
+
+/* A line of fields with their button: a name, a value, Add. */
+.form-row.inline > input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.form-row .row-label code {
+  overflow-wrap: anywhere;
+}
+
+/* Sheets that show much: lists, tables, a log, a diff. */
+#import-dialog,
+#suggestions-dialog,
+#plans-dialog,
+#lessons-dialog {
+  width: min(660px, calc(100vw - 32px));
+}
+
+#logs-dialog {
+  width: min(900px, calc(100vw - 32px));
+}
+
+#stats-dialog {
+  width: min(980px, calc(100vw - 32px));
+}
+
+#diff-dialog {
+  width: min(1100px, calc(100vw - 32px));
+}
+
+#import-dialog textarea {
+  white-space: pre;
+}
+
+.suggestions {
+  max-height: 56vh;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.suggestions li {
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.suggestions strong {
+  font-weight: 600;
+}
+
+.suggestions p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.suggestions .actions {
+  justify-content: flex-start;
+  margin-top: 8px;
+}
+
+dialog .suggestions .actions button {
+  height: 24px;
+  min-width: 0;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+
+.logs {
+  height: min(60vh, 520px);
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--field-edge);
+  font: 11.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  user-select: text;
+  cursor: text;
+}
+
+/* A diff: its lines coloured by what they are, and the notes of the human under the lines they are about. */
 .patch {
   white-space: pre;
   overflow: auto;
@@ -622,13 +1953,11 @@ button {
 }
 
 .patch .add {
-  background: var(--ok-bg);
-  color: var(--ok-text);
+  background: var(--add-bg);
 }
 
 .patch .del {
   background: var(--del-bg);
-  color: var(--del-text);
 }
 
 .patch .hunk {
@@ -640,859 +1969,353 @@ button {
   font-weight: 700;
 }
 
-#settings-dialog {
-  width: min(680px, calc(100vw - 32px));
-}
-
-#pipeline-dialog {
-  width: min(760px, calc(100vw - 32px));
-}
-
-
-
-.step-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.step-head strong {
-  margin-right: auto;
-}
-
-.step-head button {
-  padding: 2px 9px;
-}
-
-.actions.spread {
-  justify-content: space-between;
-  margin-top: 0;
-}
-
-.settings-section {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.settings-section h3 {
-  margin-bottom: 8px;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-.variables {
-  margin: 0 0 8px;
-  padding: 0;
-  list-style: none;
-}
-
-.variables li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 0;
-  overflow-wrap: anywhere;
-}
-
-.variables code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-}
-
-.variables button {
-  padding: 2px 10px;
-}
-
-.variable-form {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  align-items: end;
-  gap: 10px;
-}
-
-.variable-form label {
-  margin: 0;
-}
-
-.logs {
-  height: min(60vh, 520px);
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--column);
-  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  overflow-y: auto;
-}
-
-/* Says why waiting tickets are not being picked up by the harness. */
-.notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  overflow-wrap: anywhere;
-}
-
-.notice span {
-  flex: 1;
-}
-
-/* The "×" that closes the line. */
-.notice button.icon {
-  flex: none;
-  color: inherit;
-}
-
-/* --- Filter bar ------------------------------------------------------------ */
-
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-/* The button that shows and hides the filter bar: marked while filters are in force. */
-#filters-toggle.filtering {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-weight: 600;
-}
-
-.filters label {
-  margin: 0;
-}
-
-.filters input,
-.filters select {
-  display: block;
-  width: auto;
-  padding: 4px 6px;
-  font-size: 13px;
-}
-
-.filters input[type='search'] {
-  width: 180px;
-}
-
-.filters input[type='number'] {
-  width: 90px;
-}
-
-.filter-summary {
-  padding-bottom: 6px;
-  color: var(--muted);
-}
-
-/* --- Board ----------------------------------------------------------------- */
-
-.board {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(210px, 1fr));
-  gap: 12px;
-  padding: 12px 16px 16px;
-  overflow-x: auto;
-}
-
-/* Keep the top bar, filters and board clear of the side panel. */
-body.panel-open {
-  padding-right: min(var(--panel-width), 100vw);
-}
-
-.column {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-radius: 8px;
-  background: var(--column);
-}
-
-.column > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px 6px;
-}
-
-.column h2 {
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-.count {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.cards {
-  flex: 1;
-  margin: 0;
-  padding: 4px 8px 12px;
-  list-style: none;
-  overflow-y: auto;
-}
-
-.card {
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  cursor: grab;
-}
-
-.card:hover,
-.card.selected {
-  border-color: var(--accent);
-}
-
-.card.selected {
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.card.dragging {
-  opacity: 0.4;
-}
-
-.card.archived {
-  border-style: dashed;
-  box-shadow: none;
-  opacity: 0.65;
-  cursor: pointer;
-}
-
-.card-title {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.card-id {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.badge {
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.badge.claimed {
-  border-color: transparent;
-  background: var(--agent-bg);
-  color: var(--agent-text);
-}
-
-/* --- Assignee: the agent whose ticket it is ----------------------------------- */
-
-.assignee {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--agent-text);
-}
-
-.assignee-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.assignee-name.unassigned {
-  color: var(--muted);
-  font-weight: 400;
-}
-
-.avatar {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-/* One colour per agent name; dark enough for white letters in both themes. */
-.avatar.hue-0 { background: #2459d6; }
-.avatar.hue-1 { background: #1f7a4d; }
-.avatar.hue-2 { background: #a04a00; }
-.avatar.hue-3 { background: #7a3db8; }
-.avatar.hue-4 { background: #b3261e; }
-.avatar.hue-5 { background: #0b7285; }
-.avatar.hue-6 { background: #9c3d7a; }
-.avatar.hue-7 { background: #5d6673; }
-
-.assignee-box {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  margin-bottom: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--column);
-}
-
-.assignee-box .assignee {
-  font-size: 14px;
-}
-
-.assignee-box .avatar {
-  width: 26px;
-  height: 26px;
-  font-size: 12px;
-}
-
-.assignee-label {
-  color: var(--muted);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.assignee-status {
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.assignee-box .hint {
-  flex-basis: 100%;
-  margin: 0;
-}
-
-.badge.archived {
-  border-style: dashed;
-  color: var(--muted);
-}
-
-.badge.step {
-  border-color: transparent;
-  background: var(--agent-bg);
-  color: var(--agent-text);
-}
-
-.badge.merged {
-  border-color: transparent;
-  background: var(--ok-bg);
-  color: var(--ok-text);
-}
-
-.badge.unresolved {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-.badge.next {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.drop-marker {
-  height: 3px;
-  margin: 0 0 8px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-
-/* --- Docs checklist (cards in Review, panel, dialog) ------------------------ */
-
-.docs {
-  margin-top: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.docs ul,
-.docs p {
-  margin: 2px 0 0;
-  padding-left: 16px;
-}
-
-.docs p {
-  padding-left: 0;
-}
-
-.docs.ok {
-  background: var(--ok-bg);
-  color: var(--ok-text);
-}
-
-.docs.skipped {
-  border: 1px solid var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-.docs.none {
-  border: 1px dashed var(--border);
-  color: var(--muted);
-}
-
-/* --- Side panel ------------------------------------------------------------- */
-
-.panel {
-  position: fixed;
-  inset: 0 0 0 auto;
-  width: min(var(--panel-width), 100vw);
-  display: flex;
-  flex-direction: column;
-  border-left: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: -4px 0 16px rgb(0 0 0 / 0.15);
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.panel-head h2 {
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-
-.panel-body {
-  flex: 1;
-  padding: 16px;
-  overflow-y: auto;
-}
-
-.panel section {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.panel h3 {
-  margin-bottom: 8px;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-label {
-  display: block;
-  margin-bottom: 12px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-label > input,
-label > select,
-label > textarea {
-  margin-top: 4px;
-  color: var(--text);
-  font-size: 14px;
-}
-
-label > textarea {
-  font-size: 13px;
-}
-
-label.check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 0;
-  color: var(--text);
-  font-size: 14px;
-}
-
-label.check > input {
-  margin: 0;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.actions {
-  display: flex;
-  gap: 8px;
-}
-
-.comments,
-.activity {
-  margin: 0 0 12px;
-  padding: 0;
-  list-style: none;
-}
-
-.comment {
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.comment.from-agent {
-  border-color: transparent;
-  background: var(--agent-bg);
-}
-
-.byline {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-  font-size: 12px;
-}
-
-.byline time,
-.activity time,
-.empty {
-  color: var(--muted);
-}
-
-.comment .text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.activity li {
-  display: grid;
-  grid-template-columns: 9.5em 1fr;
-  gap: 8px;
-  padding: 3px 0;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-#comment-form textarea {
-  margin-bottom: 8px;
-}
-
-/* --- Dialog and toasts ------------------------------------------------------- */
-
-dialog {
-  width: min(480px, calc(100vw - 32px));
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-dialog::backdrop {
-  background: rgb(0 0 0 / 0.45);
-}
-
-dialog h2 {
-  margin-bottom: 12px;
-  font-size: 16px;
-}
-
-dialog .docs {
-  margin: 0 0 12px;
-}
-
-dialog .actions {
-  justify-content: flex-end;
-  margin-top: 16px;
-}
-
-#import-dialog {
-  width: min(680px, calc(100vw - 32px));
-}
-
-#import-dialog textarea {
-  white-space: pre;
-}
-
-.hint {
-  margin: 0 0 12px;
-  color: var(--muted);
-}
-
-.hint.ok {
-  color: var(--ok-text);
-}
-
-.hint.error {
-  color: var(--danger);
-}
-
-.hint code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--column);
-  color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-}
-
-.form-error {
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--danger);
-  border-radius: 6px;
-  color: var(--danger);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.toasts {
-  position: fixed;
-  left: 16px;
-  bottom: 16px;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-width: min(420px, calc(100vw - 32px));
-}
-
-.toast {
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--text);
-  color: var(--bg);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
-}
-
-.toast.error {
-  background: var(--danger);
-  color: var(--surface);
-}
-
-@media (max-width: 700px) {
-  body.panel-open {
-    padding-right: 0;
-  }
-}
-
-/* Groups of related settings inside the settings dialog. */
-fieldset.budgets {
-  border: 1px solid var(--border, #8884);
-  border-radius: 6px;
-  margin: 0.75rem 0;
-  padding: 0.5rem 0.75rem;
-}
-
-fieldset.budgets legend {
-  font-weight: 600;
-  padding: 0 0.25rem;
-}
-
-.checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1rem;
-  margin: 0.25rem 0 0.5rem;
-}
-
-/* The diff viewer while reviewing: lines that take a note, and the notes under them. */
-.patch .notable {
-  cursor: pointer;
-}
-
 .patch .notable:hover,
 .patch .notable:focus {
-  outline: 1px solid var(--accent, #3b82f6);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
 .patch .note {
   display: flex;
-  gap: 0.5rem;
   align-items: center;
-  margin: 0.15rem 0 0.15rem 1.5rem;
-  padding: 0.3rem 0.5rem;
-  border-left: 3px solid var(--accent, #3b82f6);
-  background: var(--panel, #8881);
-  font-family: inherit;
+  gap: 8px;
+  margin: 3px 0 3px 22px;
+  padding: 5px 8px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--fill);
+  font-family: var(--font);
+  font-size: 12px;
   white-space: pre-wrap;
 }
 
 .patch .note .note-text,
 .patch .note input {
   flex: 1;
+  min-width: 0;
 }
 
-/* The ticket dialog: what the model is given of a long conversation. */
-.digest {
-  margin-bottom: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
+dialog .patch .note button {
+  height: 22px;
+  min-width: 0;
+  padding: 0 9px;
   border-radius: 6px;
 }
-.digest .hint {
-  margin: 0 0 6px;
-}
-.digest details {
-  margin-bottom: 8px;
-}
-.digest summary {
-  cursor: pointer;
-  font-size: 12px;
-}
-.digest .text {
-  margin-top: 6px;
-  white-space: pre-wrap;
-  font-size: 13px;
-}
-.comment.summarised .text {
-  opacity: 0.7;
+
+/* A sheet that only asks for one text: the new wording of a lesson. */
+#text-dialog textarea {
+  display: block;
 }
 
-/* --- The pipeline editor: it takes the place of the board while it is open. --------------------------- */
+.shortcuts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 9px 16px;
+  align-items: center;
+  margin: 14px 0 0;
+}
+
+.shortcuts dt {
+  grid-column: 1;
+}
+
+.shortcuts dd {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+}
+
+/* --- Menus and popovers -------------------------------------------------------------------------- */
+
+.menu,
+.popover {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  border-radius: 13px;
+  background: var(--glass-thick);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), 0 0 0 0.5px var(--edge), 0 12px 40px var(--shadow-2);
+  animation: fade-in 0.12s;
+}
+
+.menu {
+  min-width: 210px;
+  padding: 5px;
+  list-style: none;
+}
+
+.menu button {
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: 7px;
+  background: none;
+  box-shadow: none;
+}
+
+/* A menu item that leads to another page is a link, and looks like the others. */
+.menu a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: 7px;
+  color: inherit;
+  cursor: default;
+}
+
+.menu button:hover,
+.menu button:focus-visible,
+.menu a:hover,
+.menu a:focus-visible {
+  outline: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: none;
+}
+
+.menu button.danger:hover,
+.menu button.danger:focus-visible {
+  background: var(--red);
+}
+
+.menu button .icon,
+.menu a .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* How many wait behind a menu item, at its right end. */
+.menu .menu-count {
+  margin-left: auto;
+  padding-left: 12px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.menu hr {
+  height: 1px;
+  margin: 5px 9px;
+  border: 0;
+  background: var(--separator);
+}
+
+.menu-label {
+  padding: 4px 9px 2px;
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.popover {
+  width: 300px;
+  padding: 14px;
+}
+
+.popover h3 {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.popover .form-group {
+  margin-bottom: 12px;
+}
+
+.popover .form-row > input:not([type='checkbox']),
+.popover .form-row > select {
+  width: 136px;
+}
+
+.popover .form-row > input[type='number'] {
+  width: 64px;
+}
+
+.popover > .hint {
+  margin-bottom: 10px;
+  font-size: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.popover > .actions {
+  justify-content: flex-end;
+}
+
+#harness-popover {
+  width: 340px;
+}
+
+/* --- Messages that come and go ------------------------------------------------------------------- */
+
+.toasts {
+  position: fixed;
+  z-index: 60;
+  top: 68px;
+  right: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, calc(100vw - 28px));
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 16px;
+  background: var(--glass-thick);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), 0 0 0 0.5px var(--edge), 0 10px 32px var(--shadow-2);
+  animation: toast-in 0.25s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.toast span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast .icon {
+  margin-top: 1px;
+  color: var(--green);
+}
+
+.toast.error .icon {
+  color: var(--red);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+/* --- The pipeline editor: it takes the place of the board ----------------------------------------- */
+
 body.editing-pipeline .board,
-body.editing-pipeline .filters {
+body.editing-pipeline .page > .toolbar,
+body.editing-pipeline .scope,
+body.editing-pipeline .notice {
   display: none;
 }
+
 .pipeline-view {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px 16px;
+  /* Its inspector reaches the top of the window, under the toolbar. */
+  margin-top: -60px;
 }
-.pipeline-view > .hint,
-.pipeline-view > .form-error {
-  margin: 0;
+
+.pipeline-view .toolbar select {
+  flex: none;
+  height: 28px;
+  max-width: 220px;
+  border-radius: 14px;
+  padding-left: 12px;
 }
-.pipeline-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+
+.pipeline-view .toolbar .tb-title {
+  flex: none;
 }
-.pipeline-bar h2 {
-  font-size: 16px;
-}
-.pipeline-scope {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  white-space: nowrap;
-}
-.pipeline-scope select {
-  width: auto;
-}
-.pipeline-dirty {
-  padding: 2px 8px;
-  border: 1px solid var(--warn-border);
-  border-radius: 999px;
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-size: 12px;
-}
-.pipeline-spacer {
+
+.pipeline-view .toolbar .tb-leading > .spacer {
   flex: 1;
 }
+
+.pipeline-dirty {
+  flex: none;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: color-mix(in srgb, var(--orange) 60%, var(--ink));
+  font-size: 11px;
+  line-height: 20px;
+}
+
 .pipeline-body {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 16px;
 }
+
 .pipeline-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  /* It scrolls in the room under the toolbar, not behind it. */
+  margin-top: 60px;
+  padding: 4px 16px 16px calc(var(--sidebar-space) + 20px);
   overflow-y: auto;
 }
-.pipeline-main > .hint {
-  margin: 0;
-}
-/* The blocks scroll sideways when there are more than fit. */
+
 .pipeline-canvas {
   flex: none;
+  border-radius: 14px;
+  background: var(--well);
   overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--column);
 }
+
 .pipeline-flow {
   position: relative;
   display: flex;
   align-items: center;
   width: max-content;
   min-width: 100%;
-  /* Room above and below the blocks for the arrows that arch over and hang under them. */
-  padding: 84px 24px 96px;
+  padding: 76px 24px 88px;
 }
+
 .pipe-arrows {
   position: absolute;
   top: 0;
   left: 0;
-  pointer-events: none;
   overflow: visible;
+  pointer-events: none;
 }
+
 .pipe-arrow {
   fill: none;
-  stroke: var(--muted);
+  stroke: var(--label-3);
   stroke-width: 1.5;
-  opacity: 0.45;
 }
+
 .pipe-arrow.back {
-  stroke: var(--danger);
+  stroke: var(--red);
   stroke-dasharray: 5 4;
+  opacity: 0.55;
 }
+
 .pipe-arrow.chosen {
-  stroke-width: 2.25;
+  stroke: var(--label-2);
+  stroke-width: 2;
   opacity: 1;
 }
+
+.pipe-arrow.back.chosen {
+  stroke: var(--red);
+}
+
 .pipe-head {
-  fill: var(--muted);
+  fill: var(--label-2);
 }
+
 .pipe-head.back {
-  fill: var(--danger);
+  fill: var(--red);
 }
+
 .pipe-column {
   position: relative;
   z-index: 1;
@@ -1500,215 +2323,468 @@ body.editing-pipeline .filters {
   flex-direction: column;
   gap: 8px;
   padding: 6px;
-  border: 1px dashed transparent;
-  border-radius: 12px;
+  border-radius: 18px;
 }
+
 /* Steps that run side by side stand in one column, framed. */
 .pipe-column.beside {
-  border-color: var(--muted);
-  background: var(--bg);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--separator);
 }
-.pipe-column.drop {
-  border-color: var(--accent);
-  background: var(--agent-bg);
+
+/* A column a dragged step can join, and a gap it can be dropped in for a place of its own. */
+.pipe-column.drop,
+.pipe-gap.drop {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
+
 .pipe-block {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 8px;
-  align-items: baseline;
-  width: 190px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-left: 5px solid var(--muted);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  cursor: grab;
+  grid-template-columns: 26px auto minmax(0, 1fr);
+  gap: 1px 0;
+  align-items: center;
+  width: 184px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 12px;
+  background: var(--content);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 1px 3px var(--shadow-1);
   text-align: left;
 }
-.pipe-block:hover,
-.pipe-block:focus-visible {
-  border-color: var(--accent);
-  outline: none;
+
+.pipe-block:hover {
+  box-shadow: 0 0 0 0.5px var(--edge), 0 4px 14px var(--shadow-1);
 }
-.pipe-block.kind-analyse {
-  border-left-color: #7a3db8;
-}
-.pipe-block.kind-code {
-  border-left-color: #1f7a4d;
-}
-.pipe-block.kind-test {
-  border-left-color: #a04a00;
-}
-.pipe-block.kind-screenshot {
-  border-left-color: #2459d6;
-}
+
 .pipe-block.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent), 0 4px 14px var(--shadow-1);
 }
+
+/* A step that cannot be saved as it is: something is missing, or it sits where it may not. */
 .pipe-block.wrong {
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  background: color-mix(in srgb, var(--yellow) 22%, var(--content));
 }
+
 .pipe-block.dragging {
   opacity: 0.4;
 }
+
 .pipe-number {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
+  margin: 0 4px 0 9px;
+  color: var(--label-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
+
+.pipe-number::after {
+  content: ' ·';
+}
+
+/* What kind of step it is: a symbol on the kind's colour. */
+.pipe-glyph {
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--c) 88%, #000);
+  color: #ffffff;
+}
+
+.kind-analyse { --c: var(--purple); }
+.kind-code { --c: var(--green); }
+.kind-test { --c: var(--orange); }
+.kind-screenshot { --c: var(--blue); }
+
 .pipe-name {
   overflow: hidden;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pipe-kind,
+
 .pipe-detail {
-  grid-column: 2;
+  grid-column: 2 / span 2;
+  margin-left: 9px;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--label-2);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pipe-block.wrong .pipe-kind,
-.pipe-block.wrong .pipe-detail,
-.pipe-block.wrong .pipe-number {
-  color: inherit;
-}
-/* Between two columns: where a step can be added, or dropped to get a place of its own. */
+
 .pipe-gap {
   position: relative;
   z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   align-self: stretch;
-  width: 52px;
-  border-radius: 8px;
+  width: 44px;
 }
-.pipe-gap.drop {
-  background: var(--agent-bg);
-  outline: 2px dashed var(--accent);
-}
-.pipe-add {
+
+button.pipe-add {
+  width: 20px;
+  height: 20px;
   padding: 0;
-  width: 22px;
-  height: 22px;
   border-radius: 50%;
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1;
+  color: var(--label-2);
+  opacity: 0;
+  transition: opacity 0.12s;
 }
-.pipe-add.beside {
+
+.pipe-gap:hover .pipe-add,
+.pipe-column:hover .pipe-add,
+.pipe-add:focus-visible {
+  opacity: 1;
+}
+
+/* Under a column: adds a step that runs side by side with the ones there. */
+button.pipe-add.beside {
+  align-self: center;
   width: auto;
-  height: auto;
-  padding: 2px 8px;
-  border-style: dashed;
-  border-radius: 6px;
-  font-size: 12px;
+  height: 18px;
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: 11px;
 }
+
+/* Where there is no pointer to rest on a gap, the places to add a step are always shown. */
+@media (hover: none) {
+  button.pipe-add {
+    opacity: 1;
+  }
+}
+
 .pipe-end {
   position: relative;
   z-index: 1;
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 13px;
+  background: var(--fill-2);
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
   white-space: nowrap;
 }
-.pipe-end.start {
-  cursor: pointer;
+
+/* "Start" opens what applies to every step. */
+.pipe-end.start:hover {
+  color: var(--label);
 }
-.pipe-end.start:hover,
-.pipe-end.start:focus-visible {
-  border-color: var(--accent);
-  outline: none;
-}
+
 .pipe-end.start.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent);
-  color: var(--text);
+  box-shadow: 0 0 0 2.5px var(--accent);
+  color: var(--label);
 }
-.pipeline-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  margin: 0;
-}
-.legend-line {
-  display: inline-block;
-  width: 28px;
-  margin-right: 4px;
-  border-top: 2px solid var(--muted);
-  vertical-align: middle;
-}
-.legend-line.back {
-  border-top: 2px dashed var(--danger);
-}
+
 .pipeline-problems {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 12px;
 }
+
 .pipeline-problems li {
   margin-bottom: 4px;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
 }
+
 .pipeline-problems .problem {
-  background: var(--del-bg);
-  color: var(--del-text);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red-text);
 }
+
 .pipeline-problems .warning {
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  background: color-mix(in srgb, var(--orange) 15%, transparent);
+  color: var(--orange-text);
 }
-/* The settings of the chosen step, beside the blocks. */
+
+.pipeline-main > .form-error {
+  margin: 0;
+}
+
+.pipeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  font-size: 11px;
+}
+
+.legend-line {
+  display: inline-block;
+  width: 26px;
+  margin-right: 5px;
+  border-top: 2px solid var(--label-2);
+  vertical-align: middle;
+}
+
+.legend-line.back {
+  border-top: 2px dashed var(--red);
+}
+
 .pipeline-inspector {
   flex: none;
-  width: min(380px, 40%);
+  width: var(--panel-width);
+  display: flex;
+  flex-direction: column;
+  /* The pane reaches the top of the window; what is in it scrolls in the room under the toolbar. */
+  padding-top: 60px;
+  border-left: 1px solid var(--separator);
+  background: var(--pane);
+}
+
+.pipeline-inspector-body {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 16px 16px;
   overflow-y: auto;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
 }
+
+.pipeline-inspector .form-row > input:not([type='checkbox']),
+.pipeline-inspector .form-row > select {
+  width: 168px;
+}
+
 .pipeline-inspector h3 {
-  margin-bottom: 10px;
-  font-size: 15px;
+  margin: 0 0 6px 2px;
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
 }
+
+.pipeline-inspector textarea,
+.pipeline-inspector .form-group {
+  margin-bottom: 14px;
+}
+
+/* --- What the system asks for -------------------------------------------------------------------- */
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass: var(--content);
+    --glass-thick: var(--content);
+    --blur: none;
+  }
+
+  dialog {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --glass: var(--content);
+    --glass-thick: var(--content);
+    --label-2: light-dark(rgb(0 0 0 / 0.78), rgb(255 255 255 / 0.82));
+    --separator: light-dark(rgb(0 0 0 / 0.32), rgb(255 255 255 / 0.36));
+    --edge: light-dark(rgb(0 0 0 / 0.45), rgb(255 255 255 / 0.45));
+    --field-edge: light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.5));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* --- Forms, continued: rows whose control takes the whole width ----------------------------------- */
+
+.form-row.stack > input:not([type='checkbox']),
+.form-row.stack > select,
+.form-row.stack > textarea {
+  width: 100%;
+}
+
+.form-row.stack > .row-label {
+  flex: none;
+}
+
+.form-row.stack > .hint,
+.form-row.stack > .form-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.form-row > .actions {
+  flex: none;
+}
+
 .pipeline-inspector h4 {
-  margin: 14px 0 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  margin: 16px 0 6px 2px;
   font-size: 13px;
+  font-weight: 600;
 }
-.pipeline-inspector input[name='model_other'] {
-  margin-top: 6px;
+
+.pipeline-inspector-body > .hint {
+  margin: -6px 2px 14px;
+  font-size: 11px;
+  line-height: 1.4;
 }
-.pipeline-inspector textarea {
-  resize: vertical;
+
+.pipeline-inspector-body > h3 {
+  margin-bottom: 2px;
 }
+
+.pipeline-inspector label.check {
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.pipeline-inspector label.check input {
+  margin-top: 2px;
+}
+
+/* Rows that app.js lists above a row written in the page: stored keys above the fields for a new one. */
+.variables:not(:empty) + .form-row {
+  border-top: 1px solid var(--separator);
+}
+
+.form-row.empty {
+  color: var(--label-2);
+}
+
+/* --- Odds and ends ---------------------------------------------------------------------------------- */
+
+/* A note under a group keeps its distance to the next group also where hints are set closer. */
+.group-note.hint,
+dialog .group-note {
+  margin: -10px 12px 18px;
+}
+
+/* A ticket that is still being written has no tabs: its fields start a little under the title. */
+.panel-tabs[hidden] + .panel-body {
+  padding-top: 8px;
+}
+
+/* The ticket a menu is open for. */
+.card.context {
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent), 0 3px 10px var(--shadow-1);
+}
+
+/* A toolbar group without its first item needs no line after it. */
+.tb-group > [hidden] + .tb-sep {
+  display: none;
+}
+
+input[type='search'] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type='search']::-webkit-search-decoration {
+  display: none;
+}
+
+dialog.alert p {
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.shortcuts dd {
+  align-items: center;
+}
+
+.shortcuts dd .hint {
+  margin: 0 3px;
+  font-size: 11px;
+}
+
+.panel label.field > textarea {
+  margin-bottom: 0;
+}
+
+.panel .attachments-box h3 {
+  margin-top: 14px;
+}
+
+.panel-body section + section {
+  margin-top: 4px;
+}
+
+/* --- Small windows ---------------------------------------------------------------------------------- */
+
 @media (max-width: 900px) {
+  /* The settings of the chosen step go under the blocks, and the two scroll as one. */
   .pipeline-body {
     flex-direction: column;
+    margin-top: 60px;
     overflow-y: auto;
   }
+
   .pipeline-main {
+    flex: none;
+    margin-top: 0;
+    overflow-y: visible;
+  }
+
+  .pipeline-inspector {
+    width: auto;
+    padding: 10px 0 0 calc(var(--sidebar-space) + 4px);
+    border-top: 1px solid var(--separator);
+    border-left: 0;
+  }
+
+  .pipeline-inspector-body {
     flex: none;
     overflow-y: visible;
   }
-  .pipeline-inspector {
-    width: auto;
-    overflow-y: visible;
+
+  .pipeline-view .toolbar .tb-label {
+    display: none;
   }
 }
+
+/* (Under 900px app.js shows the panel at the left as its rail, which leaves the toolbar room.) */
+@media (max-width: 640px) {
+  .tb-title span,
+  .toolbar .search {
+    display: none;
+  }
+
+  .toolbar {
+    padding-left: calc(var(--sidebar-space) + 10px);
+  }
+
+  .tb-leading {
+    gap: 6px;
+    padding-right: 6px;
+  }
+
+  .tb-trailing {
+    padding: 0 8px 0 0;
+  }
+
+  .board {
+    padding-left: calc(var(--sidebar-space) + 8px);
+  }
+
+  dialog.settings .settings-tabs {
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+
+  .settings-tabs button {
+    flex: none;
+    width: 78px;
+  }
+
+  .settings-body {
+    padding: 16px 14px 6px;
+  }
+
+  .form-row {
+    flex-wrap: wrap;
+  }
+}
+

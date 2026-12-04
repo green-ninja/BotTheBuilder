@@ -3,6 +3,105 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-05 · (no ticket id) The look and behaviour of a macOS app: toolbar, inspector, sheets, menus and shortcuts (1.38.0)
+
+Requested directly by the human, so there is no ticket id: "Now I want us to
+think big and do a proper overhaul of design. I want you to apply Apple
+Design Guidelines so the solution we're building gets the Apple macOS native
+feel to it." Asked before work began, the human chose: the look of macOS 26
+(Liquid Glass); the look and the behaviour, not the look alone; all four
+patterns offered (toolbar and sidebar, sheets and tabbed Settings, the ticket
+as an inspector, menus and shortcuts); a mock-up to approve first; the accent
+colour of their Mac; single keys as shortcuts; and everything delivered at
+once. The mock-up was approved with one remark ("it seems the drag and drop
+of tickets between lane got lost?": the mock-up had none, the board never
+lost it), and the page was then rebuilt in its style.
+
+What changed:
+
+- **The look.** A new stylesheet built on tokens: text, surfaces, glass,
+  shadows and Apple's system colours, each for light and dark, which follow
+  the system. The accent colour is the one set in System Settings where the
+  browser tells (Safari does; Chrome uses its own blue). Glass is used for
+  what floats (the panel at the left, the toolbar, menus, popovers, sheets,
+  messages), plain surfaces for content. The system's "Reduce transparency",
+  "Increase contrast" and "Reduce motion" are respected. The text is the
+  system font at 13 points. Symbols are drawn for the page. Buttons, menus
+  and titles are in Title Case, and the page says "ticket" where it said
+  "item".
+- **Toolbar and panel.** The panel at the left floats, and the board scrolls
+  under it; "New Project" and Settings (a gear) are at its foot. The top bar
+  became a toolbar: the project on screen and its number of tickets; the
+  harness as a dot and a few words, with the rest in a popover (details, the
+  tickets in hand, "Start automatically") and Start or Stop and Log beside
+  it; Pipeline, Filters and More; the search field and "New Ticket".
+  Suggestions, Lessons, Plan Tickets, Import CSV, the API documentation and
+  the list of shortcuts are in the More menu, which carries a dot when
+  suggestions or proposed lessons wait.
+- **Filters.** The search field is always in the toolbar; the other filters
+  are in a popover. Filters in force are named in a line under the toolbar
+  and mark the Filters button. The bar that could be hidden, and the
+  preference for it, are gone.
+- **The ticket as an inspector.** A ticket opens beside the board, which
+  makes room for it, with its title above four tabs: Details, Work (changes,
+  delivery, harness runs, replay), Comments (with their number) and
+  Activity. Delete, Archive and Save are at its foot; a ticket in Review also
+  has Reject and Approve there, and Approve is then the marked button (it
+  asks for the docs to be checked unless the box in Details is ticked). A
+  ticket with an open question or on hold opens on its comments.
+- **Sheets and Settings.** Pop-ups became sheets. Settings is one window
+  with seven panes (General, Models, Budgets, GitHub, Notifications, Long
+  Tickets, This Project) and one Save for all of them, which closes it;
+  after a new address of a model server it stays open on Models to show
+  what was found. API keys and the import of GitHub issues still act at
+  once.
+- **Alerts.** Every question that was a box of the browser is an alert of
+  the page: deleting a ticket, removing an attachment, resetting or removing
+  a pipeline, dropping unsaved changes to a pipeline, sending a ticket back
+  after a merge conflict. Cancel stands first; for what cannot be undone the
+  action is marked and the Return key presses Cancel. Rewording a lesson is
+  a small sheet.
+- **Menus.** A right-click on a ticket (or the menu key) offers Open, Move
+  To with the five columns, Archive and Delete. An archived ticket's menu
+  has no columns.
+- **Shortcuts.** N new ticket; / or Command-F search; arrows between
+  tickets and Return to open; Command-S saves the ticket or the pipeline;
+  Command-Return sends a comment; P the pipeline editor; comma Settings;
+  [ the project list; Escape closes the menu or the ticket; ? lists them
+  (Control in place of Command elsewhere than on a Mac). Single keys do
+  nothing while a field has the cursor or a sheet is open.
+- **Dragging.** As before, and the column a ticket would land in is now lit
+  while it is dragged.
+- **The pipeline editor** has a toolbar of its own (Board, the number of
+  steps and stages, whose steps these are, "Edited", Timings, Reset, Save),
+  blocks with a symbol for the kind of step, and its settings in grouped
+  forms.
+- **Fixed on the way.** "Plan Tickets" (formerly "Plan tickets") stayed
+  hidden after loading the page until something about the projects changed,
+  because whether there is a harness was not yet known when the list was
+  first drawn. It is now shown as soon as that is known. Opening another
+  ticket, or another tab, starts at its top.
+- In windows under 900 pixels wide the panel at the left is shown as its
+  rail (it was 700), so that the toolbar has room.
+
+How it was checked: the tests (106) and the click-through check on a
+simulated page (106 checks, now also the board, its menus and popovers, the
+inspector, the shortcuts and Settings). With the human's permission the page
+was also photographed in light and dark in a headless Chromium, on a
+throwaway copy of the server with made-up tickets and no network. Not seen:
+the page in Safari or on a Mac's own fonts (the test browser has neither San
+Francisco nor its weights), the accent colour following System Settings, and
+the views the test copy had no data for (a diff with notes, attachments with
+pictures, the table of replays, lists of suggestions and plans, harness
+runs).
+
+Files: `public/index.html`, `public/style.css`, `public/app.js`,
+`public/filters.js` (`filterTokens`), new `public/floating.js` and
+`public/shortcuts.js`, `scripts/ui-smoke.mjs`, `test/server.test.js`,
+`README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+`docs/CONVENTIONS.md`, `docs/CODEMAP.md`, `package.json`,
+`package-lock.json`, `openapi.json`.
+
 ## 2026-12-04 · (no ticket id) A visual Pipeline editor, steps side by side, and paths that depend on the outcome (1.37.0)
 
 Requested directly by the human, so there is no ticket id: "The Pipeline

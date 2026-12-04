@@ -9,277 +9,420 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- The symbols. Drawn for this page: Apple's own symbols may not be used on a web page. app.js puts one on a
+       button with icon('name'), which refers to the symbol "i-name" here. -->
+  <svg width="0" height="0" class="visually-hidden" aria-hidden="true">
+    <symbol id="i-sidebar" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5"/><path d="M6 3v10"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 16 16"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/></symbol>
+    <symbol id="i-more" viewBox="0 0 16 16"><g fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></g></symbol>
+    <symbol id="i-play" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5 3.4v9.2c0 .5.5.8.9.5l7.3-4.6c.4-.2.4-.8 0-1L5.9 2.9c-.4-.3-.9 0-.9.5z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-log" viewBox="0 0 16 16"><rect x="3" y="1.75" width="10" height="12.5" rx="2"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></symbol>
+    <symbol id="i-pipeline" viewBox="0 0 16 16"><rect x="1.5" y="5.75" width="4" height="4.5" rx="1.2"/><rect x="10.5" y="2" width="4" height="4.5" rx="1.2"/><rect x="10.5" y="9.5" width="4" height="4.5" rx="1.2"/><path d="M5.5 8H8M8 4.25h2.5M8 11.75h2.5M8 4.25v7.5"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" stroke-width="2.1" stroke-dasharray="2.2 2.2" stroke-linecap="butt"/><circle cx="8" cy="8" r="4.2"/><circle cx="8" cy="8" r="1.6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+    <symbol id="i-none" viewBox="0 0 16 16"></symbol>
+    <symbol id="i-warning" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3c0-.3.2-.5.5-.5h2c.3 0 .5.2.5.5v1.5M4.5 4.5l.6 8c0 .5.5.9 1 .9h3.8c.5 0 1-.4 1-.9l.6-8"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6c0 .6.4 1 1 1h8c.6 0 1-.4 1-1V6M6.5 9h3"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 16 16"><path d="M6.5 13.5h3M8 2.5a4 4 0 0 0-2.5 7.1c.4.4.5.9.5 1.4h4c0-.5.1-1 .5-1.4A4 4 0 0 0 8 2.5z"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 16 16"><path d="m7 2.5 1.3 3.2L11.5 7 8.3 8.3 7 11.5 5.7 8.3 2.5 7l3.2-1.3zM12.5 10.5v3M11 12h3"/></symbol>
+    <symbol id="i-list" viewBox="0 0 16 16"><path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5M2.75 4.5h.1M2.75 8h.1M2.75 11.5h.1"/></symbol>
+    <symbol id="i-import" viewBox="0 0 16 16"><path d="M8 2.5v7M5.25 7 8 9.75 10.75 7M3 11v1.5c0 .6.4 1 1 1h8c.6 0 1-.4 1-1V11"/></symbol>
+    <symbol id="i-book" viewBox="0 0 16 16"><path d="M8 4.2C6.8 3.3 5 3 3 3v9c2 0 3.8.3 5 1.2 1.2-.9 3-1.2 5-1.2V3c-2 0-3.8.3-5 1.2zM8 4.2v9"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="2"/><path d="M4.25 6.75h.1M6.75 6.75h.1M9.25 6.75h.1M11.75 6.75h.1M5 9.5h6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.5"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 16 16"><path d="M3.6 9.2A4.5 4.5 0 1 0 4.8 4.8L3 6.5M3 3.5v3h3"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 16 16"><path d="m10.5 5.5-4.3 4.3a1.25 1.25 0 0 0 1.8 1.8l4.6-4.6a2.5 2.5 0 0 0-3.6-3.6L4.2 8.3a3.75 3.75 0 0 0 5.3 5.3l3.5-3.5"/></symbol>
+    <symbol id="i-report" viewBox="0 0 16 16"><path d="M4.5 2h5l3 3v8c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1zM9.5 2v3h3M6 8.5h4M6 11h4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 16 16"><path d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3M9 3.5l-2 9"/></symbol>
+    <symbol id="i-test" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="m5.5 8.2 1.8 1.8 3.2-3.8"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 16 16"><path d="M2 6c0-.8.7-1.5 1.5-1.5h1.3l.9-1.5h4.6l.9 1.5h1.3c.8 0 1.5.7 1.5 1.5v5.5c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><circle cx="8" cy="8.5" r="2.25"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3zM6.75 13.75a1.25 1.25 0 0 0 2.5 0"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-7 1.5-7 4"/></symbol>
+    <symbol id="i-money" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M9.7 6.4c-.3-.6-.9-.9-1.7-.9-1 0-1.8.5-1.8 1.3 0 1.7 3.6.7 3.6 2.5 0 .8-.8 1.3-1.8 1.3-.8 0-1.5-.4-1.8-1M8 4.5v7"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/><rect x="6.5" y="6.5" width="3" height="3" rx=".5"/><path d="M6.5 2v2M9.5 2v2M6.5 12v2M9.5 12v2M2 6.5h2M2 9.5h2M12 6.5h2M12 9.5h2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 5c0-.8.7-1.5 1.5-1.5h2.6l1.4 1.5h5c.8 0 1.5.7 1.5 1.5v5c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M11.5 9.5v2.5c0 .6-.4 1-1 1H4c-.6 0-1-.4-1-1V5.5c0-.6.4-1 1-1h2.5"/></symbol>
+  </svg>
+
   <aside id="sidebar" class="sidebar" aria-label="BotTheBuilder and its projects">
     <div class="sidebar-head">
       <h1 class="brand" aria-label="BotTheBuilder" title="BotTheBuilder"><span class="brand-mark" aria-hidden="true">B</span><span class="sidebar-label">BotTheBuilder</span></h1>
-      <button type="button" id="sidebar-toggle" class="icon" aria-controls="sidebar" aria-expanded="true"></button>
+      <button type="button" id="sidebar-toggle" class="icon" aria-controls="sidebar" aria-expanded="true"><svg class="icon"><use href="#i-sidebar"/></svg></button>
     </div>
     <div id="project-list" class="project-list" hidden>
       <h2 class="sidebar-label">Projects</h2>
       <ul id="projects" class="projects"></ul>
-      <div class="sidebar-foot">
-        <button type="button" id="new-project" title="Create a new project folder" aria-label="New project"><span aria-hidden="true">+</span><span class="sidebar-label"> New project</span></button>
-      </div>
+    </div>
+    <div class="sidebar-foot">
+      <button type="button" id="new-project" class="plain" title="Create a new project folder" aria-label="New project" hidden><svg class="icon"><use href="#i-plus"/></svg><span class="sidebar-label">New Project</span></button>
+      <button type="button" id="harness-settings" class="icon" title="Settings (,)" aria-label="Settings" hidden><svg class="icon"><use href="#i-gear"/></svg></button>
     </div>
     <div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Width of the project list" tabindex="0" title="Drag to make the project list wider or narrower. Drag far to the left to minimise it."></div>
   </aside>
 
   <div class="page">
-  <header class="topbar">
-    <span id="offline" class="offline" hidden>Server unreachable, retrying…</span>
-    <div id="harness" class="harness" hidden>
-      <span id="harness-state" class="harness-state" role="status"></span>
-      <label class="check" title="Start the harness automatically whenever To Do has tickets"><input type="checkbox" id="harness-auto"> Auto-start</label>
-      <button type="button" id="harness-start">Start</button>
-      <button type="button" id="harness-stop">Stop</button>
-      <button type="button" id="harness-logs">Log</button>
-      <button type="button" id="harness-pipeline">Pipeline</button>
-      <button type="button" id="harness-settings">Settings</button>
-    </div>
-    <nav>
-      <a href="/docs">API docs</a>
-      <button type="button" id="filters-toggle" aria-controls="filters" aria-expanded="true">Filters</button>
-      <button type="button" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden>Suggestions</button>
- <button type="button" id="lessons-open" title="What this project has learned from rejected work: rules the model is given at every step">Lessons</button>
-      <button type="button" id="plans-open" title="Describe a goal and have the agent propose the tickets for it" hidden>Plan tickets</button>
-      <button type="button" id="import-items">Import CSV</button>
-      <button type="button" id="new-item" class="primary">New item</button>
-    </nav>
-  </header>
-
-  <div id="harness-notice" class="notice" role="status" hidden>
-    <span id="harness-notice-text"></span>
-    <button type="button" id="harness-notice-close" class="icon" aria-label="Close this message" title="Close this message. It only hides the message: a harness that has stopped stays stopped until you press Start.">&times;</button>
-  </div>
-
-  <form id="filters" class="filters" aria-label="Filter tickets">
-    <label>Search
-      <input type="search" name="text" placeholder="Words, #id or agent" autocomplete="off">
-    </label>
-    <label>Created from
-      <input type="date" name="createdFrom">
-    </label>
-    <label>Created to
-      <input type="date" name="createdTo">
-    </label>
-    <label>Updated from
-      <input type="date" name="updatedFrom">
-    </label>
-    <label>Updated to
-      <input type="date" name="updatedTo">
-    </label>
-    <label>Priority up to
-      <input type="number" name="maxPriority" min="0" step="1" placeholder="any">
-    </label>
-    <label>Show
-      <select name="archived">
-        <option value="active">Active tickets</option>
-        <option value="archived">Archived tickets</option>
-        <option value="all">Active and archived</option>
-      </select>
-    </label>
-    <button type="button" id="clear-filters" disabled>Clear filters</button>
-    <span id="filter-summary" class="filter-summary" role="status"></span>
-  </form>
-
-  <main id="board" class="board" aria-label="Kanban board"></main>
-
-  <section id="pipeline-view" class="pipeline-view" aria-label="Pipeline editor" hidden>
-    <header class="pipeline-bar">
-      <button type="button" id="pipeline-close" title="Back to the board">&larr; Board</button>
-      <h2>Pipeline</h2>
-      <label id="pipeline-scope-field" class="pipeline-scope">These steps are for
-        <select id="pipeline-scope" name="scope">
-          <option value="shared">All projects</option>
-          <option value="project">Only this project</option>
-        </select>
-      </label>
-      <span id="pipeline-dirty" class="pipeline-dirty" role="status" hidden>Changes not saved</span>
-      <span class="pipeline-spacer"></span>
-      <button type="button" id="pipeline-stats" title="How long each step has taken so far, and how its runs ended">Timings</button>
-      <button type="button" id="pipeline-reset">Reset to the default steps</button>
-      <button type="button" id="pipeline-unset" hidden>Use the shared pipeline for this project again</button>
-      <button type="button" id="pipeline-save" class="primary">Save pipeline</button>
-    </header>
-    <p id="pipeline-scope-hint" class="hint"></p>
-    <p id="pipeline-error" class="form-error" role="alert" hidden></p>
-    <div class="pipeline-body">
-      <div class="pipeline-main">
-        <p class="hint">Every ticket goes through these steps from left to right. Click a step to change it. Drag it
-          to another place, or onto another step to have the two run side by side. Each step runs in its own fresh
-          harness with no memory of the others: what a step produces is posted on the ticket, and that is all the
-          next step knows.</p>
-        <div id="pipeline-canvas" class="pipeline-canvas">
-          <div id="pipeline-flow" class="pipeline-flow"></div>
+    <header id="toolbar" class="toolbar">
+      <div class="tb-leading">
+        <div class="tb-title">
+          <h2 id="board-title">Board</h2>
+          <span id="board-count"></span>
         </div>
-        <p class="pipeline-legend hint">
-          <span class="legend-line done"></span> where the ticket goes when a step is satisfied
-          <span class="legend-line back"></span> where it goes when a step is not satisfied
-          <span class="legend-note">Faint lines are what happens anyway; strong ones are what you chose.</span>
-        </p>
-        <ul id="pipeline-problems" class="pipeline-problems"></ul>
+        <span id="offline" class="offline" hidden><svg class="icon"><use href="#i-warning"/></svg>Server unreachable, retrying…</span>
+        <div id="harness" class="tb-group" role="group" aria-label="Harness" hidden>
+          <button type="button" id="harness-state" class="harness-state" aria-haspopup="dialog" aria-controls="harness-popover" aria-expanded="false"><span class="dot"></span><span id="harness-label" class="tb-label" role="status">Checking…</span><svg class="icon"><use href="#i-down"/></svg></button>
+          <span class="tb-sep"></span>
+          <button type="button" id="harness-start" title="Start the harness" aria-label="Start the harness"><svg class="icon"><use href="#i-play"/></svg></button>
+          <button type="button" id="harness-stop" title="Stop the harness" aria-label="Stop the harness" hidden><svg class="icon"><use href="#i-stop"/></svg></button>
+          <button type="button" id="harness-logs" title="Show the log of the harness" aria-label="Log of the harness"><svg class="icon"><use href="#i-log"/></svg></button>
+        </div>
+        <div class="tb-group" role="group" aria-label="View">
+          <button type="button" id="harness-pipeline" title="Pipeline: the steps every ticket goes through (P)" hidden><svg class="icon"><use href="#i-pipeline"/></svg><span class="tb-label">Pipeline</span></button>
+          <span class="tb-sep"></span>
+          <button type="button" id="filters-toggle" title="Filters" aria-label="Filters" aria-haspopup="dialog" aria-controls="filters" aria-expanded="false"><svg class="icon"><use href="#i-filter"/></svg></button>
+          <button type="button" id="more-open" title="More" aria-label="More" aria-haspopup="menu" aria-controls="more-menu" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
+        </div>
       </div>
-      <aside id="pipeline-inspector" class="pipeline-inspector" aria-label="Settings of the chosen step"></aside>
+      <div class="tb-trailing">
+        <label class="search" title="Search (/)">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <input type="search" id="search" name="text" form="filters" placeholder="Search" autocomplete="off" aria-label="Search tickets: words, #id or agent">
+        </label>
+        <button type="button" id="new-item" class="tb-primary" title="New ticket (N)"><svg class="icon"><use href="#i-plus"/></svg><span class="tb-label">New Ticket</span></button>
+      </div>
+    </header>
+
+    <div id="harness-notice" class="notice" role="status" hidden>
+      <svg class="icon"><use href="#i-warning"/></svg>
+      <span id="harness-notice-text"></span>
+      <button type="button" id="harness-notice-close" class="icon" aria-label="Close this message" title="Close this message. It only hides the message: a harness that has stopped stays stopped until you press Start."><svg class="icon"><use href="#i-close"/></svg></button>
     </div>
-  </section>
+
+    <div id="scope" class="scope" role="status" hidden>
+      <span id="filter-summary" class="filter-summary"></span>
+      <span id="filter-tokens" class="tokens"></span>
+      <button type="button" id="scope-clear" class="plain">Clear Filters</button>
+    </div>
+
+    <main id="board" class="board" aria-label="Kanban board"></main>
+
+    <section id="pipeline-view" class="pipeline-view" aria-label="Pipeline editor" hidden>
+      <header class="toolbar">
+        <div class="tb-leading">
+          <div class="tb-group"><button type="button" id="pipeline-close" title="Back to the board (P)"><svg class="icon"><use href="#i-back"/></svg>Board</button></div>
+          <div class="tb-title">
+            <h2>Pipeline</h2>
+            <span id="pipeline-summary"></span>
+          </div>
+          <label id="pipeline-scope-field" class="pipeline-scope"><span class="visually-hidden">These steps are for</span>
+            <select id="pipeline-scope" name="scope" title="Whose steps these are">
+              <option value="shared">All Projects</option>
+              <option value="project">Only this project</option>
+            </select>
+          </label>
+          <span id="pipeline-dirty" class="pipeline-dirty" role="status" hidden>Edited</span>
+          <span class="spacer"></span>
+        </div>
+        <div class="tb-trailing">
+          <div class="tb-group">
+            <button type="button" id="pipeline-stats" title="How long each step has taken so far, and how its runs ended"><svg class="icon"><use href="#i-clock"/></svg><span class="tb-label">Timings</span></button>
+            <button type="button" id="pipeline-reset" title="Reset to the default steps"><svg class="icon"><use href="#i-reset"/></svg><span class="tb-label">Reset</span></button>
+            <button type="button" id="pipeline-unset" title="Use the shared pipeline for this project again" hidden><svg class="icon"><use href="#i-reset"/></svg><span class="tb-label">Use Shared</span></button>
+          </div>
+          <button type="button" id="pipeline-save" class="tb-primary" title="Save the pipeline"><svg class="icon"><use href="#i-check"/></svg><span class="tb-label">Save</span></button>
+        </div>
+      </header>
+      <div class="pipeline-body">
+        <div class="pipeline-main">
+          <p id="pipeline-error" class="form-error" role="alert" hidden></p>
+          <div id="pipeline-canvas" class="pipeline-canvas">
+            <div id="pipeline-flow" class="pipeline-flow"></div>
+          </div>
+          <ul id="pipeline-problems" class="pipeline-problems"></ul>
+          <p class="pipeline-legend hint">
+            <span><span class="legend-line done"></span>where the ticket goes when a step is satisfied</span>
+            <span><span class="legend-line back"></span>where it goes when a step is not satisfied</span>
+            <span class="legend-note">Faint lines are what happens anyway; strong ones are what you chose.</span>
+          </p>
+          <p id="pipeline-scope-hint" class="hint"></p>
+          <p class="hint">Every ticket goes through these steps from left to right. Click a step to change it. Drag it
+            to another place, or onto another step to have the two run side by side. Each step runs in its own fresh
+            harness with no memory of the others: what a step produces is posted on the ticket, and that is all the
+            next step knows.</p>
+        </div>
+        <aside class="pipeline-inspector" aria-label="Settings of the chosen step"><div id="pipeline-inspector" class="pipeline-inspector-body"></div></aside>
+      </div>
+    </section>
   </div>
 
-  <aside id="panel" class="panel" aria-label="Item details" hidden>
+  <!-- The inspector: the ticket you chose, beside the board. -->
+  <aside id="panel" class="panel" aria-label="Ticket" hidden>
     <header class="panel-head">
-      <h2 id="panel-heading">Item</h2>
-      <button type="button" id="panel-close" class="icon" aria-label="Close panel">&times;</button>
+      <h2 id="panel-heading">Ticket</h2>
+      <button type="button" id="panel-close" class="icon" title="Close the ticket (Esc)" aria-label="Close the ticket"><svg class="icon"><use href="#i-close"/></svg></button>
     </header>
-    <div class="panel-body">
-      <div id="assignee-box" class="assignee-box" hidden>
-        <span class="assignee-label">Assignee</span>
-        <span id="assignee" class="assignee"></span>
-        <span id="assignee-status" class="assignee-status"></span>
-        <p id="assignee-history" class="hint" hidden></p>
+    <div class="panel-title">
+      <input name="title" form="item-form" class="title-field" required maxlength="200" autocomplete="off" placeholder="Title" aria-label="Title">
+    </div>
+    <div id="panel-tabs" class="panel-tabs">
+      <div class="segmented" role="tablist" aria-label="Parts of the ticket">
+        <button type="button" role="tab" aria-selected="true" data-pane="details">Details</button>
+        <button type="button" role="tab" aria-selected="false" data-pane="work">Work</button>
+        <button type="button" role="tab" aria-selected="false" data-pane="comments">Comments<span id="comments-count" class="tab-count"></span></button>
+        <button type="button" role="tab" aria-selected="false" data-pane="activity">Activity</button>
       </div>
-      <form id="item-form">
-        <label>Title
-          <input name="title" required maxlength="200" autocomplete="off">
-        </label>
-        <label id="project-field">Project
-          <select name="project"></select>
-        </label>
-        <div class="row">
-          <label>Priority (lower = sooner)
-            <input name="priority" type="number" min="0" step="1" required>
-          </label>
-          <label id="status-field">Status
-            <select name="status"></select>
-          </label>
+    </div>
+    <div class="panel-body">
+      <div data-pane="details">
+        <div id="assignee-box" class="assignee-box" hidden>
+          <span id="assignee" class="assignee"></span>
+          <span id="assignee-status" class="assignee-status"></span>
         </div>
-        <label>Blocked by (ticket numbers; the agent waits until those are Done)
-          <input name="blocked_by" placeholder="for example 3, 5" autocomplete="off" spellcheck="false" pattern="[\s,#0-9]*">
-        </label>
-        <p id="blocked-status" class="hint" hidden></p>
-        <label>Description (markdown)
-          <textarea name="description" rows="6"></textarea>
-        </label>
-        <label>Acceptance criteria (markdown)
-          <textarea name="acceptance_criteria" rows="5"></textarea>
-        </label>
-        <section id="attachments-box" class="attachments-box">
-          <h3>Attachments</h3>
-          <ul id="attachments" class="attachments"></ul>
-          <p id="attachments-hint" class="hint">Images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM). You can also
-            paste a screenshot or drop files here. Images are shown to a model that can see; videos are for you.</p>
-          <div class="actions">
-            <button type="button" id="attach-add">Add images or videos…</button>
-            <input type="file" id="attach-input" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime" multiple hidden>
+        <section id="review-box" class="box review-box" hidden>
+          <div id="review-docs"></div>
+          <label class="check"><input type="checkbox" id="docs-checked"> Docs checked</label>
+        </section>
+        <form id="item-form">
+          <div class="form-group">
+            <label id="status-field" class="form-row"><span class="row-label">Status</span>
+              <select name="status"></select>
+            </label>
+            <label class="form-row"><span class="row-label">Priority<small>Lower is sooner</small></span>
+              <input name="priority" type="number" min="0" step="1" required>
+            </label>
+            <label id="project-field" class="form-row"><span class="row-label">Project</span>
+              <select name="project"></select>
+            </label>
+            <label class="form-row"><span class="row-label">Blocked by<small>Ticket numbers. The agent waits until those are Done.</small></span>
+              <input name="blocked_by" placeholder="3, 5" autocomplete="off" spellcheck="false" pattern="[\s,#0-9]*">
+            </label>
+          </div>
+          <p id="blocked-status" class="group-note" hidden></p>
+          <label class="field">Description (Markdown)
+            <textarea name="description" rows="6"></textarea>
+          </label>
+          <label class="field">Acceptance Criteria (Markdown)
+            <textarea name="acceptance_criteria" rows="5"></textarea>
+          </label>
+          <section id="attachments-box" class="attachments-box">
+            <h3>Attachments</h3>
+            <div class="form-group">
+              <ul id="attachments" class="attachments"></ul>
+              <div class="form-row">
+                <span id="attachments-hint" class="row-label hint">Images and videos. You can also paste a screenshot or drop files here.<small>PNG, JPEG, GIF, WebP; MP4, MOV, WebM. Images are shown to a model that can see; videos are for you.</small></span>
+                <button type="button" id="attach-add"><svg class="icon"><use href="#i-clip"/></svg><span id="attach-add-label">Add…</span></button>
+                <input type="file" id="attach-input" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime" multiple hidden>
+              </div>
+            </div>
+          </section>
+        </form>
+      </div>
+
+      <div data-pane="work" hidden>
+        <p id="work-empty" class="hint">Nothing yet. What an agent changes for this ticket, how the work is delivered and every run of the harness are shown here once the ticket is being worked on.</p>
+        <section id="changes-box" hidden>
+          <h3>Changes</h3>
+          <div class="box">
+            <p id="changes-status" class="hint"></p>
+            <ul id="changes-files" class="changes-files"></ul>
+            <div class="actions">
+              <button type="button" id="changes-load">Show Changes</button>
+              <button type="button" id="changes-view" hidden>View Diff</button>
+            </div>
           </div>
         </section>
-        <div class="actions">
-          <button type="submit" class="primary">Save</button>
-          <button type="button" id="archive-item">Archive</button>
-          <button type="button" id="delete-item" class="danger">Delete</button>
-        </div>
-      </form>
 
-      <section id="review-box" hidden>
-        <h3>Review</h3>
-        <div id="review-docs"></div>
-        <label class="check"><input type="checkbox" id="docs-checked"> Docs checked</label>
-        <div class="actions">
-          <button type="button" id="approve" class="primary" disabled>Approve &rarr; Done</button>
-          <button type="button" id="reject">Reject &rarr; To Do…</button>
-        </div>
-      </section>
-
-      <section id="delivery-box" hidden>
-        <h3>Delivery</h3>
-        <p id="delivery-status" class="hint"></p>
-        <p id="pull-status" class="hint" hidden><a id="pull-link" target="_blank" rel="noopener noreferrer"></a> <span id="pull-text"></span></p>
-        <div class="actions">
-          <button type="button" id="merge-now">Merge the ticket's branch now</button>
-          <button type="button" id="pull-open" title="Push the ticket's branch to GitHub and open a pull request for it, or bring the open one up to date">Open pull request</button>
-        </div>
-      </section>
-
-      <section id="changes-box" hidden>
-        <h3>Changes</h3>
-        <p id="changes-status" class="hint"></p>
-        <ul id="changes-files" class="changes-files"></ul>
-        <div class="actions">
-          <button type="button" id="changes-load">Show changes</button>
-          <button type="button" id="changes-view" hidden>View the diff</button>
-        </div>
-      </section>
-
-      <section id="runs-box" hidden>
-        <h3>Harness runs</h3>
-        <p id="runs-summary" class="hint"></p>
-        <ol id="runs" class="runs"></ol>
-      </section>
-
-      <section id="replay-box" hidden>
-        <h3>Replay</h3>
-        <p id="replay-status" class="hint"></p>
-        <div class="table-scroll">
-          <table id="replay-table" class="stats" hidden>
-            <thead><tr><th>Ticket</th><th>Done with</th><th>Status</th><th>Runs</th><th>Time</th><th>Sent back</th><th>Tokens</th><th>Cost</th></tr></thead>
-            <tbody></tbody>
-          </table>
-        </div>
-        <div class="row">
-          <label>Done with
-            <select id="replay-tool"></select>
-          </label>
-          <label>Model
-            <input id="replay-model" maxlength="200" placeholder="as the pipeline says" autocomplete="off" spellcheck="false">
-          </label>
-        </div>
-        <div class="actions">
-          <button type="button" id="replay-create" title="Create a copy of this ticket in Backlog that is done with this tool and model, to compare the results">Replay this ticket</button>
-        </div>
-      </section>
-
-      <section id="comments-box">
-        <h3>Comments</h3>
-        <div id="digest-box" class="digest" hidden>
-          <p id="digest-text" class="hint"></p>
-          <details id="digest-details" hidden>
-            <summary>Read the summary the model is given</summary>
-            <div id="digest-summary" class="text"></div>
-          </details>
-          <div class="actions">
-            <button type="button" id="digest-request" title="Have the model write a summary of this conversation when the ticket's next step starts. Later steps are then given the summary in place of the older comments, which keeps their prompts short. You still see every comment.">Summarise for the model</button>
-            <button type="button" id="digest-discard" title="The model is given the whole conversation again.">Discard the summary</button>
+        <section id="delivery-box" hidden>
+          <h3>Delivery</h3>
+          <div class="box">
+            <p id="delivery-status" class="hint"></p>
+            <p id="pull-status" class="hint" hidden><a id="pull-link" target="_blank" rel="noopener noreferrer"></a> <span id="pull-text"></span></p>
+            <div class="actions">
+              <button type="button" id="merge-now" title="Merge the ticket's branch into the main branch now">Merge Now</button>
+              <button type="button" id="pull-open" title="Push the ticket's branch to GitHub and open a pull request for it, or bring the open one up to date">Open Pull Request</button>
+            </div>
           </div>
-        </div>
-        <ol id="comments" class="comments"></ol>
-        <p id="hold-note" class="docs skipped" hidden><span id="hold-text"></span>
-          <button type="button" id="hold-resume" title="Let the harness go on with this ticket. A ticket that used up its budget gets the same budget once more.">Resume</button></p>
-        <p id="question-note" class="docs skipped" hidden>The agent is waiting for your answer. Its question is the
-          last comment above. Write your answer here: the agent then carries on with this ticket.</p>
-        <form id="comment-form">
-          <label class="visually-hidden" for="comment-body">Add a comment</label>
-          <textarea id="comment-body" name="body" rows="3" required placeholder="Add a comment"></textarea>
-          <div class="actions"><button type="submit" id="comment-submit">Comment</button></div>
-        </form>
-      </section>
+        </section>
 
-      <section id="activity-box">
-        <h3>Activity</h3>
-        <ol id="activity" class="activity"></ol>
-      </section>
+        <section id="runs-box" hidden>
+          <h3>Harness Runs</h3>
+          <p id="runs-summary" class="hint"></p>
+          <ol id="runs" class="runs"></ol>
+        </section>
+
+        <section id="replay-box" hidden>
+          <h3>Replay</h3>
+          <div class="box">
+            <p id="replay-status" class="hint"></p>
+            <div class="table-scroll">
+              <table id="replay-table" class="stats" hidden>
+                <thead><tr><th>Ticket</th><th>Done with</th><th>Status</th><th>Runs</th><th>Time</th><th>Sent back</th><th>Tokens</th><th>Cost</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="row">
+              <label class="field">Done with
+                <select id="replay-tool"></select>
+              </label>
+              <label class="field">Model
+                <input id="replay-model" maxlength="200" placeholder="As the pipeline says" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+            <div class="actions">
+              <button type="button" id="replay-create" title="Create a copy of this ticket in Backlog that is done with this tool and model, to compare the results">Replay This Ticket</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div data-pane="comments" hidden>
+        <section id="comments-box">
+          <div id="digest-box" class="box digest" hidden>
+            <p id="digest-text" class="hint"></p>
+            <details id="digest-details" hidden>
+              <summary>Read the summary the model is given</summary>
+              <div id="digest-summary" class="text"></div>
+            </details>
+            <div class="actions">
+              <button type="button" id="digest-request" title="Have the model write a summary of this conversation when the ticket's next step starts. Later steps are then given the summary in place of the older comments, which keeps their prompts short. You still see every comment.">Summarise for the Model</button>
+              <button type="button" id="digest-discard" title="The model is given the whole conversation again.">Discard the summary</button>
+            </div>
+          </div>
+          <ol id="comments" class="comments"></ol>
+          <p id="hold-note" class="docs skipped" hidden><span id="hold-text"></span>
+            <button type="button" id="hold-resume" title="Let the harness go on with this ticket. A ticket that used up its budget gets the same budget once more.">Resume</button></p>
+          <p id="question-note" class="docs skipped" hidden><span>The agent is waiting for your answer. Its question is the
+            last comment above. Write your answer here: the agent then carries on with this ticket.</span></p>
+          <form id="comment-form">
+            <label class="visually-hidden" for="comment-body">Add a comment</label>
+            <textarea id="comment-body" name="body" rows="3" required placeholder="Add a comment"></textarea>
+            <div class="actions"><span class="spacer"></span><button type="submit" id="comment-submit">Comment</button></div>
+          </form>
+        </section>
+      </div>
+
+      <div data-pane="activity" hidden>
+        <section id="activity-box">
+          <p id="assignee-history" class="hint" hidden></p>
+          <ol id="activity" class="activity"></ol>
+        </section>
+      </div>
     </div>
+    <footer class="panel-foot">
+      <button type="button" id="delete-item" class="danger">Delete…</button>
+      <button type="button" id="archive-item">Archive</button>
+      <span class="spacer"></span>
+      <button type="button" id="reject" title="Send the ticket back to To Do with what needs to change" hidden>Reject…</button>
+      <button type="button" id="approve" class="primary" title="Move the ticket to Done" hidden>Approve</button>
+      <button type="submit" id="save-item" form="item-form" class="primary">Save</button>
+    </footer>
   </aside>
+
+  <!-- Menus and popovers: one is open at a time, and a click elsewhere closes it. -->
+  <ul id="card-menu" class="menu" role="menu" aria-label="This ticket" hidden></ul>
+
+  <ul id="more-menu" class="menu" role="menu" aria-label="More" hidden>
+    <li><button type="button" role="menuitem" id="plans-open" title="Describe a goal and have the agent propose the tickets for it" hidden><svg class="icon"><use href="#i-list"/></svg>Plan Tickets…</button></li>
+    <li><button type="button" role="menuitem" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden><svg class="icon"><use href="#i-sparkle"/></svg>Suggestions<span id="suggestions-count" class="menu-count"></span></button></li>
+    <li><button type="button" role="menuitem" id="lessons-open" title="What this project has learned from rejected work: rules the model is given at every step"><svg class="icon"><use href="#i-bulb"/></svg>Lessons<span id="lessons-count" class="menu-count"></span></button></li>
+    <li><hr></li>
+    <li><button type="button" role="menuitem" id="import-items"><svg class="icon"><use href="#i-import"/></svg>Import CSV…</button></li>
+    <li><a role="menuitem" href="/docs"><svg class="icon"><use href="#i-book"/></svg>API Documentation</a></li>
+    <li><hr></li>
+    <li><button type="button" role="menuitem" id="shortcuts-open"><svg class="icon"><use href="#i-keyboard"/></svg>Keyboard Shortcuts</button></li>
+  </ul>
+
+  <form id="filters" class="popover filters" aria-label="Filter tickets" hidden>
+    <h3>Filters</h3>
+    <div class="form-group">
+      <label class="form-row"><span class="row-label">Show</span>
+        <select name="archived">
+          <option value="active">Active Tickets</option>
+          <option value="archived">Archived Tickets</option>
+          <option value="all">Active and Archived</option>
+        </select>
+      </label>
+      <label class="form-row"><span class="row-label">Priority up to</span>
+        <input type="number" name="maxPriority" min="0" step="1" placeholder="any">
+      </label>
+    </div>
+    <div class="form-group">
+      <label class="form-row"><span class="row-label">Created from</span>
+        <input type="date" name="createdFrom">
+      </label>
+      <label class="form-row"><span class="row-label">Created to</span>
+        <input type="date" name="createdTo">
+      </label>
+      <label class="form-row"><span class="row-label">Updated from</span>
+        <input type="date" name="updatedFrom">
+      </label>
+      <label class="form-row"><span class="row-label">Updated to</span>
+        <input type="date" name="updatedTo">
+      </label>
+    </div>
+    <div class="actions"><button type="button" id="clear-filters" disabled>Clear Filters</button></div>
+  </form>
+
+  <div id="harness-popover" class="popover" role="dialog" aria-label="Harness" hidden>
+    <h3>Harness</h3>
+    <p id="harness-detail" class="hint"></p>
+    <div id="harness-group" class="form-group">
+      <label id="harness-auto-row" class="form-row"><span class="row-label">Start automatically<small>Whenever To Do has tickets</small></span>
+        <input type="checkbox" id="harness-auto" class="switch">
+      </label>
+    </div>
+  </div>
+
+  <!-- Sheets -->
+  <dialog id="alert-dialog" class="alert" role="alertdialog" aria-labelledby="alert-title" aria-describedby="alert-message">
+    <span class="brand-mark" aria-hidden="true">B</span>
+    <h2 id="alert-title"></h2>
+    <p id="alert-message"></p>
+    <div class="actions">
+      <button type="button" id="alert-cancel">Cancel</button>
+      <button type="button" id="alert-confirm">OK</button>
+    </div>
+  </dialog>
+
+  <dialog id="text-dialog">
+    <form id="text-form">
+      <h2 id="text-heading"></h2>
+      <label class="visually-hidden" for="text-value">Text</label>
+      <textarea id="text-value" name="text" rows="4" required maxlength="500"></textarea>
+      <div class="actions">
+        <button type="button" id="text-cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="shortcuts-dialog">
+    <h2>Keyboard Shortcuts</h2>
+    <p class="hint">Single keys work whenever you are not typing in a field.</p>
+    <dl id="shortcuts-list" class="shortcuts"></dl>
+    <div class="actions">
+      <button type="button" id="shortcuts-close" class="primary">Done</button>
+    </div>
+  </dialog>
 
   <dialog id="move-dialog">
     <form method="dialog" id="move-form">
       <h2 id="move-heading"></h2>
       <div id="move-docs"></div>
-      <label id="move-comment-field">What needs to change? The agent reads this comment.
+      <label id="move-comment-field" class="field">What needs to change? The agent reads this comment.
         <textarea name="comment" rows="5"></textarea>
       </label>
       <p id="move-notes" class="hint" hidden></p>
-      <label id="move-restart-field">Start again from
+      <label id="move-restart-field" class="field">Start again from
         <select name="restart"></select>
       </label>
-      <label id="move-lesson-field">A lesson for later tickets (optional)
+      <label id="move-lesson-field" class="field">A lesson for later tickets (optional)
         <input name="lesson" maxlength="500" placeholder="The rule behind this rejection, if there is one: for example “Every new route has a test.”" autocomplete="off">
       </label>
       <label id="move-check-field" class="check"><input type="checkbox" name="checked"> Docs checked</label>
@@ -292,12 +435,12 @@
 
   <dialog id="import-dialog">
     <form id="import-form">
-      <h2>Import items from CSV</h2>
+      <h2>Import Tickets from CSV</h2>
       <p class="hint">Paste CSV text. The first line names the columns: <code>title</code> (required),
         <code>description</code>, <code>acceptance_criteria</code>, <code>priority</code>. Cells copied from a
-        spreadsheet work too. Every other line becomes an item in Backlog.</p>
-      <label>CSV
-        <textarea name="csv" rows="10" required spellcheck="false" placeholder="title,description,acceptance_criteria,priority&#10;Add CSV export,Users need to export the report table,- Button on the report page,1&#10;Fix login redirect,&quot;After login, the user lands on /undefined&quot;,,2"></textarea>
+        spreadsheet work too. Every other line becomes a ticket in Backlog.</p>
+      <label class="field">CSV
+        <textarea name="csv" class="code" rows="10" required spellcheck="false" placeholder="title,description,acceptance_criteria,priority&#10;Add CSV export,Users need to export the report table,- Button on the report page,1&#10;Fix login redirect,&quot;After login, the user lands on /undefined&quot;,,2"></textarea>
       </label>
       <p id="import-error" class="form-error" role="alert" hidden></p>
       <div class="actions">
@@ -307,225 +450,284 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog">
-    <form id="settings-form">
-      <h2>Aider harness settings</h2>
+  <dialog id="settings-dialog" class="settings" aria-label="Settings">
+    <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="Settings">
+      <button type="button" role="tab" aria-selected="true" data-pane="general"><svg class="icon"><use href="#i-gear"/></svg><span>General</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="models"><svg class="icon"><use href="#i-chip"/></svg><span>Models</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="budgets"><svg class="icon"><use href="#i-money"/></svg><span>Budgets</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="github"><svg class="icon"><use href="#i-branch"/></svg><span>GitHub</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="notify"><svg class="icon"><use href="#i-bell"/></svg><span>Notifications</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="long"><svg class="icon"><use href="#i-log"/></svg><span>Long Tickets</span></button>
+      <button type="button" role="tab" aria-selected="false" data-pane="project" id="settings-tab-project" hidden><svg class="icon"><use href="#i-folder"/></svg><span>This Project</span></button>
+    </div>
+    <form id="settings-form" class="settings-body">
       <p id="settings-error" class="form-error" role="alert" hidden></p>
 
-      <p id="settings-repo-hint" class="hint"></p>
+      <div data-pane="general">
+        <h3 class="group-title">Coding</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Coding tool<small>What the steps of the pipeline are done with, unless a step names its own in the Pipeline editor.</small></span>
+            <select name="tool">
+              <option value="aider">Aider</option>
+              <option value="claude">Claude Code</option>
+              <option value="custom">This machine’s agent command</option>
+            </select>
+          </label>
+          <label class="form-row"><span class="row-label">Time limit per step<small>Minutes</small></span>
+            <input name="timeout_minutes" type="number" min="1" max="1440" step="1" required>
+          </label>
+          <label class="form-row"><span class="row-label">Tickets worked on at the same time</span>
+            <input name="max_parallel" type="number" min="1" step="1" required>
+          </label>
+        </div>
+        <p class="group-note">Aider proposes the changes of a step in one go; it is built in and works with every model, also a
+          local one. Claude Code works on its own (reads files, runs commands, tries again); it has to be added to the
+          harness image first and needs ANTHROPIC_API_KEY under Models. The agent command of this machine is
+          HARNESS_AGENT_CMD in .env. See "Coding tools" in the README.</p>
+        <p id="settings-parallel-hint" class="group-note"></p>
 
-      <label>Local LLM server (optional)
-        <input name="llm_url" type="url" placeholder="for example http://localhost:8080" autocomplete="off" spellcheck="false">
-      </label>
-      <p id="settings-llm-status" class="hint"></p>
-      <label id="settings-llm-model-field">Model on that server
-        <select name="llm_model"></select>
-      </label>
+        <h3 class="group-title">Repository</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Base branch</span>
+            <input class="wide" name="base_branch" placeholder="The branch that is checked out" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Read-only context files</span>
+            <input class="wide" name="read_files" placeholder="docs/CONVENTIONS.md" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Extra Aider arguments</span>
+            <input class="wide" name="aider_args" placeholder='--test-cmd "npm test" --auto-test' autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <p id="settings-repo-hint" class="group-note"></p>
 
-      <div class="row">
-        <label>Model (used when no local LLM server is set)
-          <input name="model" placeholder="for example sonnet" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Time limit per step (minutes)
-          <input name="timeout_minutes" type="number" min="1" max="1440" step="1" required>
-        </label>
+        <h3 class="group-title">Tickets</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Only take tickets that say enough<small>A description of a sentence or more, and acceptance criteria. Others stay in To Do with a "needs detail" badge.</small></span>
+            <input type="checkbox" class="switch" name="require_ready">
+          </label>
+          <label class="form-row"><span class="row-label">Keep a download cache per project<small>Test commands such as "npm ci" need not fetch every package again in each fresh container.</small></span>
+            <input type="checkbox" class="switch" name="dep_cache">
+          </label>
+          <label class="form-row"><span class="row-label">Images attached to tickets</span>
+            <select name="images">
+              <option value="auto">Show to models that can see</option>
+              <option value="on">Always show to the model</option>
+              <option value="off">Never show to the model</option>
+            </select>
+          </label>
+        </div>
+        <p id="settings-images-status" class="group-note"></p>
       </div>
-      <label>Coding tool
-        <select name="tool">
-          <option value="aider">Aider: the model proposes the changes of a step in one go</option>
-          <option value="claude">Claude Code: works on its own (reads files, runs commands, tries again)</option>
-          <option value="custom">The agent command of this machine (HARNESS_AGENT_CMD in .env)</option>
-        </select>
-      </label>
-      <p class="hint">What the steps of the pipeline are done with, unless a step names its own tool in the Pipeline
-        editor. Aider is built in and works with every model, also a local one. Claude Code has to be added to the
-        harness image first and needs ANTHROPIC_API_KEY below; see "Coding tools" in the README.</p>
-      <div class="row">
-        <label>Base branch
-          <input name="base_branch" placeholder="the branch checked out in the repository" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Read-only context files
-          <input name="read_files" placeholder="docs/CONVENTIONS.md" autocomplete="off" spellcheck="false">
-        </label>
+
+      <div data-pane="models" hidden>
+        <h3 class="group-title">Local Model Server</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Address<small>Optional</small></span>
+            <input name="llm_url" class="wide" type="url" placeholder="http://localhost:8080" autocomplete="off" spellcheck="false">
+          </label>
+          <label id="settings-llm-model-field" class="form-row"><span class="row-label">Model on that server</span>
+            <select name="llm_model"></select>
+          </label>
+        </div>
+        <p id="settings-llm-status" class="group-note"></p>
+
+        <h3 class="group-title">Other Models</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Model<small>Used when no local model server is set.</small></span>
+            <input name="model" placeholder="sonnet" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+
+        <h3 class="group-title">API Keys and Provider Settings</h3>
+        <div class="form-group">
+          <div id="settings-variables" class="variables"></div>
+          <div class="form-row inline">
+            <input name="name" form="variable-form" list="variable-names" required placeholder="Name, for example ANTHROPIC_API_KEY" autocomplete="off" spellcheck="false" pattern="(AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION))" aria-label="Name of the key or setting">
+            <input name="value" form="variable-form" type="password" required placeholder="Value" autocomplete="new-password" aria-label="Its value">
+            <button type="submit" form="variable-form">Add or Replace</button>
+          </div>
+        </div>
+        <p class="group-note">Keys are stored by this tool and passed to the coding tool. A stored key is never shown again; you can only replace or remove it. Adding and removing take effect at once, without Save.</p>
+        <p id="settings-env-hint" class="group-note"></p>
+        <datalist id="variable-names">
+          <option value="ANTHROPIC_API_KEY"></option>
+          <option value="OPENAI_API_KEY"></option>
+          <option value="GEMINI_API_KEY"></option>
+          <option value="OPENROUTER_API_KEY"></option>
+          <option value="DEEPSEEK_API_KEY"></option>
+          <option value="OPENAI_API_BASE"></option>
+          <option value="OLLAMA_API_BASE"></option>
+        </datalist>
       </div>
-      <label>Extra Aider arguments
-        <input name="aider_args" placeholder='for example --test-cmd "npm test" --auto-test' autocomplete="off" spellcheck="false">
-      </label>
-      <label>Tickets worked on at the same time
-        <input name="max_parallel" type="number" min="1" step="1" required>
-      </label>
-      <p id="settings-parallel-hint" class="hint"></p>
-      <fieldset class="budgets">
-        <legend>Budgets (0 = no limit)</legend>
-        <div class="row">
-          <label>Per ticket, US dollars
+
+      <div data-pane="budgets" hidden>
+        <h3 class="group-title">Per Ticket</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">US dollars</span>
             <input name="budget_ticket_usd" type="number" min="0" step="0.01" required>
           </label>
-          <label>Per ticket, tokens
+          <label class="form-row"><span class="row-label">Tokens</span>
             <input name="budget_ticket_tokens" type="number" min="0" step="1000" required>
           </label>
         </div>
-        <div class="row">
-          <label>Per 24 hours, US dollars
+        <h3 class="group-title">Per 24 Hours</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">US dollars</span>
             <input name="budget_day_usd" type="number" min="0" step="0.01" required>
           </label>
-          <label>Per 24 hours, tokens
+          <label class="form-row"><span class="row-label">Tokens</span>
             <input name="budget_day_tokens" type="number" min="0" step="1000" required>
           </label>
         </div>
-        <p id="settings-budget-hint" class="hint"></p>
-      </fieldset>
-      <fieldset class="budgets">
-        <legend>GitHub</legend>
-        <label>Delivery of approved work
-          <select name="delivery">
-            <option value="merge">Merge the ticket's branch in the project folder when I move the ticket to Done</option>
-            <option value="pr">Open a pull request on GitHub when a ticket is ready for review</option>
-          </select>
-        </label>
-        <label>GitHub token
-          <input name="github_token" type="password" placeholder="leave empty to keep what is stored" autocomplete="off" spellcheck="false">
-        </label>
-        <p id="settings-github-status" class="hint"></p>
-        <label class="check"><input type="checkbox" name="pr_ci_reject"> When the checks of a pull request fail, send the ticket back to the agent with what failed</label>
-      </fieldset>
-      <fieldset class="budgets">
-        <legend>When something goes wrong, or needs you</legend>
-        <label>Try a step again by itself when the model provider had trouble, this many times
-          <input name="retry_limit" type="number" min="0" max="5" step="1" required>
-        </label>
-        <p class="hint">Too many requests, an overloaded service, no connection: such failures usually pass. The
+        <p class="group-note">0 means no limit.</p>
+        <p id="settings-budget-hint" class="group-note"></p>
+      </div>
+
+      <div data-pane="github" hidden>
+        <h3 class="group-title">Delivery</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Delivery of approved work</span>
+            <select name="delivery">
+              <option value="merge">Merge in the project folder</option>
+              <option value="pr">Open a pull request</option>
+            </select>
+          </label>
+          <label class="form-row"><span class="row-label">Merge when a ticket is Done<small>Its branch is merged into the main branch, so its files appear in the project folder.</small></span>
+            <input type="checkbox" class="switch" name="merge_on_done">
+          </label>
+        </div>
+        <p class="group-note">Merge: the ticket's branch is merged in the project folder when you move the ticket to Done.
+          Pull request: one is opened on GitHub when a ticket is ready for review.</p>
+        <h3 class="group-title">GitHub</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">GitHub token</span>
+            <input name="github_token" type="password" placeholder="Leave empty to keep what is stored" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Send failed checks back to the agent<small>When the checks of a pull request fail, the ticket returns with what failed.</small></span>
+            <input type="checkbox" class="switch" name="pr_ci_reject">
+          </label>
+        </div>
+        <p id="settings-github-status" class="group-note"></p>
+      </div>
+
+      <div data-pane="notify" hidden>
+        <h3 class="group-title">When a Step Fails</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Try again when the model provider had trouble<small>This many times. 0 means never.</small></span>
+            <input name="retry_limit" type="number" min="0" max="5" step="1" required>
+          </label>
+        </div>
+        <p class="group-note">Too many requests, an overloaded service, no connection: such failures usually pass. The
           harness waits (1 minute, then 5, 15, 30 and 60) and tries the step again. After that many tries, and after
-          any other failure, the ticket is put on hold and the harness goes on with other tickets. 0 means never.</p>
-        <label>Send a message to this address when a ticket needs me
-          <input name="notify_url" type="url" placeholder="https://… (an address that takes a JSON POST)" autocomplete="off" spellcheck="false">
-        </label>
-        <p id="settings-notify-status" class="hint"></p>
-        <div class="checks">
-          <label class="check"><input type="checkbox" name="notify_question"> an agent asks me a question</label>
-          <label class="check"><input type="checkbox" name="notify_review"> a ticket is ready for review</label>
-          <label class="check"><input type="checkbox" name="notify_hold"> a ticket was put on hold</label>
-          <label class="check"><input type="checkbox" name="notify_stopped"> the harness stopped</label>
+          any other failure, the ticket is put on hold and the harness goes on with other tickets.</p>
+        <h3 class="group-title">Tell Me</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Send a message to<small>An address that takes a JSON POST.</small></span>
+            <input name="notify_url" class="wide" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">An agent asks me a question</span>
+            <input type="checkbox" class="switch" name="notify_question">
+          </label>
+          <label class="form-row"><span class="row-label">A ticket is ready for review</span>
+            <input type="checkbox" class="switch" name="notify_review">
+          </label>
+          <label class="form-row"><span class="row-label">A ticket was put on hold</span>
+            <input type="checkbox" class="switch" name="notify_hold">
+          </label>
+          <label class="form-row"><span class="row-label">The harness stopped</span>
+            <input type="checkbox" class="switch" name="notify_stopped">
+          </label>
+          <div class="form-row">
+            <span class="row-label"></span>
+            <button type="button" id="settings-notify-browser"></button>
+            <button type="button" id="settings-notify-test">Send a Test Message</button>
+          </div>
         </div>
-        <div class="actions">
-          <button type="button" id="settings-notify-test">Send a test message</button>
-          <button type="button" id="settings-notify-browser"></button>
+        <p id="settings-notify-status" class="group-note"></p>
+      </div>
+
+      <div data-pane="long" hidden>
+        <h3 class="group-title">Conversation</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Summarise for the model beyond<small>Characters of comments on a ticket. 0 means never.</small></span>
+            <input name="history_chars" type="number" min="0" max="400000" step="1000" required>
+          </label>
         </div>
-      </fieldset>
-      <label>Images attached to tickets
-        <select name="images">
-          <option value="auto">Show them to the model if it can see images (automatic)</option>
-          <option value="on">Always show them to the model</option>
-          <option value="off">Never show them to the model</option>
-        </select>
-      </label>
-      <p id="settings-images-status" class="hint"></p>
-      <fieldset class="budgets">
-        <legend>Long tickets</legend>
-        <label>Summarise the conversation on a ticket for the model once it is longer than this many characters
-          <input name="history_chars" type="number" min="0" max="400000" step="1000" required>
-        </label>
-        <p class="hint">Every step is given all comments on its ticket, and after a few rounds that is more than a
+        <p class="group-note">Every step is given all comments on its ticket, and after a few rounds that is more than a
           model can take in. Past this length the model first writes a summary of the older comments; from then on
           steps are given that summary, what you wrote word for word, and the newest comments in full. You still see
-          everything. 0 means never. You can also ask for a summary on any ticket ("Summarise for the model").</p>
-        <label>Show a report step this many characters of a ticket's changes at once
-          <input name="diff_chars" type="number" min="4000" max="400000" step="1000" required>
-        </label>
-        <label>Read longer changes in up to this many parts
-          <input name="diff_parts" type="number" min="0" max="40" step="1" required>
-        </label>
-        <p class="hint">A review of a large change reads it part by part, with an index of the functions and variables
-          each part defines and uses, takes notes on each and then writes its result. 0 means a longer diff is cut off
-          instead. These are characters, not tokens (about four characters make a token): for a local model with a
-          small context window, lower the first two numbers.</p>
-      </fieldset>
-      <label class="check"><input type="checkbox" name="dep_cache"> Keep a download cache per project, so that test commands such as "npm ci" need not fetch every package again in each fresh container</label>
-      <label class="check"><input type="checkbox" name="require_ready"> Only take tickets from To Do that say enough: a description of a sentence or more, and acceptance criteria. Others stay in To Do with a "needs detail" badge.</label>
-      <label class="check"><input type="checkbox" name="merge_on_done"> When I move a ticket to Done, merge its branch into the main branch, so the files appear in the project folder</label>
-      <div class="actions">
-        <button type="submit" class="primary">Save settings</button>
+          everything. You can also ask for a summary on any ticket ("Summarise for the Model").</p>
+        <h3 class="group-title">Changes</h3>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Show a report step at once<small>Characters of a ticket's changes.</small></span>
+            <input name="diff_chars" type="number" min="4000" max="400000" step="1000" required>
+          </label>
+          <label class="form-row"><span class="row-label">Read longer changes in up to<small>Parts. 0 means a longer diff is cut off.</small></span>
+            <input name="diff_parts" type="number" min="0" max="40" step="1" required>
+          </label>
+        </div>
+        <p class="group-note">A review of a large change reads it part by part, with an index of the functions and variables
+          each part defines and uses, takes notes on each and then writes its result. These are characters, not tokens
+          (about four characters make a token): for a local model with a small context window, lower the first two
+          numbers.</p>
+      </div>
+
+      <div data-pane="project" id="project-settings" hidden>
+        <h3 id="project-settings-heading" class="group-title">This Project</h3>
+        <p id="project-settings-error" class="form-error" role="alert" hidden></p>
+        <div class="form-group">
+          <label class="form-row"><span class="row-label">Base branch</span>
+            <input name="base_branch" class="wide" form="project-settings-form" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Read-only context files</span>
+            <input name="read_files" class="wide" form="project-settings-form" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Extra Aider arguments</span>
+            <input name="aider_args" class="wide" form="project-settings-form" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-row"><span class="row-label">Delivery of approved work</span>
+            <select name="delivery" form="project-settings-form">
+              <option value="">As for all projects</option>
+              <option value="merge">Merge in this folder</option>
+              <option value="pr">Open a pull request</option>
+            </select>
+          </label>
+        </div>
+        <p class="group-note">What this project needs differently from the other panes. Leave a field empty to use the
+          setting of all projects. Its own pipeline, if it needs one, is set in the Pipeline editor.</p>
+        <div class="form-group">
+          <div class="form-row"><span class="row-label">Open issues on GitHub<small>Creates a Backlog ticket for every open issue of this project's repository that has none yet.</small></span>
+            <button type="button" id="github-import">Import Issues</button>
+          </div>
+        </div>
       </div>
     </form>
-
-    <section id="project-settings" class="settings-section" hidden>
-      <h3 id="project-settings-heading">This project</h3>
-      <p class="hint">What this project needs differently from the settings above. Leave a field empty to use the
-        setting above. Its own pipeline, if it needs one, is set in the Pipeline dialog.</p>
-      <p id="project-settings-error" class="form-error" role="alert" hidden></p>
-      <form id="project-settings-form">
-        <div class="row">
-          <label>Base branch
-            <input name="base_branch" autocomplete="off" spellcheck="false">
-          </label>
-          <label>Read-only context files
-            <input name="read_files" autocomplete="off" spellcheck="false">
-          </label>
-        </div>
-        <label>Extra Aider arguments
-          <input name="aider_args" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Delivery of approved work
-          <select name="delivery">
-            <option value="">As above</option>
-            <option value="merge">Merge the ticket's branch in this folder</option>
-            <option value="pr">Open a pull request on GitHub</option>
-          </select>
-        </label>
-        <div class="actions">
-          <button type="submit">Save project settings</button>
-          <button type="button" id="github-import" title="Create a Backlog ticket for every open issue of this project's repository on GitHub that has none yet">Import GitHub issues</button>
-        </div>
-      </form>
-    </section>
-
-    <section class="settings-section">
-      <h3>API keys and provider settings</h3>
-      <p class="hint">Keys are stored by this tool and passed to Aider. A stored key is never shown again; you can only replace or remove it.</p>
-      <ul id="settings-variables" class="variables"></ul>
-      <p id="settings-env-hint" class="hint"></p>
-      <form id="variable-form" class="variable-form">
-        <label>Name
-          <input name="name" list="variable-names" required placeholder="ANTHROPIC_API_KEY" autocomplete="off" spellcheck="false" pattern="(AIDER_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(KEY|BASE|VERSION))">
-        </label>
-        <label>Value
-          <input name="value" type="password" required autocomplete="new-password">
-        </label>
-        <button type="submit">Add or replace</button>
-      </form>
-      <datalist id="variable-names">
-        <option value="ANTHROPIC_API_KEY"></option>
-        <option value="OPENAI_API_KEY"></option>
-        <option value="GEMINI_API_KEY"></option>
-        <option value="OPENROUTER_API_KEY"></option>
-        <option value="DEEPSEEK_API_KEY"></option>
-        <option value="OPENAI_API_BASE"></option>
-        <option value="OLLAMA_API_BASE"></option>
-      </datalist>
-    </section>
-
     <div class="actions">
-      <button type="button" id="settings-close">Close</button>
+      <button type="button" id="settings-close">Cancel</button>
+      <button type="submit" form="settings-form" id="settings-save" class="primary">Save</button>
     </div>
+    <!-- Fields of the panes above that belong to another form than Settings say so with form="…". -->
+    <form id="project-settings-form" hidden></form>
+    <form id="variable-form" hidden></form>
   </dialog>
 
   <dialog id="project-dialog">
     <form id="project-form">
-      <h2>New project</h2>
+      <h2>New Project</h2>
       <p id="project-hint" class="hint"></p>
       <p id="project-error" class="form-error" role="alert" hidden></p>
-      <label>Name
-        <input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="for example my-new-project" autocomplete="off" spellcheck="false">
+      <label class="field">Name
+        <input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="my-new-project" autocomplete="off" spellcheck="false">
       </label>
       <div class="actions">
         <button type="button" id="project-cancel">Cancel</button>
-        <button type="submit" class="primary">Create project</button>
+        <button type="submit" class="primary">Create</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="stats-dialog">
-    <h2>Pipeline timings and cost</h2>
+    <h2>Pipeline Timings and Cost</h2>
     <p id="stats-summary" class="hint"></p>
     <div class="table-scroll">
       <table id="stats-table" class="stats">
@@ -549,17 +751,17 @@
       received from it, together. Cost: as far as the coding tool knows the model's price; a model on your own
       computer costs nothing here.</p>
     <div class="actions">
-      <button type="button" id="stats-close" class="primary">Close</button>
+      <button type="button" id="stats-close" class="primary">Done</button>
     </div>
   </dialog>
 
   <dialog id="unlock-dialog">
     <form id="unlock-form">
-      <h2>This board is locked</h2>
+      <h2>This Board Is Locked</h2>
       <p class="hint">So that only you can approve work and change settings, the board asks for its key once in every
         browser. The key, and a link that carries it, are printed when the server starts: run
         <code>docker compose logs botthebuilder</code> in the BotTheBuilder folder and look for "Board key".</p>
-      <label>Board key
+      <label class="field">Board key
         <input name="key" type="password" required autocomplete="off" spellcheck="false">
       </label>
       <p id="unlock-error" class="form-error" role="alert" hidden></p>
@@ -570,48 +772,46 @@
   </dialog>
 
   <dialog id="lessons-dialog">
-    <h2>Lessons of this project</h2>
+    <h2>Lessons of This Project</h2>
     <p class="hint">Short rules this project has learned, usually from work you rejected. Every one that is in force is
       given to the model at every step of every ticket of this project, so keep them few and general.</p>
     <ul id="lessons-list" class="suggestions"></ul>
     <form id="lesson-form">
-      <label>A new lesson
+      <label class="field">A new lesson
         <input name="text" required maxlength="500" placeholder="For example: Every new route has a test in test/server.test.js." autocomplete="off">
       </label>
       <p id="lesson-error" class="form-error" role="alert" hidden></p>
       <div class="actions">
+        <button type="button" id="lessons-close">Done</button>
         <button type="submit" class="primary">Add</button>
-        <button type="button" id="lessons-close">Close</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="plans-dialog">
-    <h2>Plan tickets from a goal</h2>
+    <h2>Plan Tickets from a Goal</h2>
     <p class="hint">Describe what you want. The agent reads the project and proposes the tickets for it, with what
       each one needs done first. Nothing becomes a ticket until you say so.</p>
     <form id="plan-form">
-      <label>The goal
-        <textarea name="goal" rows="5" required maxlength="20000" placeholder="For example: let people export the board as CSV, from a button in the top bar. Include archived tickets only if a box is ticked."></textarea>
+      <label class="field">The goal
+        <textarea name="goal" rows="5" required maxlength="20000" placeholder="For example: let people export the board as CSV, from a button in the toolbar. Include archived tickets only if a box is ticked."></textarea>
       </label>
       <p id="plan-error" class="form-error" role="alert" hidden></p>
       <div class="actions">
-        <button type="submit" class="primary">Propose tickets</button>
+        <button type="button" id="plans-close">Done</button>
+        <button type="submit" class="primary">Propose Tickets</button>
       </div>
     </form>
     <ul id="plans-list" class="suggestions"></ul>
-    <div class="actions">
-      <button type="button" id="plans-close">Close</button>
-    </div>
   </dialog>
 
   <dialog id="suggestions-dialog">
-    <h2>Suggested tickets</h2>
+    <h2>Suggested Tickets</h2>
     <p class="hint">Follow-up work the agent noticed while it was working on other tickets of this project. Nothing
       here is a ticket until you add it to the Backlog.</p>
     <ul id="suggestions-list" class="suggestions"></ul>
     <div class="actions">
-      <button type="button" id="suggestions-close" class="primary">Close</button>
+      <button type="button" id="suggestions-close" class="primary">Done</button>
     </div>
   </dialog>
 
@@ -621,21 +821,21 @@
     <p id="diff-notes-status" class="hint"></p>
     <pre id="diff-text" class="logs patch" tabindex="0"></pre>
     <div class="actions">
-      <button type="button" id="diff-reject" hidden>Reject with these notes…</button>
-      <button type="button" id="diff-close" class="primary">Close</button>
+      <button type="button" id="diff-reject" hidden>Reject with These Notes…</button>
+      <button type="button" id="diff-close" class="primary">Done</button>
     </div>
   </dialog>
 
   <dialog id="logs-dialog">
-    <h2 id="logs-heading">Aider harness log</h2>
+    <h2 id="logs-heading">Harness Log</h2>
     <p id="logs-status" class="hint"></p>
-    <label id="logs-slot-field" hidden>Show the log of
+    <label id="logs-slot-field" class="field" hidden>Show the log of
       <select id="logs-slot"></select>
     </label>
     <pre id="logs-text" class="logs" tabindex="0"></pre>
     <div class="actions">
       <button type="button" id="logs-refresh">Refresh</button>
-      <button type="button" id="logs-close" class="primary">Close</button>
+      <button type="button" id="logs-close" class="primary">Done</button>
     </div>
   </dialog>
 

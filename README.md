@@ -120,6 +120,11 @@ Columns: **Backlog -> To Do -> In Progress -> Review -> Done**
   mock-up of what you want. A model that accepts images is shown the images.
 - Tickets can be archived: hidden from the board and from the agent, but never
   deleted, and they can be brought back at any time.
+- The board looks and behaves like a Mac app: a panel with your projects at
+  the left, a toolbar across the top, the ticket you opened in an inspector
+  beside the board, menus on a right-click, and single keys for what you do
+  often (press **?** for the list). Light and dark follow your system. See
+  [the user guide](docs/USER_GUIDE.md#a-tour-of-the-screen).
 
 ## Quick start with Docker
 
@@ -200,7 +205,7 @@ call those routes could approve its own work.
 
 - Opening the link stores the key in that browser as a cookie (for a year,
   not readable by scripts, not sent from other sites) and removes it from the
-  address. A browser without it is shown a dialog that asks for the key.
+  address. A browser without it is shown a sheet that asks for the key.
 - Scripts send it in a header: `curl -H "X-Board-Key: $BOARD_KEY" ...`
   (`Authorization: Bearer <key>` works too).
 - `BOARD_KEY=off` switches the lock off. Then anything that can reach the
@@ -245,19 +250,19 @@ Everything is done in the board; no file needs editing.
 1. Open the board and choose your **project** in the list at the left. The
    list shows the git repositories that sit directly inside your projects
    folder, which by default is the folder that contains the BotTheBuilder folder.
-   For a new project press **New project** and type a name: BotTheBuilder makes the
-   folder there, with a README and a first commit on `main`, and switches to
-   it.
-2. In the **Harness** box, press **Settings** and say which model to use,
-   one of:
+   For a new project press **New Project** at the foot of the list and type a
+   name: BotTheBuilder makes the folder there, with a README and a first
+   commit on `main`, and switches to it.
+2. Open **Settings** (the gear at the foot of the left panel, or the comma
+   key), go to the **Models** pane and say which model to use, one of:
    - **A model on your own computer:** enter the address of your LLM server
-     under **Local LLM server**, for example `http://localhost:8080`. BotTheBuilder
+     under **Local Model Server**, for example `http://localhost:8080`. BotTheBuilder
      detects the server and its model by itself; no model name or key is
      needed. See [Using a local model](#using-a-local-model).
-   - **A hosted model:** enter the **model** (for example `sonnet`) and, under
-     "API keys and provider settings", add the key for your provider (for
-     example `ANTHROPIC_API_KEY`).
-3. Press **Save settings**. Create a ticket, move it to To Do, and the harness
+   - **A hosted model:** enter the **Model** (for example `sonnet`) under
+     "Other Models" and, under "API Keys and Provider Settings", add the key
+     for your provider (for example `ANTHROPIC_API_KEY`).
+3. Press **Save**. Create a ticket, move it to To Do, and the harness
    starts within a few seconds.
 
 If your repository is not in the project list, it is not directly inside the
@@ -272,27 +277,29 @@ repositories in your projects folder.
 - The board shows the tickets of **one project at a time**. Switch by
   clicking a project in the **Projects** list at the left; the number beside
   each says how many open tickets it has. Drag the list's right edge to make
-  it wider or narrower, and minimise it with the « button (or by dragging
-  the edge far to the left): it then shows only the initials of each project.
-  Width and state are remembered in your browser.
+  it wider or narrower, and minimise it with the button at its top, the key
+  **[** or by dragging the edge far to the left: it then shows only the
+  initials of each project. Width and state are remembered in your browser.
+  In a window narrower than 900 pixels only the initials are shown.
 - A new ticket, and tickets imported from CSV, go into the project that is on
   screen. A ticket's project can be changed later when you open the ticket.
 - The harness works through the To Do tickets of **all** projects, most urgent
   first, and does each ticket in that ticket's own folder. Which project the
   board happens to show makes no difference to it.
-- The harness settings (model, keys, time limit) are shared by all projects.
+- The settings (model, keys, time limit) are shared by all projects.
   A project can have its own **base branch**, **read-only context files**,
-  **extra Aider arguments** and its own **pipeline**: open Settings (section
-  "Only for the project ...") or the Pipeline editor ("These steps are for")
-  while that project is on screen. What a project does not set, it takes from
-  the shared settings.
+  **extra Aider arguments**, its own way of **delivery** and its own
+  **pipeline**: open Settings (pane "This Project") or the Pipeline editor
+  (the list "All Projects / Only ..." in its toolbar) while that project is
+  on screen. What a project does not set, it takes from the shared settings.
 
 ### Using a local model
 
 Aider can use an LLM that runs on your own machine instead of a hosted one.
-Enter the server's address under **Local LLM server** in the settings, exactly
-as you would open it on this computer (`http://localhost:<port>`), and press
-**Save settings**.
+Enter the server's address under **Local Model Server** in Settings (pane
+"Models"), exactly as you would open it on this computer
+(`http://localhost:<port>`), and press **Save**. Settings stays open on that
+pane to show what was found.
 
 - BotTheBuilder asks the server which models it has and shows what it found:
   "Detected an OpenAI-compatible server ... Aider will use: <model>". It
@@ -373,9 +380,9 @@ you define the steps. The built-in default is:
   there what always holds (the role to take, the style to follow, the language
   to answer in) and keep each step's instructions for what only that step
   does.
-- To change the steps, press **Pipeline** in the Harness box: rename, reorder,
-  add or remove steps, choose each step's kind and write its instructions.
-  "Reset to the default steps" brings the six above back. A single code step
+- To change the steps, press **Pipeline** in the toolbar (or the key **P**):
+  rename, reorder, add or remove steps, choose each step's kind and write its
+  instructions. **Reset** brings the six above back. A single code step
   gives you the simple "just write it" behaviour.
 - **A step can send the ticket back.** Every step after the first has
   requirements. If a step finds them unmet in a way it cannot fix itself, it
@@ -388,11 +395,11 @@ you define the steps. The built-in default is:
 - **A step can ask you a question.** When a step cannot go on without a
   decision that neither the ticket nor the earlier steps contain, it asks
   instead of guessing. The question appears as a comment, the card says
-  "needs your answer", and a line at the top of the board names the ticket.
+  "needs your answer", and a line under the toolbar names the ticket.
   The harness sets that ticket aside and works on the next one. Reply with a
   comment and the same step runs again, with your answer. If your model asks
   too readily, switch this off in the Pipeline editor ("Steps may ask me a
-  question...").
+  question", under "Start").
 - **A rejection can name the step to start again from.** When you reject a
   ticket in Review you choose where the next round begins: the first step
   (plan and all), or a later one such as "Write the code" when only the code
@@ -413,26 +420,28 @@ you define the steps. The built-in default is:
 
 #### The Pipeline editor, and pipelines that are not a straight line
 
-**Pipeline** in the Harness box opens the editor in place of the board. It
-shows the pipeline as it runs: a block per step, from "Start" on the left to
-"Your review" on the right, with arrows for where a ticket goes.
+**Pipeline** in the toolbar, or the key **P**, opens the editor in place of
+the board; **Board** at its top left leads back. It shows the pipeline as it
+runs: a block per step, from "Start" on the left to "Your Review" on the
+right, with arrows for where a ticket goes. A block carries a symbol for the
+kind of step, its number and name, and what does it.
 
 - **Click a block** and its settings appear beside the blocks: name, kind,
   instructions or command, coding tool and model. Click "Start" for what
   applies to every step (general instructions, the limit of send-backs,
   whether steps may ask you).
 - **Drag a block** onto a gap between two others to move it, or use "Move
-  left" and "Move right" in its settings. A **+** in every gap adds a step
-  there.
-- **Steps side by side.** Drag a block onto another one, or press "+ beside",
-  and the two stand in one column: they run at the same time on the same
+  Left" and "Move Right" in its settings. A **+** in every gap adds a step
+  there; it shows when the pointer is on the gap.
+- **Steps side by side.** Drag a block onto another one, or press "+ Beside"
+  under a column, and the two stand in one column: they run at the same time on the same
   code, each in a harness container of its own, and the ticket moves on when
   all of them are done. Use it for checks that do not depend on each other:
   a code review, a security review and the test suite, say. Only steps that
   do not change the code can share a column (report, test, screenshot); a
   code step always runs by itself.
-- **Where a ticket goes next** is set per column, under "Where the ticket
-  goes from here":
+- **Where a ticket goes next** is set per column, under "Where the Ticket
+  Goes from Here":
   - *When satisfied* it goes to the next column, unless you choose a later
     one (the columns between are skipped) or the end.
   - *When not satisfied* it goes back to an earlier column chosen by rule
@@ -446,8 +455,9 @@ shows the pipeline as it runs: a block per step, from "Start" on the left to
   satisfied" way; faint arrows are what happens anyway, strong ones what you
   chose. Blocks that still lack something are highlighted, and the list
   under the blocks says what.
-- **Nothing changes for the harness until you press Save pipeline.** Leaving
-  the editor with changes that are not saved asks first.
+- **Nothing changes for the harness until you press Save** (or Command-S;
+  Control-S on other systems). While there are changes that are not saved,
+  the toolbar says "Edited", and leaving the editor asks first.
 
 Things to know:
 
@@ -470,7 +480,7 @@ Every step is given the ticket, the whole conversation on it and, for a report
 step, the changes made so far. After a few rounds, or with a large change,
 that is more than a model can take in, a local model with a small context
 window first. Two things keep it in reach. Both are on by default and are set
-under **Settings**, "Long tickets".
+under **Settings**, in the pane "Long Tickets".
 
 **A summary of the conversation.** When the comments on a ticket would take
 more than 30,000 characters in a prompt, the step's own model first writes a
@@ -487,7 +497,7 @@ what you asked for. From then on steps are given:
 The summary is kept with the ticket and brought up to date when the
 conversation has grown past the limit again. You still see every comment; the
 ticket shows which of them the model now gets as a summary, lets you read the
-summary, and has two buttons: **Summarise for the model** asks for one at the
+summary, and has two buttons: **Summarise for the Model** asks for one at the
 ticket's next step, however short the conversation, and **Discard the
 summary** gives the model everything again. If the summary cannot be written
 (the model fails, or writes one no shorter than what it stands for), the step
@@ -536,13 +546,13 @@ Things to know:
 ### Coding tools
 
 A report or code step is done by a coding tool, which talks to the model.
-Which one is set in Settings (**Coding tool**) and can be different for a
+Which one is set in Settings (**Coding tool**, pane "General") and can be different for a
 single step (Pipeline editor, "Coding tool for this step").
 
 | Tool | How it works | What it needs |
 | --- | --- | --- |
 | **Aider** (default) | The model is given the ticket and answers once: a report, or the changes, which Aider applies and commits. Works with every model Aider supports, including a local LLM server | Nothing: it is in the harness image |
-| **Claude Code** | An agent: it reads the files it needs by itself, changes them, runs commands such as your tests and tries again until it is done. Usually better at getting a change right the first time, and slower and more expensive per step | Claude Code in the harness image (below) and `ANTHROPIC_API_KEY` under "API keys and provider settings" |
+| **Claude Code** | An agent: it reads the files it needs by itself, changes them, runs commands such as your tests and tries again until it is done. Usually better at getting a change right the first time, and slower and more expensive per step | Claude Code in the harness image (below) and `ANTHROPIC_API_KEY` under "API Keys and Provider Settings" |
 | **The agent command of this machine** | Any other agent you can start with a command | `HARNESS_AGENT_CMD` in `.env` (below) |
 
 - **Adding Claude Code to the harness image:** put `HARNESS_CLAUDE_CODE=latest`
@@ -583,9 +593,9 @@ single step (Pipeline editor, "Coding tool for this step").
 Every harness run notes what it used: the tokens sent to the model and
 received from it, and what that cost.
 
-- **Where you see it:** in a ticket under "Harness runs" (per run, and summed
-  up for the ticket), and under **Pipeline**, **Timings** (per step, per
-  model, and in all).
+- **Where you see it:** in a ticket on the tab "Work" under "Harness Runs"
+  (per run, and summed up for the ticket), and under **Pipeline**,
+  **Timings** (per step, per model, and in all).
 - **Where the numbers come from:** Aider prints them after each reply of the
   model, and Claude Code reports them at the end of its run; the harness
   passes them on. The cost is the coding tool's own estimate from the model's
@@ -593,7 +603,7 @@ received from it, and what that cost.
   only. A command of your own (`HARNESS_AGENT_CMD`) can report its usage by
   writing `{"tokens_sent": n, "tokens_received": n, "cost_usd": x}` to the
   file `$HARNESS_USAGE_FILE`.
-- **Budget per ticket** (Settings, in US dollars and/or tokens; 0 = no
+- **Budget per ticket** (Settings, pane "Budgets", in US dollars and/or tokens; 0 = no
   limit): what the work on one ticket may use from the moment the harness
   takes it until it hands it over. When a run ends and the ticket has reached
   its budget, the ticket is put **on hold**: it stays In Progress with an "on
@@ -610,19 +620,19 @@ received from it, and what that cost.
 
 ### From a goal to tickets
 
-Writing good tickets is most of the work of using an agent. **Plan tickets**
-in the top bar does the first draft:
+Writing good tickets is most of the work of using an agent. **Plan
+Tickets…** in the More menu (**···**) of the toolbar does the first draft:
 
 1. Describe the goal in your own words: a feature, a specification, a list of
    wishes.
 2. BotTheBuilder starts a harness container in the project's folder, ahead of
-   waiting tickets and also with Auto-start off. The coding tool from the
-   settings reads the repository and writes up to 12 tickets, each with a
+   waiting tickets and also with "Start automatically" off. The coding tool
+   from the settings reads the repository and writes up to 12 tickets, each with a
    description that names the files concerned, acceptance criteria, a
    priority, and which of the other tickets have to be done first. It changes
    nothing.
-3. The proposal appears in the same dialog. Untick the tickets you do not
-   want and press **Create the ticked tickets**: they become Backlog items of
+3. The proposal appears in the same sheet. Untick the tickets you do not
+   want and press **Create the Ticked Tickets**: they become Backlog tickets of
    the project, and "Blocked by" is filled in from the proposed order, so the
    agent later takes them in a sensible sequence (and, with several tickets
    at a time, only works side by side on tickets that do not build on each
@@ -630,13 +640,13 @@ in the top bar does the first draft:
 
 Nothing is a ticket until you create it, and Backlog is where they land: you
 still read, edit and release them. If no usable proposal comes of a goal (the
-model wrote no list, the run failed), the dialog says why and offers to try
+model wrote no list, the run failed), the sheet says why and offers to try
 again.
 
 **Tickets that say too little.** An agent knows nothing but the ticket. A
 card in Backlog or To Do gets a "needs detail" badge when its description is
 shorter than a sentence or it has no acceptance criteria. With the setting
-"Only take tickets from To Do that say enough", the harness leaves such
+"Only take tickets that say enough", the harness leaves such
 tickets in To Do until you have filled them in, and the yellow line names
 them.
 
@@ -644,9 +654,10 @@ them.
 
 By default everything stays on your machine: work is merged in your folder
 when you approve it. If the project lives on GitHub and you would rather
-review there, switch **Delivery of approved work** to "Open a pull request on
-GitHub", for all projects in Settings or for one project in its own section,
-and store a **GitHub token** in Settings.
+review there, switch **Delivery of approved work** to "Open a pull
+request", for all projects in the pane "GitHub" of Settings or for one
+project in the pane "This Project", and store a **GitHub token** in the pane
+"GitHub".
 
 - **When a ticket is ready for review**, its branch is pushed to the
   repository's remote `origin` and a pull request is opened against the base
@@ -654,8 +665,8 @@ and store a **GitHub token** in Settings.
   shows `PR #12`, and the ticket links to it.
 - **Checks.** About once a minute BotTheBuilder asks GitHub how the pull
   request's checks stand and shows it on the card: running, passing, failing
-  (with the names of the failing ones). With "When the checks of a pull
-  request fail, send the ticket back to the agent" ticked, failing checks
+  (with the names of the failing ones). With "Send failed checks back to
+  the agent" switched on, failing checks
   reject the ticket by themselves, once per commit, with what failed as the
   comment; the agent fixes the code and the same pull request gets the new
   commits.
@@ -668,7 +679,7 @@ and store a **GitHub token** in Settings.
   Review and you are told why. Or merge on GitHub, and the ticket moves to
   Done by itself. Either way your folder is not touched: pull the base branch
   to get the work.
-- **Issues.** "Import GitHub issues" in the project's settings creates a
+- **Issues.** "Import Issues" in the pane "This Project" of Settings creates a
   Backlog ticket for every open issue that has none yet. A pull request
   opened for such a ticket closes the issue when it is merged.
 - **The token** needs to read and write the code and the pull requests of the
@@ -683,8 +694,8 @@ and store a **GitHub token** in Settings.
   pushed, and only to the repository's own `origin`, which must be on
   GitHub.
 - If the push or the pull request fails (no remote, a token without rights),
-  the ticket says why in a comment, and "Open pull request" in the ticket
-  tries again. That button also publishes a ticket of a project that
+  the ticket says why in a comment, and "Open Pull Request" in the ticket
+  (tab "Work") tries again. That button also publishes a ticket of a project that
   otherwise merges locally.
 - For a GitHub Enterprise server, set `HARNESS_GITHUB_URL` and
   `GITHUB_API_URL` in `.env`.
@@ -698,20 +709,20 @@ route has a test"). It is kept for the ticket's project and put into the
 prompt of every report and code step of every ticket of that project from
 then on, right after your general instructions.
 
-- **Lessons** in the top bar lists them for the project on screen: add,
-  reword and remove them there.
+- **Lessons** in the More menu (**···**) of the toolbar lists them for the
+  project on screen: add, reword and remove them there.
 - The agent can propose lessons too. When it had to correct something
   because its work was rejected or sent back, and thinks the correction is a
   general rule, it says so; the proposal shows up under **Lessons** (the
-  button then says how many are new) and counts for nothing until you press
-  **Keep**. What you discard is not proposed again.
+  menu item then says how many are new, and the More button carries a dot)
+  and counts for nothing until you press **Keep**. What you discard is not proposed again.
 - A project can have 30 lessons in force. All of them are read at every
   step, so a few sharp ones do more than many vague ones; fold repeating
   ones into your conventions file.
 
 **Replays.** To find out whether another model, another coding tool or a
 changed pipeline does a ticket better, open a ticket that is in Review or
-Done and use **Replay this ticket**: choose a tool and a model (or neither,
+Done and use **Replay This Ticket** on its tab "Work": choose a tool and a model (or neither,
 to replay with the pipeline as it is now) and a copy appears in Backlog. It
 has the same text and attached files, and is done with the tool and model
 you chose in every step, whatever the pipeline says. Move it to To Do like
@@ -735,7 +746,7 @@ when something goes wrong:
 | --- | --- |
 | A step failed for the ticket's own reasons | Comments on the ticket, puts it on hold, goes on with other tickets. **Resume** in the ticket tries the step again |
 | A run ended without an error but did not complete its step | The same: the ticket is on hold, the others go on |
-| The model provider had trouble (too many requests, overloaded, no connection, a 5xx answer) | Waits and tries the step again by itself: after 1 minute, then 5, 15, 30 and 60, as often as **Settings** allows (default 2). Nothing else is started during the wait, since the provider is the same for every ticket. **Start** tries at once. When the tries are used up, the ticket is put on hold |
+| The model provider had trouble (too many requests, overloaded, no connection, a 5xx answer) | Waits and tries the step again by itself: after 1 minute, then 5, 15, 30 and 60, as often as **Settings** (pane "Notifications") allows (default 2). Nothing else is started during the wait, since the provider is the same for every ticket. **Start** tries at once. When the tries are used up, the ticket is put on hold |
 | A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
 | The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
 | Three runs in a row failed | Stops everything until you press **Start**: that many failures on different tickets mean the setup is wrong (the model, a key), not the tickets |
@@ -743,27 +754,27 @@ when something goes wrong:
 | You pressed **Stop** | Stays stopped until you press **Start** |
 | A step asks you a question | Sets the ticket aside until you answer in a comment |
 
-- **Notifications.** In Settings, enter an address under "Send a message to
-  this address when a ticket needs me" and tick what you want to hear about:
+- **Notifications.** In the pane "Notifications" of Settings, enter an
+  address under "Send a message to" and switch on what you want to hear about:
   a question, a ticket ready for review, a ticket put on hold, the harness
   having stopped. BotTheBuilder then sends an HTTP POST with a JSON body to
   that address: `{"event": "hold", "title": "BotTheBuilder", "message":
   "Ticket #7 is on hold. ...", "text": "BotTheBuilder: Ticket #7 ...",
   "ticket": {"id": 7, "title": "...", "project": "..."}}`. Any service that
   accepts such a request works; chat services that take "incoming webhooks"
-  read the `text` field. **Send a test message** checks the address. The
+  read the `text` field. **Send a Test Message** checks the address. The
   address is stored like a key: it is never shown again. This is the one
   place where the tool sends something to the outside by itself, and it sends
   ticket titles and the reason, never code.
-- **Notifications in the browser.** "Notify me in this browser" in the same
+- **Notifications in the browser.** "Notify Me in This Browser" in the same
   place shows a notification on your computer, as long as the board is open
   in a tab. Nothing leaves the machine for it.
 
 ### Attachments and models that can see
 
 You can attach images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) to a
-ticket: choose files in the ticket panel, paste a screenshot, or drop files
-onto the panel.
+ticket: open the ticket and press **Add…** under "Attachments", paste a
+screenshot, or drop files onto the inspector.
 
 - **Images reach the model.** Every pipeline step of the ticket is given the
   attached images along with the ticket text, if the model accepts images.
@@ -772,8 +783,9 @@ onto the panel.
 - **Whether a model accepts images is found out for you.** For a local LLM
   server, BotTheBuilder asks the server (llama.cpp and Ollama both say so);
   Settings shows the answer. For a hosted model, Aider knows. The setting
-  **Images attached to tickets** lets you override this: "Always" for a local
-  server that does not report it, "Never" to keep images away from the model.
+  **Images attached to tickets** lets you override this: "Always show to the
+  model" for a local server that does not report it, "Never show to the
+  model" to keep images away from it.
 - **A model that cannot see is told so.** Its instructions name the
   attachments it is not shown and tell it not to guess what they contain.
 - **Videos are for you, not for the model.** They are stored and play in the
@@ -802,8 +814,8 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   installs them each time, which needs network access and time; a project
   without dependencies needs neither.
 - **A download cache makes that fast.** Every step starts in a fresh
-  container, so by default every `npm ci` fetches every package again. Tick
-  "Keep a download cache per project" in Settings and each project gets a
+  container, so by default every `npm ci` fetches every package again. Switch
+  on "Keep a download cache per project" in Settings and each project gets a
   Docker volume (`botthebuilder-cache-<project>`) that is mounted into its
   harness containers at `/cache`; npm, yarn, pnpm, pip, uv, Go and Cargo are
   pointed at it. The packages are still installed into the fresh working copy
@@ -886,8 +898,8 @@ most eight.
   one exception is the download cache for packages, if you switch it on.) A
   step sees only the ticket, its comments and the ticket's branch.
 - **Starts and stops by itself.** A container is started whenever there is a
-  step to run and none is running. Untick **Auto-start** on the board to start
-  each one by hand.
+  step to run and none is running. Switch off **Start automatically** (behind
+  the harness button of the toolbar) to start each one by hand.
 - **Work in progress never touches your files.** Aider works in a private
   copy of the repository. While a ticket is being worked on and reviewed, its
   changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository,
@@ -897,11 +909,11 @@ most eight.
   merged into that base branch, and the files appear in the project folder.
   If the merge would overwrite changes you have not committed, or conflicts
   with what is on the base branch, nothing is changed, the ticket stays in
-  Review and you are told why. For a conflict the board offers to send the
-  ticket back to the agent, which then merges the base branch into the
+  Review and you are told why. For a conflict the board asks whether to send
+  the ticket back to the agent ("Send Back"), which then merges the base branch into the
   ticket's branch and resolves the conflicts. Afterwards the ticket's branch
   is removed.
-  You can switch this off in the settings and merge yourself. Nothing is
+  You can switch this off in Settings ("Merge when a ticket is Done") and merge yourself. Nothing is
   pushed to a remote, unless you choose delivery by pull request; see
   [Pull requests on GitHub](#pull-requests-on-github).
 - **A ticket's branch is kept up to date.** Before a step changes code, the
@@ -924,34 +936,39 @@ How to use it day to day is described in the
 
 ### Settings
 
-**In the board** (Harness box, **Settings**). They are stored in the tool's
-database and apply from the next ticket.
+**In the board**: **Settings**, opened with the gear at the foot of the left
+panel or the comma key. It is one window with a pane per subject (General,
+Models, Budgets, GitHub, Notifications, Long Tickets and, while a project is
+on screen, This Project). One **Save** saves all panes and closes the window;
+**Cancel** closes it without saving. Adding or removing an API key and
+"Import Issues" take effect at once. The settings are stored in the tool's
+database and apply to work that starts from then on.
 
 | Setting | Meaning |
 | --- | --- |
 | *(project)* | Not a setting any more: each ticket is worked on in its own project's folder. Choose the project in the list at the left |
-| Local LLM server | Address of an LLM server on your computer or network. Its model is detected and used; see [Using a local model](#using-a-local-model) |
+| Local Model Server: Address | Address of an LLM server on your computer or network. Its model is detected and used; see [Using a local model](#using-a-local-model) |
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
 | Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
-| Send a ticket back when its checks fail | With pull requests: failing checks reject the ticket by themselves. Off by default |
+| Send failed checks back to the agent | With pull requests: failing checks reject the ticket by themselves. Off by default |
 | Keep a download cache per project | Harness containers get a Docker volume of their project in which package managers keep what they downloaded. Off by default. See "Test steps and the harness image" |
-| Summarise the conversation once it is longer than | Characters of conversation after which a ticket's older comments are given to the model as a summary; default 30000, 0 for never. See [Long tickets](#long-tickets) |
-| Characters of a ticket's changes at once | How much of a ticket's diff a report step reads in one go; default 20000 |
-| Read longer changes in up to this many parts | Default 8; 0 cuts a longer diff off instead |
+| Summarise for the model beyond | Characters of conversation after which a ticket's older comments are given to the model as a summary; default 30000, 0 for never. See [Long tickets](#long-tickets) |
+| Show a report step at once | How much of a ticket's diff a report step reads in one go; default 20000 |
+| Read longer changes in up to | Parts. Default 8; 0 cuts a longer diff off instead |
 | Only take tickets that say enough | The harness leaves To Do tickets alone that have next to no description or no acceptance criteria. Off by default |
-| Tries after provider trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
-| Notifications | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
+| Try again when the model provider had trouble | How often a step is tried again by itself when the model provider had trouble; default 2, 0 for never. See [Running unattended](#running-unattended) |
+| Send a message to, and the events | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
 | Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
 | Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
 | Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
-| Merge on Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |
-| API keys and provider settings | Variables ending in `_API_KEY`, `_API_BASE` or `_API_VERSION`, any Aider option as `AIDER_...`, and settings of Claude Code as `ANTHROPIC_...` or `CLAUDE_CODE_...`. A stored key is never shown again; it can only be replaced or removed |
+| Merge when a ticket is Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |
+| API Keys and Provider Settings | Variables ending in `_API_KEY`, `_API_BASE` or `_API_VERSION`, any Aider option as `AIDER_...`, and settings of Claude Code as `ANTHROPIC_...` or `CLAUDE_CODE_...`. A stored key is never shown again; it can only be replaced or removed |
 
 **In `.env` on this machine only.** These decide what the harness container
 is and what it can reach, so they cannot be changed from the board. Run
@@ -975,7 +992,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
-| `LLM_URL` | not set | Default for the **Local LLM server** setting, used until one is saved in the board |
+| `LLM_URL` | not set | Default for the address of the **Local Model Server**, used until one is saved in the board |
 
 The board settings can also be given in `.env` as defaults: `AIDER_MODEL` and
 other `AIDER_*` options, provider variables, `HARNESS_BASE_BRANCH`,
@@ -1072,8 +1089,8 @@ given. See the security model in
 
 ## Importing tickets in bulk
 
-Click **Import CSV** on the board and paste CSV text; every row becomes an item
-in Backlog. The first line names the columns: `title` (required),
+Choose **Import CSV…** in the More menu (**···**) of the toolbar and paste CSV
+text; every row becomes a ticket in Backlog. The first line names the columns: `title` (required),
 `description`, `acceptance_criteria`, `priority`. Details are in the
 [user guide](docs/USER_GUIDE.md#importing-many-items-at-once).
 
@@ -1097,6 +1114,12 @@ curl -s -X POST -H 'Content-Type: application/json' -H "X-Board-Key: $BOARD_KEY"
 npm test          # node:test suite
 npm run codemap   # regenerate the generated section of docs/CODEMAP.md
 ```
+
+`scripts/ui-smoke.mjs` runs the page's script on a simulated page against the
+real server and clicks through it (the left panel, the board with its menus,
+the inspector, the keyboard shortcuts, Settings and the Pipeline editor); the
+command is at the top of the file. It finds handlers that throw and clicks
+that land wrongly, not how the page looks.
 
 ## Documentation
 
