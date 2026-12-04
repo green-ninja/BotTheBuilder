@@ -1237,7 +1237,7 @@ function renderHarness(harness) {
   lastHarness = harness.configured ? harness : null;
   // Servers without a launcher have no harness to show, and with it nothing to set up or to lay out steps for.
   box.hidden = !harness.configured;
-  $('#harness-pipeline').hidden = !harness.configured;
+  $('#pipeline-group').hidden = !harness.configured;
   $('#harness-settings').hidden = !harness.configured;
   notice.hidden = true;
   if (!harness.configured) return;

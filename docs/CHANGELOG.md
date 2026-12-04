@@ -34,7 +34,10 @@ What changed:
   became a toolbar: the project on screen and its number of tickets; the
   harness as a dot and a few words, with the rest in a popover (details, the
   tickets in hand, "Start automatically") and Start or Stop and Log beside
-  it; Pipeline, Filters and More; the search field and "New Ticket".
+  it; Pipeline, Filters and More, each a toolbar item of its own (they
+  shared one piece of glass at first; the human: "Those 3 have nothing to do
+  with each other so there's no point in making it visually like one
+  section"); the search field and "New Ticket".
   Suggestions, Lessons, Plan Tickets, Import CSV, the API documentation and
   the list of shortcuts are in the More menu, which carries a dot when
   suggestions or proposed lessons wait.

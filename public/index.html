@@ -82,10 +82,14 @@
           <button type="button" id="harness-stop" title="Stop the harness" aria-label="Stop the harness" hidden><svg class="icon"><use href="#i-stop"/></svg></button>
           <button type="button" id="harness-logs" title="Show the log of the harness" aria-label="Log of the harness"><svg class="icon"><use href="#i-log"/></svg></button>
         </div>
-        <div class="tb-group" role="group" aria-label="View">
-          <button type="button" id="harness-pipeline" title="Pipeline: the steps every ticket goes through (P)" hidden><svg class="icon"><use href="#i-pipeline"/></svg><span class="tb-label">Pipeline</span></button>
-          <span class="tb-sep"></span>
+        <!-- Pipeline, Filters and More have nothing to do with each other: each is a toolbar item of its own. -->
+        <div id="pipeline-group" class="tb-group" hidden>
+          <button type="button" id="harness-pipeline" title="Pipeline: the steps every ticket goes through (P)"><svg class="icon"><use href="#i-pipeline"/></svg><span class="tb-label">Pipeline</span></button>
+        </div>
+        <div class="tb-group round">
           <button type="button" id="filters-toggle" title="Filters" aria-label="Filters" aria-haspopup="dialog" aria-controls="filters" aria-expanded="false"><svg class="icon"><use href="#i-filter"/></svg></button>
+        </div>
+        <div class="tb-group round">
           <button type="button" id="more-open" title="More" aria-label="More" aria-haspopup="menu" aria-controls="more-menu" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
         </div>
       </div>

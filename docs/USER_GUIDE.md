@@ -905,7 +905,7 @@ that says so; switch to another branch and press **Start**.
 
 The harness has its place in the toolbar: a button that says what it is
 doing, then **Start** or **Stop** (only the one that applies is there) and
-**Log**. **Pipeline** stands in the group beside it, and **Settings** is the
+**Log**. **Pipeline** is the toolbar item beside it, and **Settings** is the
 gear at the foot of the left panel.
 
 | Control | What it does |

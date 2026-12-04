@@ -858,6 +858,19 @@ body.resizing-sidebar {
   background: var(--fill-2);
 }
 
+/* A toolbar item that stands alone and is a symbol only: a circle of glass. */
+.tb-group.round {
+  width: 36px;
+  justify-content: center;
+  padding: 0;
+}
+
+.tb-group.round button {
+  width: 28px;
+  min-width: 0;
+  padding: 0;
+}
+
 /* A toolbar item that is in force: filters that hide tickets. */
 .tb-group button.on {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -2668,11 +2681,6 @@ dialog .group-note {
 /* The ticket a menu is open for. */
 .card.context {
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent), 0 3px 10px var(--shadow-1);
-}
-
-/* A toolbar group without its first item needs no line after it. */
-.tb-group > [hidden] + .tb-sep {
-  display: none;
 }
 
 input[type='search'] {
