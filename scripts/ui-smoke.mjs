@@ -4,10 +4,8 @@
 // cannot: a handler that throws, a field that is not there, a click that lands on the wrong thing. It does not
 // see layout: how the page looks still has to be looked at.
 //
-// jsdom is not a dependency of the project. Install it somewhere and say where:
-//
-//   docker run --rm -v "$PWD":/work:ro -w /work node:26.13.1 sh -c \
-//     'mkdir /jsdom && cd /jsdom && npm init -y >/dev/null && npm install jsdom@26 >/dev/null && cd /work && JSDOM_DIR=/jsdom node scripts/ui-smoke.mjs'
+// jsdom is a development dependency (the image of the board is built without it). Run this with `npm run smoke`,
+// or with everything else through `scripts/check.sh`, which needs only Docker.
 //
 // Prints one line per check and exits with 1 if one failed.
 import { readFileSync } from 'node:fs';

@@ -43,7 +43,8 @@ change.
 
 | File | Purpose | Notes |
 | --- | --- | --- |
-| `scripts/ui-smoke.mjs` | A check of the page without a browser: runs `public/app.js` on a simulated page (jsdom, which is not a dependency: the file's head says how to run it) against the real server and clicks and types through the left panel, the Pipeline editor, the board with its menus and popovers, the inspector, the keyboard shortcuts and Settings. Sees handlers that throw and clicks that land wrongly; does not see layout. | - | - |
+| `scripts/ui-smoke.mjs` | A check of the page without a browser: runs `public/app.js` on a simulated page (jsdom, a development dependency; `npm run smoke`) against the real server and clicks and types through the left panel, the Pipeline editor, the board with its menus and popovers, the inspector, the keyboard shortcuts and Settings. Sees handlers that throw and clicks that land wrongly; does not see layout. | - | - |
+| `scripts/check.sh` | Every check in one command: the code map, the tests (failing also when any were skipped) and the click-through of the page. Without an argument it runs itself in the `node:26.13.1` image, so only Docker is needed; `--here` (what `npm run check` and `.github/workflows/check.yml` use) runs with the Node.js at hand. | - | - |
 | `scripts/codemap.js` | `npm run codemap`: rewrites the generated section of this file (file tree, JavaScript exports and functions, Python functions). `--check` exits 1 if it is stale. | No dependencies. Ignores `node_modules`, `.git`, `.env`, database files and editor folders. |
 | `test/server.test.js` | `npm test`: end-to-end tests against a real server on a random port with an in-memory database. | Covers the board key (what is locked, what opens it, that the agent token does not), transitions per actor, atomic claim, rejection comment, next-item order, token enforcement, review payload validation, activity log, ordering, CSV parsing and bulk import, archiving and its effect on the agent, upgrading a database in the old layout, the pipeline (definition, reporting steps in order, sending a ticket back a step and the limit, the supervisor between steps and its no-progress guard), the board filters (`public/filters.js`) and their form fields, the model choices of the pipeline editor (`public/models.js`), plans (validation, the routes, the supervisor starting and recording a planning run, `harness.py` writing a proposal), the readiness rule, usage, budgets and holds, failures (holds, retries after provider trouble, the breaker) and notifications (with a stand-in for the sender, and `harnessEvents` for the browser), the harness supervisor and settings API (with a fake launcher), several tickets at a time (a fake launcher with several slots, and the launcher against a fake Docker daemon with several containers), local LLM detection (against small fake LLM servers) and waiting while that server is down, the launcher including the projects-folder boundary creating a repository, merging a ticket's branch and pushing one for a pull request (`PUSH_SCRIPT` against a real git remote), pull requests and issues (with a stand-in for the GitHub API), (against a fake Docker daemon on a unix socket, and the creation and merge scripts against real git), delivery on the move to Done, tickets per project (listing, ordering, moving between projects, the harness choosing the folder by ticket), `harness.py` end to end (with a stand-in for Aider; needs `python3` and `git`), the coding tools (stand-ins for Claude Code's stream output and for a host command), screenshot steps (a real app, with a stand-in for the browser), lessons and replays, the download cache (the launcher's mount, the setting, the environment of commands), notes on lines of a change (`parsePatch`, the routes, the rejection text), OpenAPI route coverage and code map freshness. Also: reading a ticket's changes (route, launcher container, and `DIFF_SCRIPT` on a real repository). |
 | `package.json`, `package-lock.json` | Scripts (`start`, `test`, `codemap`) and the single dependency (`express`). | The lock file is required by `npm ci` in the Dockerfile. |
@@ -237,6 +238,9 @@ browser (public/app.js refreshHarness)
 .
 ├── .dockerignore
 ├── .env.example
+├── .github/
+│   └── workflows/
+│       └── check.yml
 ├── .gitignore
 ├── AGENT_API.md
 ├── db.js
@@ -273,6 +277,7 @@ browser (public/app.js refreshHarness)
 │   └── style.css
 ├── README.md
 ├── scripts/
+│   ├── check.sh
 │   ├── codemap.js
 │   └── ui-smoke.mjs
 ├── server.js

@@ -1113,15 +1113,19 @@ curl -s -X POST -H 'Content-Type: application/json' -H "X-Board-Key: $BOARD_KEY"
 ## Development
 
 ```sh
-npm test          # node:test suite
+scripts/check.sh  # every check, in a container: needs only Docker
+npm run check     # the same with the Node.js on this computer
+npm test          # node:test suite alone
+npm run smoke     # the click-through of the page alone
 npm run codemap   # regenerate the generated section of docs/CODEMAP.md
 ```
 
-`scripts/ui-smoke.mjs` runs the page's script on a simulated page against the
-real server and clicks through it (the left panel, the board with its menus,
-the inspector, the keyboard shortcuts, Settings and the Pipeline editor); the
-command is at the top of the file. It finds handlers that throw and clicks
-that land wrongly, not how the page looks.
+`scripts/ui-smoke.mjs` runs the page's script on a simulated page (jsdom, a
+development dependency) against the real server and clicks through it (the
+left panel, the board with its menus, the inspector, the keyboard shortcuts,
+Settings and the Pipeline editor). It finds handlers that throw and clicks
+that land wrongly, not how the page looks. The checks also run on GitHub for
+every push and pull request.
 
 ## Documentation
 

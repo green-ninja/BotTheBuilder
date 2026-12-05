@@ -7288,6 +7288,20 @@ test('openapi.json documents exactly the routes the server has', async (t) => {
   assert.match(docsPage.headers.get('content-type'), /^text\/html/);
 });
 
+test('the version is the same wherever it is written', () => {
+  const read = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'));
+  const { version } = read('package.json');
+  const lock = read('package-lock.json');
+  const api = read('openapi.json');
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual([lock.version, lock.packages[''].version, api.info.version], [version, version, version]);
+  // The example of its own answer in the API description carries it too.
+  assert.ok(JSON.stringify(api.paths['/openapi.json']).includes(`"version":"${version}"`));
+  // The image of the board is built without what only the checks need.
+  assert.deepEqual(Object.keys(read('package.json').dependencies), ['express']);
+  assert.match(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'), /npm ci --omit=dev/);
+});
+
 test('docs/CODEMAP.md generated section is up to date', () => {
   execFileSync(process.execPath, [join(ROOT, 'scripts', 'codemap.js'), '--check'], { stdio: 'pipe' });
 });

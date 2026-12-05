@@ -11,9 +11,14 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
+    "smoke": "node scripts/ui-smoke.mjs",
+    "check": "sh scripts/check.sh --here",
     "codemap": "node scripts/codemap.js"
   },
   "dependencies": {
     "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
   }
 }

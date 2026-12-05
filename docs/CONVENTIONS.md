@@ -183,6 +183,8 @@ Without Docker:
 npm ci                        # install dependencies
 npm start                     # run on http://127.0.0.1:8000, data in ./data.db
 npm test                      # run the node:test suite
+npm run smoke                 # the click-through of the page on a simulated page (scripts/ui-smoke.mjs)
+npm run check                 # everything: the code map, the tests and the click-through
 npm run codemap               # regenerate the generated section of docs/CODEMAP.md
 npm run codemap -- --check    # exit 1 if that section is stale (also run by npm test)
 ```
@@ -204,19 +206,25 @@ docker rm -f botthebuilder-harness       # the Aider harness container is create
 
 `docker compose up` starts two services: `botthebuilder` and `harness-launcher`.
 `npm test` runs `harness.py` against a stand-in for Aider when `python3` and
-`git` are installed, and skips those tests otherwise. Without Node.js on the
-machine, the suite can be run in the official image, which has all three:
+`git` are installed, and skips those tests otherwise. `npm run check` fails
+when tests were skipped, so that code that was never run is not reported as
+passing. Without Node.js on the machine, one command runs every check in the
+official image, which has all three (it installs the dependencies there if
+they are missing):
 
 ```sh
-docker run --rm -v "$PWD":/work -w /work node:26.13.1 node --test
+scripts/check.sh
 ```
+
+The same checks run on GitHub for every push and pull request
+(`.github/workflows/check.yml`).
 
 The agent reaches the API at `http://botthebuilder:8000` on the Docker network
 `agent-net`.
 
 ## Before submitting a change
 
-1. `npm test` passes.
+1. `scripts/check.sh` (or `npm run check`) passes.
 2. New behaviour has a test in `test/server.test.js`.
 3. `npm run codemap` has been run and the prose in `docs/CODEMAP.md` is current.
 4. Every affected doc from the table above is updated.
