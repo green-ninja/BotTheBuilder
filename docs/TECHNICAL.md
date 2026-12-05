@@ -113,7 +113,7 @@ array.
 | --- | --- | --- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
-| `author` | TEXT | NOT NULL: `human` or an agent name |
+| `author` | TEXT | NOT NULL: `human`, `github` (what a reviewer or a check said on GitHub), `BotTheBuilder` (the board itself) or an agent name, which can be none of these (see "Agent names" in the security model) |
 | `body` | TEXT | NOT NULL |
 | `created_at` | TEXT | NOT NULL |
 
@@ -123,7 +123,7 @@ array.
 | --- | --- | --- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
-| `actor` | TEXT | NOT NULL: `human` or an agent name |
+| `actor` | TEXT | NOT NULL: `human`, `github`, `BotTheBuilder` or an agent name |
 | `action` | TEXT | NOT NULL, CHECK one of `created`, `edited`, `status`, `comment`, `archived`, `unarchived` |
 | `from_status`, `to_status` | TEXT | set for `status`; `to_status` also for `created` |
 | `detail` | TEXT | edited field names, comment excerpt, claiming agent, or docs checklist |
@@ -1685,6 +1685,19 @@ This is a single-user tool for a trusted machine. The protections are:
   stored token is printed in the startup log on every start, because the log
   is the documented place to find it and container logs do not survive
   `docker compose down`.
+- **Agent names.** An agent says who it is (`agent` in a claim, and
+  optionally in a comment, a question, a suggestion, a summary and a step
+  report), and that name becomes the author of what it posts. `harness.py`
+  hands comments by `human` and `github` to every later step as
+  instructions, and `BotTheBuilder` is the board's own voice, so `agentName`
+  in `server.js` accepts only letters `A-Z` and `a-z`, digits, dots,
+  underscores and hyphens (no letter of another alphabet that merely looks
+  the same) and refuses the names the server itself writes under, in any
+  case: `human`, `github`, `botthebuilder` and the board's former name
+  (`FORMER_AUTHOR` in `db.js`: the upgrade step of 1.21 renames what was
+  written under it to `BotTheBuilder` at every start, so a comment signed
+  with it would become the board's own). Code in an agent container can
+  therefore not plant a comment under a trusted name.
 - **Escaping.** Ticket text can come from an agent, so the UI inserts all text
   with `textContent` and never with `innerHTML`. Markdown is shown as plain
   text, not rendered. A Content-Security-Policy (`default-src 'self'`, no
@@ -1804,7 +1817,9 @@ Known limits, accepted for a local tool:
   and the usual DNS-rebinding caveat for unauthenticated localhost services
   applies. The agent-side workflow rules are then a guarantee only for
   requests made through `/api/agent`.
-- The token is static and shared by all agents; agent names are self-declared.
+- The token is static and shared by all agents; agent names are self-declared,
+  so one agent can sign as another. It cannot sign as the human or the board:
+  see "Agent names" above.
 
 ## Deployment and network model
 

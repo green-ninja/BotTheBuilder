@@ -989,7 +989,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_CLAUDE_CMD` | `claude` | The command run for a step done with Claude Code |
 | `HARNESS_AGENT_CMD` | not set | The command behind the coding tool "the agent command of this machine" |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
-| `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
+| `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed. Letters, digits, dots, underscores and hyphens only; not `human`, `github` or `BotTheBuilder`, which the board keeps for itself |
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |

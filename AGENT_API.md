@@ -13,6 +13,13 @@ is done; you pick up tickets, do them, and submit them for review.
   and used as the author of your comments. The item's `assignee` field stays
   your name after you have submitted it, so the human can see who did the
   work; `assignments` lists every agent that has taken the item before.
+  A name consists of letters `A-Z` and `a-z`, digits, dots, underscores and
+  hyphens, at most 64 characters. The names the board itself writes under are
+  not yours to use, in any spelling of upper and lower case: `human`,
+  `github` and `BotTheBuilder` (and the name the board had before it was
+  called that). A name that breaks these rules is refused with `422`,
+  wherever you give it (`agent` in a claim, a comment, a question, a
+  suggestion, a summary or a step report).
 
 The examples below assume:
 

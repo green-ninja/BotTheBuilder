@@ -1333,7 +1333,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "maxLength": 200, "description": "Title of the proposed ticket, one line" }, "description": { "type": "string", "maxLength": 5000, "description": "What should be done and why" }, "agent": { "type": "string", "description": "Who suggests it; default: the name that claimed the item" } } },
+              "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "maxLength": 200, "description": "Title of the proposed ticket, one line" }, "description": { "type": "string", "maxLength": 5000, "description": "What should be done and why" }, "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Who suggests it; default: the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" } } },
               "example": { "title": "The export has no tests", "description": "reports.js is not covered by any test.", "agent": "claude-1" }
             }
           }
@@ -1360,7 +1360,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "description": "Author of the comment; default: the name that claimed the item" }, "step": { "type": "integer", "description": "Which step asks, where the item is on several steps that run side by side. Left out: the step the item is on" } } },
+              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Author of the comment; default: the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }, "step": { "type": "integer", "description": "Which step asks, where the item is on several steps that run side by side. Left out: the step the item is on" } } },
               "example": { "question": "Should the export be CSV or JSON? The ticket does not say. CSV is simpler to open in a spreadsheet.", "agent": "claude-1" }
             }
           }
@@ -1440,7 +1440,7 @@
                 "properties": {
                   "summary": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "The summary" },
                   "upto": { "type": "integer", "minimum": 1, "description": "The id of the last comment the summary covers. A comment of this item, and not one before what the summary there is covers" },
-                  "agent": { "type": "string", "description": "The agent's name, for the activity log. Defaults to the agent that claimed the item" }
+                  "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "The agent's name, for the activity log. Defaults to the agent that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
                 }
               },
               "example": { "summary": "Plan in force: add an export button to the list view...", "upto": 41, "agent": "aider" }
@@ -1916,7 +1916,7 @@
           "step": { "type": "integer", "minimum": 0, "description": "Index (0 = first) of the step that was run. Must equal the item's pipeline_step" },
           "result": { "type": "string", "enum": ["done", "send_back"], "default": "done", "description": "done: the step's requirements are met and the item moves on. send_back: they are not met and the previous step has to be redone" },
           "output": { "type": "string", "description": "The result of the step: the written answer of an analyse step, or a note on what a code step changed. Stored as a comment" },
-          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional author name. Defaults to the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "HarnessConfig": {
@@ -2292,7 +2292,7 @@
         "description": "Body of POST /api/agent/items/{id}/claim.",
         "required": ["agent"],
         "properties": {
-          "agent": { "type": "string", "maxLength": 64, "description": "The agent's name. Shown on the card and used as comment author. Must not be \"human\"" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "The agent's name. Shown on the card and used as comment author. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "AgentCommentRequest": {
@@ -2301,7 +2301,7 @@
         "required": ["body"],
         "properties": {
           "body": { "type": "string", "description": "Comment text (markdown), not empty" },
-          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item, else \"agent\"" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional author name. Defaults to the name that claimed the item, else \"agent\". Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "ReviewRequest": {

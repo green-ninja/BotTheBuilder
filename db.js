@@ -4,6 +4,9 @@
 import { DatabaseSync } from 'node:sqlite';
 
 export const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
+// The author the product wrote its own comments under before it was renamed (1.21). `migrate` turns it into
+// "BotTheBuilder" at every start, which is why server.js lets no agent use it as its name.
+export const FORMER_AUTHOR = 'pm-tool';
 
 const ACTIVITY_TABLE = `
 CREATE TABLE IF NOT EXISTS activity (
@@ -327,8 +330,8 @@ function migrate(db) {
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
   // comments it wrote itself (on a merge) carried its old name as author.
-  db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = 'pm-tool'").run();
-  db.prepare("UPDATE activity SET actor = 'BotTheBuilder' WHERE actor = 'pm-tool'").run();
+  db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = ?").run(FORMER_AUTHOR);
+  db.prepare("UPDATE activity SET actor = 'BotTheBuilder' WHERE actor = ?").run(FORMER_AUTHOR);
 
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
   // change a CHECK constraint in place, so the table is rebuilt with its rows.

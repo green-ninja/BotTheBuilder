@@ -4,7 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
-import { STATUSES, openDb } from './db.js';
+import { FORMER_AUTHOR, STATUSES, openDb } from './db.js';
 import { CHECK_KINDS, sendBackTarget, shapeProblems, stageExits, stageOf, stagesOf } from './public/pipeline.js';
 import { readyProblems } from './public/ready.js';
 
@@ -211,9 +211,19 @@ function itemFields(body, { partial }) {
   return fields;
 }
 
+// The names the server itself writes comments and moves under. A comment by "human" or "github" is an instruction
+// to every later step, and one by "BotTheBuilder" is the board's own word, so no agent may sign with them.
+// The board's former name belongs to them: an upgrade step in db.js renames whatever was written under it to
+// "BotTheBuilder" at every start, so a comment signed with it would turn into one of the board's own.
+const RESERVED_NAMES = ['human', 'github', 'botthebuilder', FORMER_AUTHOR];
+// Plain ASCII only, so that no name can merely look like a reserved one ("humаn" with a Cyrillic letter).
+const AGENT_NAME = /^[A-Za-z0-9._-]+$/;
+
+/** The name an agent gives for itself: checked wherever it becomes the author of something. */
 function agentName(value) {
   const name = requiredText(value, 'agent', MAX_AGENT_NAME);
-  if (name.toLowerCase() === 'human') throw new HttpError(422, 'agent must not be "human"');
+  if (!AGENT_NAME.test(name)) throw new HttpError(422, 'agent must consist of letters (A-Z, a-z), digits, dots, underscores and hyphens only, for example "claude-1"');
+  if (RESERVED_NAMES.includes(name.toLowerCase())) throw new HttpError(422, `agent must not be "${name}": that name is reserved for the human and for the board itself`);
   return name;
 }
 
