@@ -45,11 +45,13 @@ answer for minutes), so it is worth trying again later.
 Python standard library only; it must run on the Python of the Aider image.
 """
 
+import codecs
 import collections
 import http.client
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -123,6 +125,9 @@ LOOP_WINDOW = 200
 LOOP_DISTINCT = 30
 LOOP_MIN_LINE = 20
 OUTPUT_TAIL_LINES = 40
+# How long the output of a program is still read after the program itself has ended or was stopped. Something it
+# started may hold the output open for much longer (a server left running in the background); that is not waited for.
+PIPE_GRACE_SECONDS = 3
 MAX_FOLLOW_UPS = 3  # how many follow-up tickets one step may suggest
 MAX_LESSONS = 2  # how many lessons one step may propose
 COMMAND_TAIL_LINES = 120  # how much of a test step's output is kept for the ticket
@@ -1260,19 +1265,102 @@ def aider_command(prompt_file, kind, files=(), images=(), step_model="", bare=Fa
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
+# When the step this container does has to be over. One deadline for everything the step runs: a step can call its
+# coding tool many times (a summary of the conversation first, a long diff part by part, then the step itself),
+# and with a time limit for each call it could take many times the limit the human set.
+DEADLINE = {"at": None}
+
+
+def start_clock():
+    """Starts the time limit of the step (HARNESS_TIMEOUT_MINUTES) now."""
+    DEADLINE["at"] = time.monotonic() + TIMEOUT_MINUTES * 60
+
+
+def time_left():
+    """How many seconds the step has left before its time limit."""
+    if DEADLINE["at"] is None:
+        start_clock()
+    return DEADLINE["at"] - time.monotonic()
+
+
+def kill_group(process):
+    """Kills a program that was started in a process group of its own, and everything it started that is still in that group."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass  # nothing of it is left
+
+
+def feed(pipe, text):
+    """Writes `text` to the standard input of a program and closes it. Meant for a thread of its own: a program that does not read must not hold the harness up."""
+    data = text.encode("utf-8", errors="replace")
+    try:
+        while data:
+            data = data[os.write(pipe.fileno(), data):]
+        pipe.close()
+    except (OSError, ValueError):
+        pass  # the program ended without reading all of it
+
+
+def read_output(process, take):
+    """Hands what a program prints to `take`, line by line, until the program has ended.
+
+    The pipe is read directly and never waited on for longer than a moment,
+    instead of line by line through a file object. A program can end, or be
+    killed, while something it started still holds its output open: a server
+    left running in the background, a process that moved to a session of its
+    own and so escaped the kill of the group. A plain read would wait for
+    that to close the pipe, possibly for ever. Here, once the program itself
+    is gone, reading goes on for PIPE_GRACE_SECONDS (enough for what it had
+    printed) and then stops. Line ends are treated as in text mode.
+    """
+    fd = process.stdout.fileno()
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending, gone_at = "", None
+    while True:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        if ready:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break  # everything that could write to the pipe has closed it
+            text = pending + decoder.decode(chunk)
+            held = "\r" if text.endswith("\r") else ""  # may be the first half of a line end that is still coming
+            lines = text[: len(text) - len(held)].replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            pending = lines.pop() + held
+            for line in lines:
+                take(line + "\n")
+        if process.poll() is not None:
+            gone_at = gone_at or time.monotonic()
+            if time.monotonic() - gone_at > PIPE_GRACE_SECONDS:
+                log("the program has ended, but something it started keeps its output open; that is not waited for")
+                break
+    if pending.strip("\r"):
+        take(pending.rstrip("\r"))
+    process.wait()
+    process.stdout.close()
+
+
 def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
     """Runs a coding tool in the working copy (or in `cwd`) and passes what it prints on to the log.
 
     Returns (exit code or None if it was stopped, last lines of what was
-    logged, reason it was stopped or None). It is stopped when it exceeds the
-    time limit, when it keeps printing the same lines, or when it prints far
-    too much. `show`, if given, turns a line the tool printed into the text
-    to log, or None to log nothing for it.
+    logged, reason it was stopped or None). It is stopped when the step's time
+    limit is over (time_left: one limit for all the calls of a step), when it
+    keeps printing the same lines, or when it prints far too much. Stopping
+    kills the tool's whole process group, so also what the tool started.
+    `show`, if given, turns a line the tool printed into the text to log, or
+    None to log nothing for it.
     """
+    out_of_time = "The step did not finish within its time limit of %g minutes, and %s was stopped." % (TIMEOUT_MINUTES, name)
+    left = time_left()
+    if left <= 0:
+        return None, "", out_of_time  # an earlier call of this step used the time up
     log("running: " + " ".join(shlex.quote(part) for part in command))
     try:
+        # A session of its own makes the tool the head of a process group, which can be killed as a whole. No
+        # buffering: the pipes are read and written directly (read_output, feed).
         process = subprocess.Popen(
-            command, cwd=cwd or CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            command, cwd=cwd or CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, start_new_session=True
         )
     except OSError as error:
         raise TicketFailed(
@@ -1283,43 +1371,39 @@ def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
     def stop(reason):
         if not stopped:
             stopped.append(reason)
-            process.kill()
-
-    def feed():
-        try:
-            process.stdin.write(stdin_text)
-            process.stdin.close()
-        except (OSError, ValueError):
-            pass  # the tool ended without reading all of it
+            kill_group(process)
 
     if stdin_text is not None:
-        threading.Thread(target=feed, daemon=True).start()
-    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop, ["%s did not finish within %g minutes and was stopped." % (name, TIMEOUT_MINUTES)])
+        threading.Thread(target=feed, args=(process.stdin, stdin_text), daemon=True).start()
+    timer = threading.Timer(left, stop, [out_of_time])
     timer.start()
     tail = []
     recent = collections.deque(maxlen=LOOP_WINDOW)
-    printed = 0
+    printed = [0]
+
+    def take(raw):
+        line = raw if show is None else show(raw)
+        if line is None:
+            return
+        if not line.endswith("\n"):
+            line += "\n"
+        print(line, end="", flush=True)
+        tail.extend(line.rstrip().splitlines())
+        del tail[:-OUTPUT_TAIL_LINES]
+        printed[0] += len(line)
+        text = line.strip()
+        if len(text) >= LOOP_MIN_LINE:
+            recent.append(text)
+        if len(recent) == LOOP_WINDOW and len(set(recent)) <= LOOP_DISTINCT:
+            stop("The model got stuck repeating the same lines over and over and was stopped.")
+        elif MAX_OUTPUT_CHARS and printed[0] > MAX_OUTPUT_CHARS:
+            stop("The model wrote more than %d characters without finishing and was stopped." % MAX_OUTPUT_CHARS)
+
     try:
-        for raw in process.stdout:
-            line = raw if show is None else show(raw)
-            if line is None:
-                continue
-            if not line.endswith("\n"):
-                line += "\n"
-            print(line, end="", flush=True)
-            tail.extend(line.rstrip().splitlines())
-            del tail[:-OUTPUT_TAIL_LINES]
-            printed += len(line)
-            text = line.strip()
-            if len(text) >= LOOP_MIN_LINE:
-                recent.append(text)
-            if len(recent) == LOOP_WINDOW and len(set(recent)) <= LOOP_DISTINCT:
-                stop("The model got stuck repeating the same lines over and over and was stopped.")
-            elif MAX_OUTPUT_CHARS and printed > MAX_OUTPUT_CHARS:
-                stop("The model wrote more than %d characters without finishing and was stopped." % MAX_OUTPUT_CHARS)
-        process.wait()
+        read_output(process, take)
     finally:
         timer.cancel()
+        kill_group(process)  # nothing the tool started outlives its call
     return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
 
 
@@ -1606,31 +1690,33 @@ def run_command(command):
     """Runs the command of a test step in the working copy.
 
     Returns (exit code, or None if it ran out of time and was stopped; the
-    last lines it printed).
+    last lines it printed). The command runs in a process group of its own,
+    which is killed as a whole when the time is up and when the command ends.
     """
     env = command_env()
-    process = subprocess.Popen(
-        ["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
-    )
+    left = time_left()
+    if left <= 0:
+        return None, ""
+    process = subprocess.Popen(["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, start_new_session=True)
     stopped = []
 
     def stop():
         stopped.append(True)
-        try:
-            os.killpg(process.pid, signal.SIGKILL)  # the command and everything it started
-        except OSError:
-            pass
+        kill_group(process)  # the command and everything it started
 
-    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop)
+    timer = threading.Timer(left, stop)
     timer.start()
     tail = collections.deque(maxlen=COMMAND_TAIL_LINES)
+
+    def take(line):
+        print(line, end="" if line.endswith("\n") else "\n", flush=True)
+        tail.append(line.rstrip())
+
     try:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            tail.append(line.rstrip())
-        process.wait()
+        read_output(process, take)
     finally:
         timer.cancel()
+        kill_group(process)  # a server the command left running, say
     return (None if stopped else process.returncode), "\n".join(tail).strip()
 
 
@@ -1734,10 +1820,7 @@ def run_screenshots(item, step, index):
         shots = take_pictures(urls)
     finally:
         if process and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)  # the app and everything it started
-            except OSError:
-                pass
+            kill_group(process)  # the app and everything it started
     lines = []
     for number, (path, url, problems) in enumerate(shots, 1):
         name = "step-%d-page-%d.png" % (index + 1, number)
@@ -1872,6 +1955,7 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     target = send_back_target(steps, index)
     may_send_back = target >= 0 and (target > index or max_returns > 0)
     output = ""
+    start_clock()
     try:
         branch, _ = checkout_ticket_branch(item)
         start = git("rev-parse", "HEAD")
@@ -2140,6 +2224,7 @@ def make_plan():
     git("checkout", "--quiet", "--detach", "origin/" + BASE_BRANCH)
     tool = TOOL if TOOL in TOOL_NAMES else "aider"
     prompt = plan_prompt(plan, tool)
+    start_clock()
     log("plan %s: writing tickets for the goal with %s" % (PLAN, TOOL_NAMES[tool]))
     result = {}
     try:

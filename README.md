@@ -961,7 +961,7 @@ database and apply to work that starts from then on.
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
-| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Time limit per step | Minutes one pipeline step may take before it is stopped, together with everything it started; default 60. It is one limit for the whole step, however often the step calls its coding tool |
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send failed checks back to the agent | With pull requests: failing checks reject the ticket by themselves. Off by default |

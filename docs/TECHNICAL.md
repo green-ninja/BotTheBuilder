@@ -1666,7 +1666,23 @@ Per step:
   derived from those changed files: paths under `docs/`, Markdown and similar,
   or OpenAPI files count as documentation; if there are none, `docs_updated`
   is false with that as the reason.
-- `HARNESS_TIMEOUT_MINUTES` applies to each step.
+- `HARNESS_TIMEOUT_MINUTES` applies to each step, as one deadline for
+  everything the step runs (`start_clock`, `time_left`). A step can call its
+  coding tool many times (a summary of the conversation first, a long diff
+  part by part, then the step itself): each call gets what is left of the
+  limit, and a call for which nothing is left is not started. The command of
+  a test step has the same deadline.
+- Stopping (`run_process`, `run_command`): the tool or command is started in
+  a session of its own, so it heads a process group, and stopping it kills
+  the group (`kill_group`): the tool and what it started. The group is also
+  killed when the tool ends by itself, so nothing it left running outlives
+  its call. Its output is read by `read_output`, straight from the pipe with
+  `select` and never waited on for longer than half a second: once the tool
+  itself is gone, reading goes on for 3 seconds (`PIPE_GRACE_SECONDS`) and
+  then stops, even if something the tool started (a server in the
+  background, a process that moved to another session and escaped the kill)
+  still holds the pipe open. A plain line-by-line read would wait for that
+  process to end.
 
 Exit codes: 0 the step was completed or there was nothing to do, 1 the step
 failed, 2 configuration problem (no token or a wrong one, no pipeline,

@@ -433,7 +433,7 @@ The other fields are optional. The table says in which pane each one is:
 | Field | Use it to |
 | --- | --- |
 | Coding tool (General) | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
-| Time limit per step (General) | Stop the coding tool if one pipeline step takes longer than this many minutes. |
+| Time limit per step (General) | Stop a pipeline step, with everything it started, if it takes longer than this many minutes. The limit is for the whole step, also when the step asks the model several times (as it does for a long ticket). |
 | Delivery of approved work, GitHub token, Send failed checks back to the agent (GitHub) | Review and merge on GitHub instead of on your machine. See "Reviewing on GitHub instead" below. |
 | Keep a download cache per project (General) | Make test steps faster: packages your project installs (with `npm ci`, `pip install` and the like) are downloaded once and kept, instead of once per step. |
 | The pane Long Tickets | When the conversation on a ticket is summarised for the model, and how a large change is read. See "Long tickets" below. |

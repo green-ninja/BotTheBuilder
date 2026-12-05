@@ -5438,7 +5438,10 @@ test('harness.py runs one pipeline step per run and passes results on through th
  * A repository with one commit on `main` and a stand-in for Aider, for the tests of how harness.py deals with
  * branches and with things going wrong. The stand-in notes every call (the ticket, and whether it was asked for an
  * answer) and then does what STUB_MODE says: "work" (the default) commits a line to work-<ticket>.txt, "noop"
- * changes nothing. Asked for an answer, it writes one into the chat history the way Aider does.
+ * changes nothing. "hang" never finishes, and has started a program of its own that would leave the file
+ * `still-alive` behind if it lived for two and a half seconds. "linger" does the work and ends, but leaves a program
+ * running, in a session of its own, that keeps the output open for half a minute (its process id is in `linger.pid`).
+ * Asked for an answer, it writes one into the chat history the way Aider does.
  */
 function harnessSetup(t, base) {
   const dir = mkdtempSync(join(tmpdir(), 'btb-harness-'));
@@ -5456,17 +5459,27 @@ function harnessSetup(t, base) {
   const stub = join(dir, 'stub-aider.mjs');
   const stubLog = join(dir, 'stub-log.jsonl');
   writeFileSync(stub, `
-    import { execFileSync } from 'node:child_process';
-    import { appendFileSync, readFileSync } from 'node:fs';
+    import { execFileSync, spawn } from 'node:child_process';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
     const args = process.argv.slice(2);
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     const id = prompt.match(/ticket #(\\d+)/)[1];
     const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
     const mode = process.env.STUB_MODE ?? 'work';
     appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode }) + '\\n');
+    if (mode === 'hang') {
+      spawn('sh', ['-c', 'sleep 2.5 && touch "$STUB_DIR/still-alive"'], { stdio: 'inherit' });
+      console.log('thinking, for ever');
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+    }
+    if (mode === 'linger') {
+      const left = spawn('sleep', ['30'], { stdio: 'inherit', detached: true });
+      writeFileSync(process.env.STUB_DIR + '/linger.pid', String(left.pid));
+      left.unref();
+    }
     if (ask) {
       appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n# aider chat started at 2026-12-05 10:00:00\\n\\n#### the prompt\\n\\nREPORT for ticket ' + id + ': all is well.\\n\\n> Tokens: 10 sent, 10 received.  \\n');
-    } else if (mode === 'work') {
+    } else if (mode === 'work' || mode === 'linger') {
       appendFileSync('work-' + id + '.txt', 'a round of work\\n');
       execFileSync('git', ['add', '-A']);
       execFileSync('git', ['commit', '--quiet', '-m', 'stub: work on ticket ' + id]);
@@ -5474,7 +5487,7 @@ function harnessSetup(t, base) {
   `);
   const stubCalls = () => (existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
   const runHarness = async (extraEnv = {}) => {
-    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_DIR: dir, ...extraEnv };
     try {
       return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
     } catch (err) {
@@ -5651,6 +5664,64 @@ test('harness.py waits out a restart of the board, and gives up in the way that 
   run = await runHarness({ ...quick, BOTTHEBUILDER_URL: nowhere, HARNESS_BOARD_WAIT_SECONDS: '0.2' });
   assert.equal(run.code, 3, run.stdout);
   assert.match(run.stdout, /could not be reached for 0\.2 seconds/);
+});
+
+test('harness.py stops a step with everything it started when its time is up, and is not held up by what a tool leaves running', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Tests', kind: 'test', command: 'echo started; (sleep 2.5 && touch "$TMPDIR/mark") & sleep 60' }] });
+  const { dir, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The coding tool does not finish, and has started a program of its own. When the time limit is up both are
+  // stopped, and the harness does not wait for either. (Whether the program got to leave its mark is looked at
+  // further down, when it would have had the time to.)
+  const first = await itemIn('To Do', { title: 'Hangs' });
+  const hangBegan = Date.now();
+  let run = await runHarness({ STUB_MODE: 'hang', HARNESS_TIMEOUT_MINUTES: '0.02' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.ok(Date.now() - hangBegan < 20_000, 'stopped at the time limit, not when the stand-in would have finished');
+  assert.match((await item(first)).comments.at(-1).body, /at step 1\/2 "Write the code": The step did not finish within its time limit of 0\.02 minutes, and Aider was stopped\.[\s\S]*thinking, for ever/);
+
+  // The tool does its work and ends, but leaves something running that keeps its output open (a server it started
+  // in the background, say). The step is done when the tool is done.
+  const lingerBegan = Date.now();
+  run = await runHarness({ STUB_MODE: 'linger' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.ok(Date.now() - lingerBegan < 20_000, 'not held up until the program that was left running ends');
+  assert.match(run.stdout, /the program has ended, but something it started keeps its output open; that is not waited for/);
+  assert.equal((await item(first)).pipeline_step, 1);
+  process.kill(Number(readFileSync(join(dir, 'linger.pid'), 'utf8')));
+  await pause(Math.max(0, 4500 - (Date.now() - hangBegan)));
+  assert.equal(existsSync(join(dir, 'still-alive')), false, 'what the tool that hung had started was stopped with it');
+
+  // The command of a test step is stopped the same way, with what it started.
+  const commandBegan = Date.now();
+  run = await runHarness({ HARNESS_TIMEOUT_MINUTES: '0.02', TMPDIR: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(first)).comments.at(-1).body, /at step 2\/2 "Tests": The command `.*` did not finish within 0\.02 minutes and was stopped\.[\s\S]*started/);
+
+  // The time limit is for the step, not for each call of the tool: a step that calls its tool several times (a
+  // summary first, a long diff in parts) has one limit for all of them. Here the first call is quick, the second
+  // is stopped when the limit is up, and the third is not started any more.
+  const code = `
+import json, time, harness
+harness.start_clock()
+runs = []
+for seconds in ("0.2", "30", "30"):
+    began = time.monotonic()
+    code, _, stopped = harness.run_process(["sleep", seconds], "The tool", cwd=".")
+    runs.append([code, stopped, time.monotonic() - began])
+print("RUNS " + json.dumps(runs))
+`;
+  const { stdout } = await promisify(execFile)(python, ['-c', code], { cwd: ROOT, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', HARNESS_TIMEOUT_MINUTES: '0.03' } });
+  const runs = JSON.parse(stdout.split('RUNS ')[1]);
+  const outOfTime = 'The step did not finish within its time limit of 0.03 minutes, and The tool was stopped.';
+  assert.deepEqual(runs.map(([exit, stopped]) => [exit, stopped]), [[0, null], [null, outOfTime], [null, outOfTime]]);
+  assert.ok(runs[1][2] < 5 && runs[2][2] < 1, `the second call got what was left of the limit, the third nothing: ${runs.map((entry) => entry[2].toFixed(1))}`);
+
+  await pause(Math.max(0, 4500 - (Date.now() - commandBegan)));
+  assert.equal(existsSync(join(dir, 'mark')), false, 'what the command of the test step had started was stopped with it');
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.
