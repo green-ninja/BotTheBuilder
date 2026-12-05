@@ -39,13 +39,14 @@ the mounted repository.
 Exit codes: 0 = the step was completed (or there was nothing to do), 1 = the
 step failed (the ticket stays In Progress at that step, with a comment that
 says why), 2 = configuration problem, 3 = the step failed in a way that may
-pass by itself (the model provider had trouble), so it is worth trying again
-later.
+pass by itself (the model provider had trouble, or BotTheBuilder did not
+answer for minutes), so it is worth trying again later.
 
 Python standard library only; it must run on the Python of the Aider image.
 """
 
 import collections
+import http.client
 import json
 import os
 import re
@@ -151,6 +152,11 @@ SHOTS_DIR = os.path.join(WORK_DIR, "screenshots")
 # given an address and a file name and writes a PNG picture of the page there. A setting of the host only.
 SHOT_CMD = shlex.split(os.environ.get("HARNESS_SCREENSHOT_CMD", ""))
 CHECK_KINDS = ("test", "screenshot")  # steps without a model, which send the ticket back to a code step
+# BotTheBuilder is restarted when it is updated ("docker compose up -d --build"), which takes it away for a
+# minute or so in the middle of whatever step is running. A request it does not answer is therefore tried again
+# for this long, with this pause between two tries, before the harness gives up.
+BOARD_WAIT_SECONDS = float(os.environ.get("HARNESS_BOARD_WAIT_SECONDS", "300"))
+BOARD_RETRY_SECONDS = float(os.environ.get("HARNESS_BOARD_RETRY_SECONDS", "5"))
 DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
 DOC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml")
 
@@ -165,6 +171,16 @@ class TicketFailed(Exception):
 
 class Transient(TicketFailed):
     """The step failed, but for a reason that may pass: the model provider had trouble (exit code 3)."""
+
+
+class Unreachable(Exception):
+    """BotTheBuilder did not answer for as long as the harness waits for it (exit code 3).
+
+    Not a TicketFailed: there is nobody to report the failure to. The exit
+    code is the one for "it may pass", so that the supervisor tries this
+    ticket's step again later instead of holding every harness container, as
+    it does for a configuration problem.
+    """
 
 
 # What a coding tool prints when the model provider, not the task, is the problem: too many requests, an
@@ -194,6 +210,41 @@ def log(message):
 # --- BotTheBuilder API -------------------------------------------------------------
 
 
+BOARD = {"lost": False}  # set once BotTheBuilder was given up on, so that nothing after that waits for it all over again
+
+
+def board_request(request, timeout=30):
+    """Sends one request to BotTheBuilder. Returns (status, the body as bytes).
+
+    No answer at all (the connection is refused or breaks off: the board is
+    being restarted) and an answer that says the server itself has trouble
+    (5xx) are waited out: the request is sent again after a pause, for up to
+    BOARD_WAIT_SECONDS. Any other answer is the answer, also a 4xx: asking
+    again would not change it. Raises Unreachable when the wait is over.
+    """
+    deadline = time.monotonic() + BOARD_WAIT_SECONDS
+    waiting = False
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if waiting:
+                    log("BotTheBuilder answers again")
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            if error.code < 500:
+                return error.code, error.read()
+            problem = "it answered HTTP %d" % error.code
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            problem = str(getattr(error, "reason", "") or error)
+        if BOARD["lost"] or time.monotonic() + BOARD_RETRY_SECONDS > deadline:
+            BOARD["lost"] = True
+            raise Unreachable("BotTheBuilder at %s could not be reached for %g seconds (%s)." % (BOTTHEBUILDER_URL, BOARD_WAIT_SECONDS, problem))
+        if not waiting:
+            log("BotTheBuilder at %s cannot be reached (%s); trying again for up to %g seconds" % (BOTTHEBUILDER_URL, problem, BOARD_WAIT_SECONDS))
+            waiting = True
+        time.sleep(BOARD_RETRY_SECONDS)
+
+
 def api(method, path, body=None):
     """Calls the agent API. Returns (status, parsed JSON or None)."""
     data = None if body is None else json.dumps(body).encode()
@@ -201,28 +252,16 @@ def api(method, path, body=None):
     request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
     if data is not None:
         request.add_header("Content-Type", "application/json")
-    last_error = None
-    for attempt in range(5):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, parse_json(response.read())
-        except urllib.error.HTTPError as error:
-            return error.code, parse_json(error.read())
-        except (urllib.error.URLError, OSError) as error:
-            last_error = error
-            time.sleep(2 * (attempt + 1))
-    raise ConfigError("Cannot reach BotTheBuilder at %s: %s" % (BOTTHEBUILDER_URL, last_error))
+    status, raw = board_request(request)
+    return status, parse_json(raw)
 
 
 def download(path):
     """Fetches a file from the agent API. Returns its bytes, or None if the server does not hand it out."""
     request = urllib.request.Request(BOTTHEBUILDER_URL + "/api/agent" + path)
     request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return response.read()
-    except (urllib.error.URLError, OSError):
-        return None
+    status, raw = board_request(request, timeout=120)
+    return raw if status == 200 else None
 
 
 def fetch_attachments(item):
@@ -1709,13 +1748,9 @@ def run_screenshots(item, step, index):
         )
         request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
         request.add_header("Content-Type", "image/png")
-        try:
-            with urllib.request.urlopen(request, timeout=120):
-                pass
-        except urllib.error.HTTPError as error:
-            raise TicketFailed("The screenshot of %s could not be attached to the ticket (HTTP %s): %s" % (url, error.code, (parse_json(error.read()) or {}).get("error")))
-        except (urllib.error.URLError, OSError) as error:
-            raise TicketFailed("The screenshot of %s could not be attached to the ticket: %s" % (url, error))
+        status, raw = board_request(request, timeout=120)
+        if status >= 300:
+            raise TicketFailed("The screenshot of %s could not be attached to the ticket (HTTP %s): %s" % (url, status, (parse_json(raw) or {}).get("error")))
         lines.append("- `%s`: %s" % (name, url))
         lines += ["  - " + problem[:300] for problem in problems]
     log("took %d screenshot(s)" % len(shots))
@@ -1911,9 +1946,16 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
                 )
             commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
-            if not commits and index == first_code_step and not send_back and not behind:
-                raise failure("%s finished without committing any change." % tool_name, output)
             result = "No changes were needed in this step."
+            if not commits and index == first_code_step and not send_back and not behind:
+                # The first code step has to leave work on the ticket's branch. What counts is what the branch holds
+                # against the base branch, not what this run added: a run of this step that had pushed its commits
+                # and then could not report them (the board was being restarted) is done again, and rightly finds
+                # nothing more to do.
+                held = int(git("rev-list", "--count", "origin/%s..HEAD" % BASE_BRANCH) or 0)
+                if not held:
+                    raise failure("%s finished without committing any change." % tool_name, output)
+                result = "No changes were needed in this step. The ticket's branch `%s` already holds %d commit(s) that `%s` does not have." % (branch, held, BASE_BRANCH)
             if commits:
                 changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
                 result = "Committed to `%s`:\n%s\n\nFiles changed in this step:\n%s" % (branch, commits, "\n".join("- " + path for path in changed))
@@ -2230,6 +2272,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Unreachable as error:
+        log("FAILED, BUT IT MAY PASS: %s" % error)
+        sys.exit(3)
     except Transient as error:
         log("FAILED, BUT IT MAY PASS: %s" % error)
         sys.exit(3)

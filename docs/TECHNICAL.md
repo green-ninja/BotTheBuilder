@@ -437,13 +437,25 @@ the supervisor acts on it in `settle`, once the run is recorded:
 | --- | --- | --- |
 | 0, step not completed | the run got nowhere (`no_progress`) | the item is put on hold (`stalled`) |
 | 1 | the step failed (`TicketFailed`); the harness has commented | the item is put on hold (`failed`) |
-| 3 | the step failed in a way that may pass (`Transient`) | `db.scheduleRetry`: `retries` + 1 and `retry_at` in 1, 5, 15, 30 or 60 minutes (`RETRY_DELAYS_MS`), while `retries` is below the setting `retry_limit`; after that the item is put on hold (`failed`) |
+| 3 | the step failed in a way that may pass (`Transient`), or the board did not answer the harness for minutes (`Unreachable`) | `db.scheduleRetry`: `retries` + 1 and `retry_at` in 1, 5, 15, 30 or 60 minutes (`RETRY_DELAYS_MS`), while `retries` is below the setting `retry_limit`; after that the item is put on hold (`failed`) |
 | 2 | configuration problem (`ConfigError`) | nothing is settled: the container holds everything until Start |
 | stopped by the human | | the same |
 
 - All of this applies to an item that is In Progress and claimed by the
   harness's agent. A failure that cannot be pinned on such an item (the
   container ended before it claimed) is left to `held`.
+- The board being restarted (`board_request` in `harness.py`): every request
+  of the harness to the board that gets no answer (connection refused or cut
+  off) or a 5xx answer is sent again every `HARNESS_BOARD_RETRY_SECONDS` (5)
+  for up to `HARNESS_BOARD_WAIT_SECONDS` (300), which covers the restart of
+  an update (`docker compose up -d --build`) with room to spare. A 4xx is an
+  answer and is not asked for again. When the wait runs out the run ends
+  with exit code 3, not 2: the ticket the harness holds gets a retry
+  scheduled like after provider trouble, and the other slots go on, where a
+  configuration problem would hold them all. Once given up, the board is not
+  waited for again in that run. If that happens before the ticket was
+  claimed, the first rule above applies and the container holds everything
+  until Start, as any failure before a claim does.
 - What may pass (`failure` and `PROVIDER_TROUBLE` in `harness.py`): when a
   step fails without a result (the tool exited with an error, wrote no
   answer, or the first code step changed nothing), the last output is
@@ -1618,11 +1630,19 @@ Per step:
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
-  produce at least one commit, otherwise it fails (unless it sends the ticket
+  leave work on the ticket's branch, otherwise it fails (unless it sends the ticket
   back, in which case what the model wrote is reported as the reason); later `code` steps may
   find nothing to do ("fix the review findings" after a clean review). "No
   commit" is treated as failure on purpose: Aider 0.86 exits with code 0 even
-  when the model provider rejects the API key.
+  when the model provider rejects the API key. What is counted is what the
+  branch holds against the base branch (`git rev-list --count
+  origin/<base>..HEAD`), not what this run added: a run that pushed its
+  commits and then could not report the step (the board was away for longer
+  than the harness waits) is done again, finds nothing more to do, and must
+  not fail for it. The same holds for the first code step of a later round
+  after a rejection, whose branch holds the earlier round's work: it may
+  find nothing to do, and its result says how many commits the branch
+  already holds.
 - Runaway guard: while Aider runs, the harness reads its output line by line.
   If the last 200 substantial lines (20 characters or more) contain at most
   30 different ones, the model is repeating itself and Aider is stopped; so
@@ -1649,9 +1669,10 @@ Per step:
 - `HARNESS_TIMEOUT_MINUTES` applies to each step.
 
 Exit codes: 0 the step was completed or there was nothing to do, 1 the step
-failed, 2 configuration problem (no token, BotTheBuilder unreachable, no pipeline,
+failed, 2 configuration problem (no token or a wrong one, no pipeline,
 `/repo` not a git repository, no base branch), 3 the step failed because the
-model provider had trouble, so it may work later.
+model provider had trouble, or the board did not answer for
+`HARNESS_BOARD_WAIT_SECONDS`, so it may work later.
 
 ## Workflow state machine
 

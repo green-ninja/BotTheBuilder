@@ -962,8 +962,8 @@ The text on the harness button tells you where things stand:
 
 A step fails when the coding tool fails or takes too long, the model gets
 stuck repeating the same lines or writes without end, a report step ends
-without an answer, or the first code step finishes without changing anything.
-The harness then:
+without an answer, or the first code step finishes and the ticket's branch
+holds no change at all. The harness then:
 
 - leaves the ticket In Progress, at the step that failed,
 - adds a comment to the ticket that says what happened, with the last output,
@@ -989,6 +989,12 @@ the model provider had trouble" in the pane "Notifications" of Settings (2
 unless you change it; 0 switches it off). Press **Start** if you do not want to
 wait. When the tries are used up, the ticket is put on hold like any other
 failed one.
+
+You can update or restart BotTheBuilder while the harness is at work. A step
+that is running goes on, and when it has something to tell the board it waits
+for the board to be back (up to five minutes) and then carries on. If the
+board stays away longer, the step is tried again later by itself, like after
+trouble at the model provider; work it had already handed over is kept.
 
 The harness stops altogether, until you press **Start**, in three cases: you
 pressed **Stop**; the setup is wrong (the harness button says "Stopped with

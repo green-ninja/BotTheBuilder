@@ -5388,15 +5388,15 @@ test('harness.py runs one pipeline step per run and passes results on through th
   assert.match(call.prompt, /human wrote:\nHandle the empty case too\./);
   assert.match(call.prompt, /\+work of step 2\n/, 'the earlier round\'s code is shown to the planner');
 
-  // A code step that is the first of the pipeline must produce a change; the step is retried, not skipped.
+  // The first code step of the pipeline must leave work on the ticket's branch. For a new ticket that means a commit
+  // of its own (the test above); here the branch holds the work of the first round, so finding nothing more to do
+  // is an answer, not a failure.
   run = await runHarness({ STUB_CODE: 'noop' });
-  assert.equal(run.code, 1, run.stdout);
+  assert.equal(run.code, 0, run.stdout);
   ticket = await item(id);
-  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 1]);
-  assert.match(ticket.comments.at(-1).body, /The harness stopped on this ticket at step 2\/4 "Write the code": Aider finished without committing any change\./);
-  run = await runHarness();
-  assert.deepEqual([run.code, (await item(id)).pipeline_step], [0, 2]);
-  assert.equal(git('rev-list', '--count', `main..${branch}`), '2', 'the second round continues on the same branch');
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.equal(ticket.comments.at(-1).body, `**Step 2/4 · Write the code**\n\nNo changes were needed in this step. The ticket's branch \`${branch}\` already holds 1 commit(s) that \`main\` does not have.`);
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '1');
 
   // A report step with no answer fails the same way, whether the model returned nothing or only its thinking.
   run = await runHarness({ STUB_ANSWERS: 'thinkingonly' });
@@ -5559,6 +5559,98 @@ test('harness.py keeps a ticket on the branch it began on when the ticket is ren
   git('branch', '-D', `botthebuilder/${id}-csv-export-archive-included`);
   assert.equal((await runHarness()).code, 0);
   assert.equal((await item(id)).status, 'Review');
+});
+
+/**
+ * Stands between harness.py and the board, and can play the board being restarted: a request for which `down`
+ * answers "cut" gets no answer (the connection is closed), one for which it answers a number gets that status.
+ * Everything else is passed on to the board at `base`.
+ */
+async function boardFront(t, base) {
+  const front = { requests: [], down: () => null };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = `${req.method} ${req.url}`;
+    front.requests.push(request);
+    const down = front.down(request);
+    if (down === 'cut') return req.socket.destroy();
+    if (down) return res.writeHead(down).end('restarting');
+    const headers = Object.fromEntries(['authorization', 'content-type'].filter((name) => req.headers[name]).map((name) => [name, req.headers[name]]));
+    const answer = await fetch(base + req.url, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined });
+    return res.writeHead(answer.status, { 'Content-Type': answer.headers.get('content-type') ?? 'application/json' }).end(Buffer.from(await answer.arrayBuffer()));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  front.url = `http://127.0.0.1:${server.address().port}`;
+  return front;
+}
+
+test('harness.py waits out a restart of the board, and gives up in the way that lets its ticket be tried again', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Review', kind: 'analyse', prompt: 'Review.' }] });
+  const { git, runHarness, stubCalls } = harnessSetup(t, base);
+  const front = await boardFront(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const quick = { BOTTHEBUILDER_URL: front.url, HARNESS_BOARD_RETRY_SECONDS: '0.05', HARNESS_BOARD_WAIT_SECONDS: '20' };
+  const reports = () => front.requests.filter((request) => /^POST .*\/step$/.test(request)).length;
+
+  // The board goes away just as the step is to be reported, and is back a few tries later: first it does not
+  // answer at all, then it answers that it is not ready. The step is reported all the same, once.
+  const first = await itemIn('To Do', { title: 'First' });
+  let failures = 0;
+  front.down = (request) => (request.endsWith('/step') && ++failures <= 4 ? (failures <= 2 ? 'cut' : 503) : null);
+  let run = await runHarness(quick);
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /BotTheBuilder at http:\/\/127\.0\.0\.1:\d+ cannot be reached \(.+\); trying again for up to 20 seconds\n[\s\S]*BotTheBuilder answers again\n/);
+  assert.deepEqual([reports(), (await item(first)).pipeline_step, (await item(first)).comments.length], [5, 1, 1], 'four tries in vain, then the report arrived');
+
+  // An answer that says the request itself is wrong (4xx) is not asked for again.
+  front.requests.length = 0;
+  front.down = () => null;
+  run = await runHarness({ ...quick, AGENT_TOKEN: 'wrong' });
+  assert.deepEqual([run.code, front.requests], [2, ['GET /api/agent/pipeline']]);
+  assert.match(run.stdout, /rejected the agent token/);
+  await human('POST', `/api/items/${first}/move`, { status: 'Backlog' });
+
+  // The board stays away for longer than the harness waits. The run ends with the exit code for "it may pass" (3),
+  // on which BotTheBuilder tries this ticket again later; 2 would hold every harness container.
+  const second = await itemIn('To Do', { title: 'Second' });
+  front.down = (request) => (request.endsWith('/step') ? 'cut' : null);
+  run = await runHarness({ ...quick, HARNESS_BOARD_WAIT_SECONDS: '0.3' });
+  assert.equal(run.code, 3, run.stdout);
+  assert.match(run.stdout, /FAILED, BUT IT MAY PASS: BotTheBuilder at http:\S+ could not be reached for 0\.3 seconds \(.+\)\.\n$/);
+  let ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.claimed_by, ticket.pipeline_step, ticket.comments.length], ['In Progress', 'aider', 0, 0], 'the board knows nothing of the step');
+  assert.equal(git('log', '--format=%s', `main..botthebuilder/${second}-second`), `stub: work on ticket ${second}`, 'but its commit had been handed over already');
+
+  // Tried again, the step finds its work done: the model changes nothing. What the branch holds counts, so this is
+  // not "the first code step changed nothing", and the ticket moves on.
+  front.down = () => null;
+  run = await runHarness({ ...quick, STUB_MODE: 'noop' });
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(second);
+  assert.equal(ticket.pipeline_step, 1);
+  assert.equal(ticket.comments.at(-1).body, `**Step 1/2 · Write the code**\n\nNo changes were needed in this step. The ticket's branch \`botthebuilder/${second}-second\` already holds 1 commit(s) that \`main\` does not have.`);
+  assert.deepEqual(stubCalls().slice(-2).map((call) => [Number(call.id), call.mode]), [[second, 'work'], [second, 'noop']]);
+  // A ticket whose branch holds nothing is another matter: there, a first code step without a commit has failed.
+  await human('POST', `/api/items/${second}/move`, { status: 'Backlog' });
+  const third = await itemIn('To Do', { title: 'Third' });
+  run = await runHarness({ ...quick, STUB_MODE: 'noop' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(third)).comments.at(-1).body, /Aider finished without committing any change\./);
+
+  // A board that is not there at all when the harness starts: the same exit code, after the same wait.
+  const closed = http.createServer();
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const nowhere = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  run = await runHarness({ ...quick, BOTTHEBUILDER_URL: nowhere, HARNESS_BOARD_WAIT_SECONDS: '0.2' });
+  assert.equal(run.code, 3, run.stdout);
+  assert.match(run.stdout, /could not be reached for 0\.2 seconds/);
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.

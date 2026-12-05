@@ -754,7 +754,8 @@ when something goes wrong:
 | A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
 | The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
 | Three runs in a row failed | Stops everything until you press **Start**: that many failures on different tickets mean the setup is wrong (the model, a key), not the tickets |
-| The setup is wrong for certain (no repository, base branch missing, the board cannot be reached) | Stops everything until you press **Start** |
+| The board is restarted while a step runs (an update with `docker compose up -d --build`) | The harness waits for it: for up to five minutes it asks again every few seconds, then carries on as if nothing had happened. Only if the board stays away longer does the run end, and the step is tried again later like after trouble at the model provider |
+| The setup is wrong for certain (no repository, base branch missing, a wrong agent token) | Stops everything until you press **Start** |
 | You pressed **Stop** | Stays stopped until you press **Start** |
 | A step asks you a question | Sets the ticket aside until you answer in a comment |
 
@@ -934,7 +935,7 @@ most eight.
 - **A step that fails sets its ticket aside, and the rest goes on.** If a
   step fails (the coding tool fails or times out, the model gets stuck
   repeating itself or writes endlessly, a report step writes no answer, or
-  the first code step changes nothing), the harness comments on the ticket,
+  the first code step leaves the ticket's branch without any change), the harness comments on the ticket,
   leaves it In Progress at that step and puts it **on hold**. It is not tried
   again until you press **Resume** in the ticket, so a broken ticket cannot be
   retried in a loop at your cost; meanwhile the harness works on the other
@@ -1001,6 +1002,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
+| `HARNESS_BOARD_WAIT_SECONDS` | `300` | How long a harness container keeps asking a board that does not answer (it is being restarted) before it gives up and the step is tried again later |
 | `LLM_URL` | not set | Default for the address of the **Local Model Server**, used until one is saved in the board |
 
 The board settings can also be given in `.env` as defaults: `AIDER_MODEL` and
