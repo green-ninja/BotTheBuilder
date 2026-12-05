@@ -59,8 +59,8 @@ change.
 
 | File | Audience | Content |
 | --- | --- | --- |
-| `README.md` | Everyone | Overview, quick start, configuration, agent token, connecting an agent |
-| `docs/USER_GUIDE.md` | The human programmer | How to use the board |
+| `README.md` | Everyone | The front page: overview, quick start, configuration (the variables in `.env`), security summary, backup and restore, how to run the checks |
+| `docs/USER_GUIDE.md` | The human programmer | How to use the board and the harness, every setting, connecting an agent of your own, troubleshooting |
 | `docs/TECHNICAL.md` | Developers | Architecture, data model, workflow, concurrency, security, deployment, decisions |
 | `docs/CODEMAP.md` | Developers and agents | This file |
 | `docs/CONVENTIONS.md` | Developers and agents | Documentation rules, code style, commands, layout |
