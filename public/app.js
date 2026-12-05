@@ -6,19 +6,19 @@ import { parsePatch } from './diff.js';
 import { placeAt, placeUnder } from './floating.js';
 import { addStep, arrowPath, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, stepGaps, storedStep, toColumns, updateStep } from './pipeline.js';
 import { digestNote } from './digest.js';
-import { parseMarkdown } from './markdown.js';
 import { closeOnOutsideClick } from './dismiss.js';
 import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from './shortcuts.js';
 import { INSPECTOR, SIDEBAR, draggedLayout, inspectorWidth, keyedLayout, projectEntries, storedInspectorWidth, storedLayout } from './sidebar.js';
+import { $, api, askForKey, askText, confirmAlert, el, icon, toast } from './app/dom.js';
+import { assigneeChip, assigneeRole, docsChecklist, formatCost, formatDuration, formatTime, formatTokens, formatUsage, renderMarkdown } from './app/format.js';
+import { state } from './app/state.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
 const FIELDS = ['title', 'priority', 'description', 'acceptance_criteria', 'project', 'blocked_by'];
-
-const $ = (selector) => document.querySelector(selector);
 const board = $('#board');
 const panel = $('#panel');
 const itemForm = $('#item-form');
@@ -29,176 +29,8 @@ const importDialog = $('#import-dialog');
 const importForm = $('#import-form');
 const filterForm = $('#filters');
 const docsChecked = $('#docs-checked');
-
-let items = []; // last board snapshot: everything the server sent, before filtering
-let boardText = ''; // raw JSON of that snapshot, for change detection
-let draggingId = null;
-// What the search field and the filters currently say. The filters are not stored anywhere: every page load
-// starts unfiltered, with archived tickets hidden.
-let filters = { ...DEFAULT_FILTERS };
-let pipelineSteps = []; // names and kinds of the pipeline steps, for the step badge on cards
-let harnessConfigured = false; // whether this server can reach a harness launcher
-// Projects: each is a repository folder with its own tickets. The board shows one at a time.
-let projects = { current: '', projects_dir: null, projects: [] };
-let projectsText = '';
-// Files chosen for a ticket that does not exist yet; they are uploaded when it is created.
-let pendingFiles = [];
 const ATTACHABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'];
 const MAX_ATTACHMENTS = 10;
-// The side panel: null when closed, { id: null } for a new item, otherwise
-// { id, detail, loaded } where `loaded` holds the field values last shown.
-let open = null;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
-
-async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => null);
-  if (res.status === 401 && data?.locked && path !== '/api/unlock') askForKey();
-  // The answer travels with the error: some refusals carry more than a message.
-  if (!res.ok) throw Object.assign(new Error(data?.error ?? `Request failed (${res.status})`), { data });
-  return data;
-}
-
-/** A symbol of the page's own set (the <symbol> elements at the top of index.html), to put on a button or beside a text. */
-function icon(name) {
-  const svgNs = 'http://www.w3.org/2000/svg';
-  const use = document.createElementNS(svgNs, 'use');
-  use.setAttribute('href', `#i-${name}`);
-  const node = document.createElementNS(svgNs, 'svg');
-  node.setAttribute('class', 'icon');
-  node.setAttribute('aria-hidden', 'true');
-  node.append(use);
-  return node;
-}
-
-function toast(message, kind = 'info') {
-  const node = el('div', { className: `toast ${kind}` }, icon(kind === 'error' ? 'warning' : 'test'), el('span', { textContent: message }));
-  $('#toasts').append(node);
-  setTimeout(() => node.remove(), kind === 'error' ? 7000 : 3000);
-}
-
-/**
- * Asks a question that has to be answered before anything else, in an alert:
- * `title` is the question, `message` what follows from it, `confirm` the
- * word on the button that goes on. Resolves to true if the human goes on.
- * Something that cannot be undone is `danger`: its button is marked, and it
- * is Cancel that the Return key presses.
- */
-function confirmAlert({ title, message = '', confirm = 'OK', cancel = 'Cancel', danger = false }) {
-  const dialog = $('#alert-dialog');
-  $('#alert-title').textContent = title;
-  $('#alert-message').textContent = message;
-  $('#alert-message').hidden = message === '';
-  $('#alert-cancel').textContent = cancel;
-  const go = $('#alert-confirm');
-  go.textContent = confirm;
-  go.className = danger ? 'danger' : 'primary';
-  dialog.returnValue = '';
-  dialog.showModal();
-  (danger ? $('#alert-cancel') : go).focus();
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
-  });
-}
-
-/** Asks for one text in a sheet, starting from `value`. Resolves to what was typed, trimmed, or null if the human cancels. */
-function askText({ title, value = '' }) {
-  const dialog = $('#text-dialog');
-  $('#text-heading').textContent = title;
-  $('#text-value').value = value;
-  dialog.returnValue = '';
-  dialog.showModal();
-  $('#text-value').focus();
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok' ? $('#text-value').value.trim() : null), { once: true });
-  });
-}
-
-function formatTime(iso) {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-}
-
-/** One or two letters to stand for an agent: "AI" for aider, "C1" for claude-1, "QR" for qa-reviewer. */
-function initials(name) {
-  const parts = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
-  const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? '?').slice(0, 2);
-  return letters.toUpperCase();
-}
-
-/**
- * The assignee as it is shown everywhere: a round badge with the agent's
- * initials, in a colour that belongs to that name, followed by the name. The
- * same agent looks the same on every card, so that several agents can be
- * told apart at a glance.
- */
-function assigneeChip(name, title) {
-  const hue = [...name].reduce((sum, character) => sum + character.codePointAt(0), 0) % 8;
-  return el('span', { className: 'assignee', title }, el('span', { className: `avatar agent hue-${hue}`, textContent: initials(name) }), el('span', { className: 'assignee-name', textContent: name }));
-}
-
-/** In words, what the assignee is to the ticket right now. */
-function assigneeRole(item) {
-  if (item.status === 'In Progress') return item.claimed_by === item.assignee ? 'is working on it now' : 'was working on it; no agent holds it at the moment';
-  if (item.status === 'Review') return 'did the work and handed it over for your review';
-  if (item.status === 'Done') return 'did the work';
-  return 'is assigned';
-}
-
-/**
- * The elements for a text written in Markdown (a comment). The text is read
- * into a structure by markdown.js and built here piece by piece with
- * textContent, so nothing in it is ever taken as HTML.
- */
-function renderMarkdown(text) {
-  const inline = (spans) =>
-    spans.map((span) => {
-      let node = span.code ? el('code', { textContent: span.text }) : document.createTextNode(span.text);
-      if (span.italic) node = el('em', {}, node);
-      if (span.bold) node = el('strong', {}, node);
-      if (span.href) node = el('a', { href: span.href, target: '_blank', rel: 'noopener noreferrer' }, node);
-      return node;
-    });
-  return parseMarkdown(text).map((block) => {
-    if (block.type === 'heading') return el('p', { className: `md-heading md-h${block.level}` }, ...inline(block.spans));
-    if (block.type === 'code') return el('pre', { className: 'md-code' }, el('code', { textContent: block.text }));
-    if (block.type === 'quote') return el('blockquote', {}, ...inline(block.spans));
-    if (block.type === 'rule') return el('hr');
-    if (block.type === 'list') return el(block.ordered ? 'ol' : 'ul', {}, ...block.items.map((item) => el('li', { className: `md-level-${item.level}` }, ...inline(item.spans))));
-    return el('p', {}, ...inline(block.spans));
-  });
-}
-
-/** The docs checklist the agent submitted with its last review request. */
-function docsChecklist(item) {
-  if (item.docs_updated === true) {
-    const files = el('ul');
-    for (const file of item.docs_files) files.append(el('li', { textContent: file }));
-    return el('div', { className: 'docs ok' }, el('strong', { textContent: 'Docs updated' }), files);
-  }
-  if (item.docs_updated === false) {
-    return el(
-      'div',
-      { className: 'docs skipped' },
-      el('strong', { textContent: 'Docs NOT updated' }),
-      el('p', { textContent: item.docs_skipped_reason ?? '' }),
-    );
-  }
-  return el('div', { className: 'docs none', textContent: 'No docs checklist (not submitted by an agent).' });
-}
 
 // ---------------------------------------------------------------------------
 // Board
@@ -257,16 +89,16 @@ function card(item, isNext) {
     const waitsFor = item.blockers_open.map((id) => `#${id}`).join(', ');
     meta.append(el('span', { className: 'badge blocked', textContent: `blocked by ${waitsFor}`, title: `The agent does not take this ticket until ${waitsFor} ${item.blockers_open.length === 1 ? 'is' : 'are'} Done` }));
   }
-  if (item.status === 'In Progress' && item.claimed_by && item.pipeline_step !== null && pipelineSteps.length > 0) {
-    const step = Math.min(item.pipeline_step, pipelineSteps.length - 1);
+  if (item.status === 'In Progress' && item.claimed_by && item.pipeline_step !== null && state.pipelineSteps.length > 0) {
+    const step = Math.min(item.pipeline_step, state.pipelineSteps.length - 1);
     const again = item.pipeline_returns > 0 ? `, sent back ${item.pipeline_returns}×` : '';
     // Several steps side by side: the ticket is on all of them, and leaves when each has reported.
-    const beside = stagesOf(pipelineSteps)[stageOf(pipelineSteps, step)]?.steps ?? [step];
+    const beside = stagesOf(state.pipelineSteps)[stageOf(state.pipelineSteps, step)]?.steps ?? [step];
     if (beside.length > 1) {
       const reported = beside.filter((index) => item.stage_done?.[index] !== undefined).length;
-      meta.append(el('span', { className: 'badge step', textContent: `steps ${beside[0] + 1}–${beside.at(-1) + 1}/${pipelineSteps.length}: ${beside.map((index) => pipelineSteps[index].name).join(' + ')} (${reported} of ${beside.length} done)${again}`, title: 'The pipeline steps this ticket is on. They run side by side; the ticket moves when all of them are done.' }));
+      meta.append(el('span', { className: 'badge step', textContent: `steps ${beside[0] + 1}–${beside.at(-1) + 1}/${state.pipelineSteps.length}: ${beside.map((index) => state.pipelineSteps[index].name).join(' + ')} (${reported} of ${beside.length} done)${again}`, title: 'The pipeline steps this ticket is on. They run side by side; the ticket moves when all of them are done.' }));
     } else {
-      meta.append(el('span', { className: 'badge step', textContent: `step ${step + 1}/${pipelineSteps.length}: ${pipelineSteps[step].name}${again}`, title: 'The pipeline step this ticket is on' }));
+      meta.append(el('span', { className: 'badge step', textContent: `step ${step + 1}/${state.pipelineSteps.length}: ${state.pipelineSteps[step].name}${again}`, title: 'The pipeline step this ticket is on' }));
     }
   }
   // The pull request the work was published as, and how its checks stand.
@@ -291,7 +123,7 @@ function card(item, isNext) {
   );
   node.dataset.id = item.id;
   if (item.status === 'Review') node.append(docsChecklist(item));
-  if (open?.id === item.id) node.classList.add('selected');
+  if (state.open?.id === item.id) node.classList.add('selected');
 
   node.addEventListener('click', () => openItem(item.id));
   node.addEventListener('keydown', (event) => {
@@ -305,7 +137,7 @@ function card(item, isNext) {
     showCardMenu(item, byKey ? { x: box.left + 24, y: box.top + 24 } : { x: event.clientX, y: event.clientY }, byKey);
   });
   node.addEventListener('dragstart', (event) => {
-    draggingId = item.id;
+    state.draggingId = item.id;
     hideFloating();
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', String(item.id));
@@ -313,7 +145,7 @@ function card(item, isNext) {
     setTimeout(() => node.classList.add('dragging'));
   });
   node.addEventListener('dragend', () => {
-    draggingId = null;
+    state.draggingId = null;
     node.classList.remove('dragging');
     clearDropMarker();
     refresh();
@@ -323,12 +155,12 @@ function card(item, isNext) {
 
 function renderBoard() {
   // Same order the server uses for GET /api/agent/next: priority, then position.
-  const next = items
+  const next = state.items
     .filter((item) => item.status === 'To Do' && item.archived_at === null && item.blockers_open.length === 0)
     .sort((a, b) => a.priority - b.priority || a.position - b.position || a.id - b.id)[0];
-  const shown = items.filter((item) => matchesFilters(item, filters));
+  const shown = state.items.filter((item) => matchesFilters(item, state.filters));
   for (const column of board.children) {
-    const total = items.filter((item) => item.status === column.dataset.status).length;
+    const total = state.items.filter((item) => item.status === column.dataset.status).length;
     const all = shown.filter((item) => item.status === column.dataset.status);
     // Archived cards go below the active ones, so the active ones keep the server's order.
     const inColumn = [...all.filter((item) => item.archived_at === null), ...all.filter((item) => item.archived_at !== null)];
@@ -343,7 +175,7 @@ function renderBoard() {
 
 /** The tickets of the board that are Done and not archived yet. */
 function doneTickets() {
-  return items.filter((item) => item.status === 'Done' && item.archived_at === null);
+  return state.items.filter((item) => item.status === 'Done' && item.archived_at === null);
 }
 
 /** Archives every ticket in Done, after asking. They leave the board, and nothing else about them changes. */
@@ -361,15 +193,15 @@ async function archiveDone() {
       toast(`#${item.id}: ${err.message}`, 'error');
     }
   }
-  if (open && done.some((item) => item.id === open.id) && filters.archived === 'active') closePanel();
+  if (state.open && done.some((item) => item.id === state.open.id) && state.filters.archived === 'active') closePanel();
   if (archived > 0) toast(`Archived ${archived} ticket${archived === 1 ? '' : 's'} from Done.`);
   refresh();
 }
 
 /** The toolbar says whose tickets the board shows, and how many there are. */
 function renderBoardTitle() {
-  $('#board-title').textContent = hasProjects() ? (projects.current === '' ? 'No Project' : projects.current) : 'All Tickets';
-  $('#board-count').textContent = `${items.length} ticket${items.length === 1 ? '' : 's'}`;
+  $('#board-title').textContent = hasProjects() ? (state.projects.current === '' ? 'No Project' : state.projects.current) : 'All Tickets';
+  $('#board-count').textContent = `${state.items.length} ticket${state.items.length === 1 ? '' : 's'}`;
 }
 
 /**
@@ -378,14 +210,14 @@ function renderBoardTitle() {
  * visible reason. With no filter in force the line is not there.
  */
 function renderScope(shownCount) {
-  const tokens = filterTokens(filters);
+  const tokens = filterTokens(state.filters);
   const filtering = tokens.length > 0;
   $('#scope').hidden = !filtering;
-  $('#filter-summary').textContent = filtering ? `Showing ${shownCount} of ${items.length} tickets` : '';
+  $('#filter-summary').textContent = filtering ? `Showing ${shownCount} of ${state.items.length} tickets` : '';
   $('#filter-tokens').replaceChildren(...tokens.map((text) => el('span', { className: 'token', textContent: text })));
   $('#clear-filters').disabled = !filtering;
   // The search has its own field in the toolbar; the button stands for the filters behind it.
-  const behind = activeFilterCount({ ...filters, text: '' });
+  const behind = activeFilterCount({ ...state.filters, text: '' });
   const button = $('#filters-toggle');
   button.classList.toggle('on', behind > 0);
   button.title = behind > 0 ? `Filters: ${behind} in force` : 'Filters';
@@ -393,11 +225,11 @@ function renderScope(shownCount) {
 
 /** Reads the search field and the filters and shows the matching tickets. (The filters are not kept: every visit starts unfiltered.) */
 function applyFilters() {
-  const previous = filters.archived;
-  filters = { ...DEFAULT_FILTERS, ...Object.fromEntries(new FormData(filterForm)) };
+  const previous = state.filters.archived;
+  state.filters = { ...DEFAULT_FILTERS, ...Object.fromEntries(new FormData(filterForm)) };
   renderBoard();
   // Archived tickets are only fetched when the "Show" filter asks for them.
-  if (filters.archived !== previous) refresh();
+  if (state.filters.archived !== previous) refresh();
 }
 
 function clearFilters() {
@@ -425,7 +257,7 @@ function dropIndex(column, y) {
 }
 
 function onDragOver(event) {
-  if (draggingId === null) return;
+  if (state.draggingId === null) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = 'move';
   const column = event.currentTarget;
@@ -439,18 +271,18 @@ function onDragOver(event) {
 }
 
 function onDrop(event) {
-  if (draggingId === null) return;
+  if (state.draggingId === null) return;
   event.preventDefault();
   const column = event.currentTarget;
   const status = column.dataset.status;
   const { cards, index } = dropIndex(column, event.clientY);
-  const item = items.find((candidate) => candidate.id === draggingId);
-  draggingId = null;
+  const item = state.items.find((candidate) => candidate.id === state.draggingId);
+  state.draggingId = null;
   clearDropMarker();
   if (!item) return;
   // Filters may hide cards of this column, so translate the slot among the
   // visible cards into a position in the whole column.
-  const columnIds = items
+  const columnIds = state.items
     .filter((other) => other.status === status && other.archived_at === null && other.id !== item.id)
     .map((other) => other.id);
   const visibleIds = cards.map((node) => Number(node.dataset.id));
@@ -474,7 +306,7 @@ async function requestMove(item, status, position) {
     if (rejection === null) return refresh();
     ({ comment, restart_step, lesson } = rejection);
   } else if (item.status === 'Review' && status === 'Done') {
-    const tickedInPanel = open?.id === item.id && docsChecked.checked;
+    const tickedInPanel = state.open?.id === item.id && docsChecked.checked;
     if (!tickedInPanel && (await ask('approve', item)) === null) return refresh();
   }
   try {
@@ -502,7 +334,7 @@ async function offerConflictFix(item, err) {
     confirm: 'Send Back',
   });
   if (!sendBack) return false;
-  const codeStep = pipelineSteps.findIndex((step) => step.kind === 'code');
+  const codeStep = state.pipelineSteps.findIndex((step) => step.kind === 'code');
   const comment = `The branch of this ticket could not be merged, because it conflicts with the main branch, which has changed since the ticket was started:\n\n${err.message}\n\nBring the ticket's branch up to date with the main branch and resolve the conflicts, keeping what both sides intended. Change nothing else.`;
   try {
     await api('POST', `/api/items/${item.id}/move`, { status: 'To Do', comment, restart_step: codeStep > 0 ? codeStep : undefined });
@@ -523,12 +355,12 @@ function ask(mode, item) {
   // A rejected ticket need not go through the whole pipeline again: the human says where it starts.
   const restart = moveForm.elements.restart;
   restart.replaceChildren(
-    ...pipelineSteps.map((step, index) => el('option', { value: String(index), textContent: `Step ${index + 1}: ${step.name}${index === 0 ? ' (the whole pipeline again)' : ''}` })),
+    ...state.pipelineSteps.map((step, index) => el('option', { value: String(index), textContent: `Step ${index + 1}: ${step.name}${index === 0 ? ' (the whole pipeline again)' : ''}` })),
   );
-  $('#move-restart-field').hidden = !reject || !harnessConfigured || pipelineSteps.length < 2;
+  $('#move-restart-field').hidden = !reject || !state.harnessConfigured || state.pipelineSteps.length < 2;
   $('#move-lesson-field').hidden = !reject;
   // Notes the human made on lines of the changes go with a rejection, and are comment enough.
-  const noted = reject && open?.id === item.id ? (open.detail?.notes ?? []).length : 0;
+  const noted = reject && state.open?.id === item.id ? (state.open.detail?.notes ?? []).length : 0;
   $('#move-notes').hidden = noted === 0;
   $('#move-notes').textContent = noted === 0 ? '' : `Your ${noted} note${noted === 1 ? '' : 's'} on lines of the changes ${noted === 1 ? 'is' : 'are'} sent with this rejection, after the comment. With notes, the comment can be left empty.`;
   $('#move-check-field').hidden = reject;
@@ -565,7 +397,7 @@ function parseTicketNumbers(text) {
 
 function markSelected() {
   for (const node of board.querySelectorAll('.card')) {
-    node.classList.toggle('selected', Number(node.dataset.id) === open?.id);
+    node.classList.toggle('selected', Number(node.dataset.id) === state.open?.id);
   }
 }
 
@@ -575,19 +407,19 @@ function markSelected() {
  * comment.
  */
 function panelUnsaved() {
-  if (!open || panel.hidden) return false;
+  if (!state.open || panel.hidden) return false;
   if (commentForm.elements.body.value.trim() !== '') return true;
   const typed = (name) => itemForm.elements[name].value;
-  if (open.id === null) return ['title', 'description', 'acceptance_criteria', 'blocked_by'].some((name) => typed(name).trim() !== '') || pendingFiles.length > 0;
+  if (state.open.id === null) return ['title', 'description', 'acceptance_criteria', 'blocked_by'].some((name) => typed(name).trim() !== '') || state.pendingFiles.length > 0;
   // A field shows line ends the way the browser writes them, whatever was stored.
-  return Boolean(open.loaded) && FIELDS.some((name) => typed(name) !== open.loaded[name].replace(/\r\n?/g, '\n'));
+  return Boolean(state.open.loaded) && FIELDS.some((name) => typed(name) !== state.open.loaded[name].replace(/\r\n?/g, '\n'));
 }
 
 /** Asks before what was typed in the inspector is thrown away. Resolves to true if nothing was, or the human says so. */
 async function mayLeaveTicket() {
   if (!panelUnsaved()) return true;
   return confirmAlert({
-    title: open.id === null ? 'Discard the new ticket?' : `Discard your changes to ticket #${open.id}?`,
+    title: state.open.id === null ? 'Discard the new ticket?' : `Discard your changes to ticket #${state.open.id}?`,
     message: 'What you typed and have not saved or sent will be lost.',
     confirm: 'Discard Changes',
     danger: true,
@@ -600,7 +432,7 @@ async function leavePanel() {
 }
 
 function closePanel() {
-  open = null;
+  state.open = null;
   // The cursor does not stay behind in a field that is no longer there: the next key is a shortcut again.
   if (panel.contains(document.activeElement)) document.activeElement.blur();
   panel.hidden = true;
@@ -624,13 +456,13 @@ function showPanelTab(name) {
 
 async function openNewItem() {
   if (!(await mayLeaveTicket())) return;
-  open = { id: null };
-  pendingFiles = [];
+  state.open = { id: null };
+  state.pendingFiles = [];
   renderPendingFiles();
   itemForm.reset();
   itemForm.elements.priority.value = '3';
-  itemForm.elements.project.replaceChildren(...projectOptions(projects.current));
-  itemForm.elements.project.value = projects.current; // a new ticket belongs to the project on screen
+  itemForm.elements.project.replaceChildren(...projectOptions(state.projects.current));
+  itemForm.elements.project.value = state.projects.current; // a new ticket belongs to the project on screen
   $('#project-field').hidden = !hasProjects();
   $('#panel-heading').textContent = 'New Ticket';
   $('#save-item').textContent = 'Create';
@@ -647,13 +479,13 @@ async function openNewItem() {
 async function openItem(id, { force = false } = {}) {
   if (!force && panelUnsaved()) {
     // A click on the ticket that is open leaves what was typed alone; another ticket takes its place only if the human agrees.
-    if (open.id === id || !(await mayLeaveTicket())) return;
+    if (state.open.id === id || !(await mayLeaveTicket())) return;
   }
   try {
     const detail = await api('GET', `/api/items/${id}`);
-    const another = open?.id !== id;
-    open = { id, detail: null, loaded: null, changes: null };
-    pendingFiles = [];
+    const another = state.open?.id !== id;
+    state.open = { id, detail: null, loaded: null, changes: null };
+    state.pendingFiles = [];
     docsChecked.checked = false;
     commentForm.reset();
     renderChanges();
@@ -662,7 +494,7 @@ async function openItem(id, { force = false } = {}) {
     if (another) showPanelTab((detail.question_at || detail.hold_reason) && !detail.archived_at ? 'comments' : 'details');
     showPanel();
     // A ticket waiting for review is opened to be reviewed: fetch what it changes straight away.
-    if (detail.status === 'Review' && harnessConfigured && !detail.archived_at && !detail.merged_at) loadChanges();
+    if (detail.status === 'Review' && state.harnessConfigured && !detail.archived_at && !detail.merged_at) loadChanges();
   } catch (err) {
     toast(err.message, 'error');
     refresh();
@@ -674,16 +506,16 @@ async function openItem(id, { force = false } = {}) {
  * edited but not saved keeps its text; untouched fields follow the server.
  */
 function renderPanel(detail) {
-  const previous = open.detail;
+  const previous = state.open.detail;
   // The ticket's own project must be among the choices before the field is filled in.
   if (![...itemForm.elements.project.options].some((option) => option.value === detail.project)) itemForm.elements.project.replaceChildren(...projectOptions(detail.project));
   const fresh = fieldValues(detail);
   for (const name of FIELDS) {
     const field = itemForm.elements[name];
-    if (!open.loaded || field.value === open.loaded[name]) field.value = fresh[name];
+    if (!state.open.loaded || field.value === state.open.loaded[name]) field.value = fresh[name];
   }
-  open.loaded = fresh;
-  open.detail = detail;
+  state.open.loaded = fresh;
+  state.open.detail = detail;
 
   const archived = detail.archived_at !== null;
   $('#panel-heading').textContent = `Ticket #${detail.id} · ${detail.status}${archived ? ' · archived' : ''}`;
@@ -717,12 +549,12 @@ function renderPanel(detail) {
   $('#review-docs').replaceChildren(docsChecklist(detail));
 
   // Delivery: whether the work on the ticket's branch has reached the main branch.
-  const deliverable = !archived && (detail.status === 'Review' || detail.status === 'Done') && (detail.merged_at || detail.work_repo !== null || harnessConfigured);
+  const deliverable = !archived && (detail.status === 'Review' || detail.status === 'Done') && (detail.merged_at || detail.work_repo !== null || state.harnessConfigured);
   $('#delivery-box').hidden = !deliverable;
   const pull = detail.pull;
   $('#merge-now').hidden = Boolean(detail.merged_at) || Boolean(pull?.number);
   // A pull request on GitHub: where it is, how its checks stand, and the way to open one or try again.
-  $('#pull-open').hidden = Boolean(detail.merged_at) || !harnessConfigured;
+  $('#pull-open').hidden = Boolean(detail.merged_at) || !state.harnessConfigured;
   $('#pull-open').textContent = pull?.number ? 'Push Again to the Pull Request' : 'Open Pull Request';
   $('#pull-status').hidden = !pull;
   $('#pull-link').hidden = !pull?.number;
@@ -752,7 +584,7 @@ function renderPanel(detail) {
       : 'Not blocked any more: every ticket it waited for is Done.';
 
   // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
-  $('#changes-box').hidden = !harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
+  $('#changes-box').hidden = !state.harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);
 
   if (JSON.stringify(previous?.attachments) !== JSON.stringify(detail.attachments)) {
     $('#attachments').replaceChildren(...detail.attachments.map((attachment) => attachmentRow(detail.id, attachment)));
@@ -766,7 +598,7 @@ function renderPanel(detail) {
   const spent = detail.spend?.total;
   $('#runs-summary').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}, ${formatDuration(ended.reduce((sum, run) => sum + run.seconds, 0))} in total${sentBack ? `, sent back ${sentBack}×` : ''}${spent ? formatUsage(spent, ', ') : ''}.`;
   // Replay: the same ticket done again with another tool or model, and the results side by side.
-  $('#replay-box').hidden = archived || !harnessConfigured || !['Review', 'Done'].includes(detail.status);
+  $('#replay-box').hidden = archived || !state.harnessConfigured || !['Review', 'Done'].includes(detail.status);
   if (!$('#replay-box').hidden && previous?.id !== detail.id) loadComparison(detail.id);
   // On hold: the harness has set the ticket aside until the human says to go on.
   $('#hold-note').hidden = !detail.hold_reason || archived;
@@ -863,12 +695,12 @@ function attachmentRow(itemId, attachment) {
 
 /** The files chosen for a ticket that is still being written. */
 function renderPendingFiles() {
-  if (open?.id != null) return;
+  if (state.open?.id != null) return;
   $('#attachments').replaceChildren(
-    ...pendingFiles.map((file, index) => {
+    ...state.pendingFiles.map((file, index) => {
       const remove = el('button', { type: 'button', textContent: 'Remove' });
       remove.addEventListener('click', () => {
-        pendingFiles.splice(index, 1);
+        state.pendingFiles.splice(index, 1);
         renderPendingFiles();
       });
       const shown = preview(URL.createObjectURL(file), file.type, file.name);
@@ -898,15 +730,15 @@ async function addFiles(files) {
     if (ATTACHABLE.includes(file.type)) usable.push(file);
     else toast(`${file.name || 'That file'} cannot be attached: only PNG, JPEG, GIF and WebP images and MP4, MOV and WebM videos.`, 'error');
   }
-  if (usable.length === 0 || !open) return;
-  if (open.id === null) {
-    const room = Math.max(0, MAX_ATTACHMENTS - pendingFiles.length);
+  if (usable.length === 0 || !state.open) return;
+  if (state.open.id === null) {
+    const room = Math.max(0, MAX_ATTACHMENTS - state.pendingFiles.length);
     if (usable.length > room) toast(`A ticket can have at most ${MAX_ATTACHMENTS} attachments.`, 'error');
-    pendingFiles.push(...usable.slice(0, room));
+    state.pendingFiles.push(...usable.slice(0, room));
     renderPendingFiles();
     return;
   }
-  const id = open.id;
+  const id = state.open.id;
   const button = $('#attach-add');
   button.disabled = true;
   $('#attach-add-label').textContent = 'Uploading…';
@@ -934,33 +766,8 @@ const RUN_OUTCOMES = {
   gone: 'the ticket was taken away meanwhile',
 };
 
-/** "42 s", "4 min 12 s" or "1 h 5 min". */
-function formatDuration(seconds) {
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-  return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`;
-}
-
 function runTitle(run) {
   return `Step ${run.step + 1}${run.step_name ? `: ${run.step_name}` : ''}`;
-}
-
-/** A number of tokens in short: 950, 4.2k, 1.3M. */
-function formatTokens(count) {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  return count >= 1000 ? `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k` : String(count);
-}
-
-/** An amount of money: two decimals, more for amounts under a cent. */
-function formatCost(usd) {
-  return `$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
-}
-
-/** What a run, or a number of runs, used: "12k tokens, $0.42", with `lead` in front; '' if nothing was reported. */
-function formatUsage(used, lead = '') {
-  const tokens = (used.tokens_sent ?? 0) + (used.tokens_received ?? 0);
-  const parts = [tokens > 0 ? `${formatTokens(tokens)} tokens` : '', used.cost_usd ? formatCost(used.cost_usd) : ''].filter(Boolean);
-  return parts.length ? lead + parts.join(', ') : '';
 }
 
 /** Who did a run: "by aider (Claude Code, model name)", as far as it was recorded. The tool is named when it is not Aider. */
@@ -992,7 +799,7 @@ function runRow(itemId, run) {
 
 /** Shows what is known about the open ticket's changes: nothing yet, the list of files, or why there is none. */
 function renderChanges() {
-  const changes = open?.changes;
+  const changes = state.open?.changes;
   const files = $('#changes-files');
   files.replaceChildren();
   $('#changes-view').hidden = true;
@@ -1006,7 +813,7 @@ function renderChanges() {
     return;
   }
   if (!changes.found) {
-    $('#changes-status').textContent = open.detail?.merged_at
+    $('#changes-status').textContent = state.open.detail?.merged_at
       ? "The ticket's branch was merged and removed, so there is no separate diff any more: the changes are part of the main branch."
       : 'There is no branch for this ticket yet, so nothing has been changed.';
     return;
@@ -1024,8 +831,8 @@ function renderChanges() {
 
 /** Asks the server what the open ticket's branch changes. */
 async function loadChanges() {
-  if (open?.id == null) return;
-  const id = open.id;
+  if (state.open?.id == null) return;
+  const id = state.open.id;
   const button = $('#changes-load');
   button.disabled = true;
   let changes;
@@ -1035,8 +842,8 @@ async function loadChanges() {
     changes = { error: err.message };
   }
   button.disabled = false;
-  if (open?.id !== id) return; // another ticket was opened meanwhile
-  open.changes = changes;
+  if (state.open?.id !== id) return; // another ticket was opened meanwhile
+  state.open.changes = changes;
   renderChanges();
 }
 
@@ -1082,7 +889,7 @@ function writeNote(lineNode, entry) {
   const submit = async () => {
     if (!input.value.trim()) return;
     try {
-      await api('POST', `/api/items/${open.id}/notes`, { path: entry.path, line: entry.line, side: entry.side, quote: entry.text, body: input.value.trim() });
+      await api('POST', `/api/items/${state.open.id}/notes`, { path: entry.path, line: entry.line, side: entry.side, quote: entry.text, body: input.value.trim() });
     } catch (err) {
       return toast(err.message, 'error');
     }
@@ -1108,11 +915,11 @@ function writeNote(lineNode, entry) {
 
 /** Shows the diff of the open ticket. While the ticket is in Review, lines can be clicked to note something on them. */
 function showDiff({ keepPlace = false } = {}) {
-  const changes = open?.changes;
+  const changes = state.open?.changes;
   if (!changes?.found) return;
-  const reviewing = open.detail?.status === 'Review' && !open.detail?.archived_at;
-  const notes = open.detail?.notes ?? [];
-  $('#diff-heading').textContent = `Changes of #${open.id}`;
+  const reviewing = state.open.detail?.status === 'Review' && !state.open.detail?.archived_at;
+  const notes = state.open.detail?.notes ?? [];
+  $('#diff-heading').textContent = `Changes of #${state.open.id}`;
   $('#diff-status').textContent = `${changes.branch} compared with ${changes.base}${changes.repo ? `, in ${changes.repo}` : ''}.${changes.truncated ? ' The diff is long and was cut off; see the rest with git in the project folder.' : ''}`;
   $('#diff-notes-status').textContent = !reviewing
     ? ''
@@ -1140,13 +947,13 @@ function showDiff({ keepPlace = false } = {}) {
 }
 
 async function refreshPanel() {
-  if (open?.id == null) return;
-  const id = open.id;
+  if (state.open?.id == null) return;
+  const id = state.open.id;
   try {
     const detail = await api('GET', `/api/items/${id}`);
-    if (open?.id === id) renderPanel(detail);
+    if (state.open?.id === id) renderPanel(detail);
   } catch {
-    if (open?.id === id && !items.some((item) => item.id === id)) {
+    if (state.open?.id === id && !state.items.some((item) => item.id === id)) {
       closePanel();
       toast(`Ticket #${id} no longer exists.`, 'error');
     }
@@ -1170,10 +977,10 @@ async function submitImport(event) {
   const button = $('#import-confirm');
   button.disabled = true;
   try {
-    const created = await api('POST', '/api/items/import', { csv: importForm.elements.csv.value, ...(hasProjects() ? { project: projects.current } : {}) });
+    const created = await api('POST', '/api/items/import', { csv: importForm.elements.csv.value, ...(hasProjects() ? { project: state.projects.current } : {}) });
     importForm.reset();
     importDialog.close();
-    const hidden = created.some((item) => !matchesFilters(item, filters)) ? ' (some are hidden by the current filters)' : '';
+    const hidden = created.some((item) => !matchesFilters(item, state.filters)) ? ' (some are hidden by the current filters)' : '';
     toast(`Imported ${created.length} ticket${created.length === 1 ? '' : 's'} into Backlog${hidden}`);
   } catch (err) {
     // Shown in the dialog, not as a toast: it can list several lines to fix.
@@ -1320,14 +1127,14 @@ function renderHarness(harness) {
   const box = $('#harness');
   const notice = $('#harness-notice');
   // The step badge on cards needs the step names; redraw the board when they change.
-  if (JSON.stringify(harness.pipeline ?? []) !== JSON.stringify(pipelineSteps)) {
-    pipelineSteps = harness.pipeline ?? [];
+  if (JSON.stringify(harness.pipeline ?? []) !== JSON.stringify(state.pipelineSteps)) {
+    state.pipelineSteps = harness.pipeline ?? [];
     renderBoard();
   }
   // Whether there is a harness is known only now, after the projects were first listed.
-  const known = harnessConfigured;
-  harnessConfigured = harness.configured;
-  if (known !== harnessConfigured) renderHarnessDependents();
+  const known = state.harnessConfigured;
+  state.harnessConfigured = harness.configured;
+  if (known !== state.harnessConfigured) renderHarnessDependents();
   // Tell the human, if they asked for it in this browser, what has happened since the last look.
   if (browserNotifications() && harness.configured) for (const text of harnessEvents(lastHarness, harness)) new Notification('BotTheBuilder', { body: text });
   lastHarness = harness.configured ? harness : null;
@@ -1345,10 +1152,10 @@ function renderHarness(harness) {
   notice.hidden = !decided.show;
   const { label, tone } = describeHarness(harness);
   // In the toolbar: a dot in the colour of the state, and the state in a few words. The rest is behind the button.
-  const state = $('#harness-state');
+  const stateButton = $('#harness-state');
   $('#harness-label').textContent = `${label[0].toUpperCase()}${label.slice(1)}`;
-  state.className = `harness-state ${tone}`;
-  state.title = `Harness: ${label}. Click for more.`;
+  stateButton.className = `harness-state ${tone}`;
+  stateButton.title = `Harness: ${label}. Click for more.`;
   $('#harness-detail').textContent =
     [
       `${label[0].toUpperCase()}${label.slice(1)}.`,
@@ -1424,9 +1231,6 @@ let pipelineGeneral = ''; // the general instructions that go in front of every 
 let pipelineSelected = null; // the id of the step whose settings are shown; null: the settings for all steps
 let pipelineSavedText = ''; // the draft as it was last loaded or saved, to tell whether there are changes
 let pipelineDragged = null; // the id of the step that is being dragged
-// Whose pipeline the editor shows: the one shared by all projects, or the current project's own.
-let pipelineScope = 'shared';
-let pipelineProject = ''; // the project the editor was opened for
 // What the editor needs to offer a choice of models: the harness settings, and the models earlier runs were done with.
 let pipelineContext = { config: null, models: [] };
 
@@ -1866,30 +1670,30 @@ async function loadPipelineEditor(scope) {
   let pipeline;
   let own = false;
   if (scope === 'project') {
-    const settings = await api('GET', projectSettingsPath(pipelineProject));
+    const settings = await api('GET', projectSettingsPath(state.pipelineProject));
     own = settings.pipeline !== null;
     pipeline = settings.pipeline ?? settings.shared.pipeline;
   } else {
     pipeline = await api('GET', '/api/harness/pipeline');
   }
-  pipelineScope = scope;
+  state.pipelineScope = scope;
   pipelineColumns = toColumns(pipeline.steps);
   pipelineMaxReturns = pipeline.max_returns;
   pipelineQuestions = pipeline.questions;
   pipelineGeneral = pipeline.general_prompt;
   pipelineSelected = null;
   $('#pipeline-scope').value = scope;
-  $('#pipeline-scope').options[1].textContent = `Only ${pipelineProject}`;
-  $('#pipeline-scope-field').hidden = pipelineProject === '';
+  $('#pipeline-scope').options[1].textContent = `Only ${state.pipelineProject}`;
+  $('#pipeline-scope-field').hidden = state.pipelineProject === '';
   $('#pipeline-reset').hidden = scope === 'project';
   $('#pipeline-unset').hidden = !own;
-  $('#pipeline-scope-hint').hidden = pipelineProject === '';
+  $('#pipeline-scope-hint').hidden = state.pipelineProject === '';
   $('#pipeline-scope-hint').textContent =
     scope === 'shared'
       ? 'These steps apply to every project that has no pipeline of its own.'
       : own
-        ? `The project "${pipelineProject}" has its own pipeline. Other projects are not affected by changes here.`
-        : `The project "${pipelineProject}" uses the shared pipeline, shown here. Change it and press Save to give this project its own.`;
+        ? `The project "${state.pipelineProject}" has its own pipeline. Other projects are not affected by changes here.`
+        : `The project "${state.pipelineProject}" uses the shared pipeline, shown here. Change it and press Save to give this project its own.`;
   pipelineView.hidden = false;
   document.body.classList.add('editing-pipeline');
   pipelineSavedText = pipelineText();
@@ -1902,13 +1706,13 @@ async function openPipeline() {
   pipelineError(null);
   if (!(await mayLeaveTicket())) return;
   try {
-    pipelineProject = projects.current;
+    state.pipelineProject = state.projects.current;
     // The list of models a step can choose from comes from the settings. Without them the editor still works, with less to offer.
     const [config, stats] = await Promise.all([api('GET', '/api/harness/config').catch(() => null), api('GET', '/api/harness/stats').catch(() => null)]);
     pipelineContext = { config, models: stats?.models ?? [] };
     // Open on the project's own pipeline if it has one, else on the shared one.
-    const own = pipelineProject !== '' && (await api('GET', projectSettingsPath(pipelineProject))).pipeline !== null;
-    if (open) closePanel();
+    const own = state.pipelineProject !== '' && (await api('GET', projectSettingsPath(state.pipelineProject))).pipeline !== null;
+    if (state.open) closePanel();
     hideFloating();
     await loadPipelineEditor(own ? 'project' : 'shared');
   } catch (err) {
@@ -1934,13 +1738,13 @@ async function closePipeline() {
 async function savePipeline(steps) {
   pipelineError(null);
   try {
-    if (pipelineScope === 'project') {
-      await api('PATCH', projectSettingsPath(pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions, general_prompt: pipelineGeneral } });
+    if (state.pipelineScope === 'project') {
+      await api('PATCH', projectSettingsPath(state.pipelineProject), { pipeline: steps === null ? null : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions, general_prompt: pipelineGeneral } });
     } else {
       await api('PUT', '/api/harness/pipeline', steps === null ? { steps } : { steps, max_returns: pipelineMaxReturns, questions: pipelineQuestions, general_prompt: pipelineGeneral });
     }
     const chosen = pipelineColumns.flatMap((column) => column.steps).findIndex((step) => step.id === pipelineSelected);
-    await loadPipelineEditor(pipelineScope);
+    await loadPipelineEditor(state.pipelineScope);
     // The step whose settings were open stays open.
     if (steps !== null && chosen >= 0) selectPipelineStep(pipelineColumns.flatMap((column) => column.steps)[chosen]?.id ?? null);
     refreshHarness();
@@ -1955,7 +1759,7 @@ async function savePipeline(steps) {
 
 /** Shows, per pipeline step, how often it ran, how long it took and how its runs ended. */
 async function showStats() {
-  const project = hasProjects() ? projects.current : undefined;
+  const project = hasProjects() ? state.projects.current : undefined;
   let stats;
   try {
     stats = await api('GET', `/api/harness/stats${project === undefined ? '' : `?project=${encodeURIComponent(project)}`}`);
@@ -2011,7 +1815,6 @@ async function showStats() {
 // --- Harness settings ----------------------------------------------------------
 
 const settingsDialog = $('#settings-dialog');
-let savedLlmUrl = ''; // the saved local LLM address the settings dialog currently shows
 const settingsForm = $('#settings-form');
 const variableForm = $('#variable-form');
 const SETTINGS_FIELDS = ['delivery', 'llm_url', 'model', 'tool', 'timeout_minutes', 'base_branch', 'read_files', 'aider_args', 'budget_ticket_usd', 'budget_ticket_tokens', 'budget_day_usd', 'budget_day_tokens', 'retry_limit', 'history_chars', 'diff_chars', 'diff_parts'];
@@ -2075,7 +1878,7 @@ function renderSettings(config, { full }) {
     : 'No address is stored. Any service that takes a JSON POST will do; the message text is in the field "text", which chat services read. Leave empty for none.';
   $('#settings-notify-test').disabled = !config.notify_url_set;
   renderBrowserNotify();
-  savedLlmUrl = config.llm_url;
+  state.savedLlmUrl = config.llm_url;
   const llmStatus = describeLlm(config);
   $('#settings-llm-status').textContent = llmStatus.text;
   $('#settings-llm-status').className = `group-note hint ${llmStatus.tone}`;
@@ -2130,9 +1933,9 @@ async function openSettings(pane = null) {
     renderSettings(await api('GET', '/api/harness/config'), { full: true });
     // The pane of the project on screen is only there when there is one.
     const tab = $('#settings-tab-project');
-    tab.hidden = projects.current === '';
+    tab.hidden = state.projects.current === '';
     $('#project-settings-error').hidden = true;
-    if (projects.current !== '') renderProjectSettings(await api('GET', projectSettingsPath(projects.current)));
+    if (state.projects.current !== '') renderProjectSettings(await api('GET', projectSettingsPath(state.projects.current)));
     // It opens on the pane it was left on, as long as that one is still there.
     const chosen = settingsTabs.find((candidate) => candidate.getAttribute('aria-selected') === 'true' && !candidate.hidden);
     showSettingsPane(pane ?? chosen?.dataset.pane ?? 'general');
@@ -2152,9 +1955,9 @@ async function createProject(event) {
   try {
     await api('POST', '/api/harness/repos', { name });
     $('#project-dialog').close();
-    if (open) closePanel();
-    boardText = '';
-    projectsText = '';
+    if (state.open) closePanel();
+    state.boardText = '';
+    state.projectsText = '';
     toast(`Created the project "${name}". New tickets now go there.`);
   } catch (err) {
     error.textContent = err.message;
@@ -2196,8 +1999,6 @@ async function saveSettings(changes, { full }) {
   }
 }
 
-// What the log sheet shows: null for the live harness container, or { itemId, run } for a stored run.
-let logSource = null;
 // The live log follows the harness by itself while its sheet is open: it is asked for again this often.
 const LOG_REFRESH_MS = 1500;
 let logTimer = null;
@@ -2231,7 +2032,7 @@ function stopLogRefresh() {
 function startLogRefresh() {
   if (logTimer !== null) return;
   logTimer = setInterval(() => {
-    if (!$('#logs-dialog').open || logSource !== null) return stopLogRefresh();
+    if (!$('#logs-dialog').open || state.logSource !== null) return stopLogRefresh();
     if (!document.hidden) showHarnessLog({ auto: true });
     return undefined;
   }, LOG_REFRESH_MS);
@@ -2239,7 +2040,7 @@ function startLogRefresh() {
 
 /** Shows the stored output of one earlier harness run of a ticket. */
 async function showRunLog(itemId, run) {
-  logSource = { itemId, run };
+  state.logSource = { itemId, run };
   stopLogRefresh(); // a stored log does not change
   $('#logs-slot-field').hidden = true;
   $('#logs-refresh').hidden = false;
@@ -2264,8 +2065,8 @@ async function showRunLog(itemId, run) {
  */
 async function showHarnessLog({ auto = false } = {}) {
   const dialog = $('#logs-dialog');
-  if (auto && (logLoading || logSource !== null || !dialog.open)) return;
-  logSource = null;
+  if (auto && (logLoading || state.logSource !== null || !dialog.open)) return;
+  state.logSource = null;
   if (!auto) {
     if (!dialog.open) dialog.showModal();
     $('#logs-heading').textContent = 'Harness Log';
@@ -2291,12 +2092,12 @@ async function showHarnessLog({ auto = false } = {}) {
     const text = await res.text();
     if (!res.ok) throw new Error(JSON.parse(text).error);
     // The sheet may have been closed, or given to a stored log, while the answer was on its way.
-    if (logSource !== null || !dialog.open) return;
+    if (state.logSource !== null || !dialog.open) return;
     const marked = auto && selectingInLog();
     $('#logs-status').textContent = [`Harness: ${describeHarness(harness).label}.`, harness.detail, marked ? 'Not refreshed while text in the log is selected.' : `Refreshes by itself every ${LOG_REFRESH_MS / 1000} seconds.`].filter(Boolean).join(' ');
     if (!marked) showLogText(text || 'No output yet. The harness has not been started, or its container was removed.', { follow: auto });
   } catch (err) {
-    if (logSource === null) $('#logs-status').textContent = `Could not load the log: ${err.message}`;
+    if (state.logSource === null) $('#logs-status').textContent = `Could not load the log: ${err.message}`;
   } finally {
     logLoading = false;
   }
@@ -2308,7 +2109,7 @@ async function showHarnessLog({ auto = false } = {}) {
 
 /** Whether tickets are divided into projects here at all (there is at least one project folder, or tickets that carry a project). */
 function hasProjects() {
-  return projects.projects.some((project) => project.name !== '');
+  return state.projects.projects.some((project) => project.name !== '');
 }
 
 // The project list: how wide it is and whether it is minimised are preferences of this browser, kept between visits.
@@ -2316,9 +2117,8 @@ const SIDEBAR_WIDTH_KEY = 'botthebuilder.sidebar-width';
 const SIDEBAR_MINIMISED_KEY = 'botthebuilder.sidebar-minimised';
 // Under this width there is no room for the list beside the toolbar and the board: only its rail is shown.
 const narrowScreen = window.matchMedia('(max-width: 900px)');
-let sidebarLayout = storedLayout();
 try {
-  sidebarLayout = storedLayout({ width: localStorage.getItem(SIDEBAR_WIDTH_KEY), minimised: localStorage.getItem(SIDEBAR_MINIMISED_KEY) });
+  state.sidebarLayout = storedLayout({ width: localStorage.getItem(SIDEBAR_WIDTH_KEY), minimised: localStorage.getItem(SIDEBAR_MINIMISED_KEY) });
 } catch {
   // Private mode, or storage switched off: it starts as it comes.
 }
@@ -2326,10 +2126,10 @@ try {
 /** Shows the panel at the left as `sidebarLayout` says. On a narrow screen it is always minimised: there is no room for more. */
 function renderSidebar() {
   const sidebar = $('#sidebar');
-  const minimised = sidebarLayout.minimised || narrowScreen.matches;
+  const minimised = state.sidebarLayout.minimised || narrowScreen.matches;
   sidebar.classList.toggle('minimised', minimised);
   // On the root element: the panel floats above the board, and the board and the toolbar start beside it.
-  document.documentElement.style.setProperty('--sidebar-width', `${minimised ? SIDEBAR.rail : sidebarLayout.width}px`);
+  document.documentElement.style.setProperty('--sidebar-width', `${minimised ? SIDEBAR.rail : state.sidebarLayout.width}px`);
   const toggle = $('#sidebar-toggle');
   toggle.hidden = narrowScreen.matches;
   toggle.ariaExpanded = String(!minimised);
@@ -2341,11 +2141,11 @@ function renderSidebar() {
   edge.hidden = narrowScreen.matches;
   edge.ariaValueMin = String(SIDEBAR.min);
   edge.ariaValueMax = String(SIDEBAR.max);
-  edge.ariaValueNow = String(minimised ? SIDEBAR.rail : sidebarLayout.width);
+  edge.ariaValueNow = String(minimised ? SIDEBAR.rail : state.sidebarLayout.width);
 }
 
 function setSidebar(layout, { remember = true } = {}) {
-  sidebarLayout = layout;
+  state.sidebarLayout = layout;
   renderSidebar();
   if (!remember) return;
   try {
@@ -2358,15 +2158,9 @@ function setSidebar(layout, { remember = true } = {}) {
 
 /** The names a ticket's project can be chosen from, as <option> elements. `always` is included even if unknown. */
 function projectOptions(always) {
-  const names = projects.projects.map((project) => project.name);
+  const names = state.projects.projects.map((project) => project.name);
   for (const name of [always, '']) if (name !== undefined && !names.includes(name)) names.push(name);
   return names.map((name) => el('option', { value: name, textContent: name === '' ? '(no project)' : name }));
-}
-
-/** The board is locked in this browser: asks for the key (once; the dialog stays until it is right). */
-function askForKey() {
-  const dialog = $('#unlock-dialog');
-  if (!dialog.open) dialog.showModal();
 }
 
 async function unlock(event) {
@@ -2388,10 +2182,10 @@ async function unlock(event) {
 /** What is only there with a harness: the project list (also before there is a project), New Project, and planning. */
 function renderHarnessDependents() {
   // The panel at the left always carries the name of the product; its project list is there once there are projects.
-  $('#project-list').hidden = !hasProjects() && !harnessConfigured;
+  $('#project-list').hidden = !hasProjects() && !state.harnessConfigured;
   $('#new-project').hidden = $('#project-list').hidden;
   // Planning needs a project to read, and the harness to do it.
-  $('#plans-open').hidden = !harnessConfigured || projects.current === '';
+  $('#plans-open').hidden = !state.harnessConfigured || state.projects.current === '';
 }
 
 async function refreshProjects() {
@@ -2399,13 +2193,13 @@ async function refreshProjects() {
   if (res.status === 401) askForKey();
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
   const text = await res.text();
-  if (text === projectsText) return;
-  projectsText = text;
-  projects = JSON.parse(text);
+  if (text === state.projectsText) return;
+  state.projectsText = text;
+  state.projects = JSON.parse(text);
   renderHarnessDependents();
   // One button per project. Minimised, only the initials are left of each.
   $('#projects').replaceChildren(
-    ...projectEntries(projects).map((entry) =>
+    ...projectEntries(state.projects).map((entry) =>
       el(
         'li',
         {},
@@ -2420,9 +2214,9 @@ async function refreshProjects() {
     ),
   );
   // Follow-up tickets the agent proposed for the project on screen (for all, where there are no projects).
-  const suggested = projects.projects.filter((project) => !hasProjects() || project.name === projects.current).reduce((sum, project) => sum + project.suggestions, 0);
+  const suggested = state.projects.projects.filter((project) => !hasProjects() || project.name === state.projects.current).reduce((sum, project) => sum + project.suggestions, 0);
   // Lessons an agent proposed for the project on screen wait for a decision: the button says how many.
-  const proposed = projects.projects.filter((project) => project.name === projects.current).reduce((sum, project) => sum + (project.lessons ?? 0), 0);
+  const proposed = state.projects.projects.filter((project) => project.name === state.projects.current).reduce((sum, project) => sum + (project.lessons ?? 0), 0);
   $('#lessons-count').textContent = proposed ? `${proposed} new` : '';
   $('#suggestions-open').hidden = suggested === 0;
   $('#suggestions-count').textContent = String(suggested);
@@ -2434,7 +2228,7 @@ async function refreshProjects() {
   // The project field of the open ticket offers the same names.
   const field = itemForm.elements.project;
   const chosen = field.value;
-  field.replaceChildren(...projectOptions(open?.detail?.project ?? projects.current));
+  field.replaceChildren(...projectOptions(state.open?.detail?.project ?? state.projects.current));
   field.value = chosen;
 }
 
@@ -2453,7 +2247,7 @@ async function loadComparison(id) {
   } catch {
     // The comparison is an extra; the ticket is shown without it.
   }
-  if (open?.id !== id) return;
+  if (state.open?.id !== id) return;
   const cell = (value) => el('td', { textContent: String(value) });
   $('#replay-table').hidden = family.length < 2;
   $('#replay-status').textContent =
@@ -2479,13 +2273,13 @@ async function loadComparison(id) {
 }
 
 async function createReplay() {
-  if (!open?.id) return;
+  if (!state.open?.id) return;
   try {
-    const copy = await api('POST', `/api/items/${open.id}/replay`, { tool: $('#replay-tool').value, model: $('#replay-model').value.trim() });
+    const copy = await api('POST', `/api/items/${state.open.id}/replay`, { tool: $('#replay-tool').value, model: $('#replay-model').value.trim() });
     toast(`Created #${copy.id} in Backlog: "${copy.title}". Move it to To Do to have it worked on.`);
-    boardText = '';
+    state.boardText = '';
     await refresh();
-    loadComparison(open.id);
+    loadComparison(state.open.id);
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -2496,7 +2290,7 @@ async function showLessons() {
   const dialog = $('#lessons-dialog');
   let lessons;
   try {
-    lessons = await api('GET', `/api/lessons?project=${encodeURIComponent(projects.current)}`);
+    lessons = await api('GET', `/api/lessons?project=${encodeURIComponent(state.projects.current)}`);
   } catch (err) {
     return toast(err.message, 'error');
   }
@@ -2508,7 +2302,7 @@ async function showLessons() {
       } catch (err) {
         toast(err.message, 'error');
       }
-      projectsText = '';
+      state.projectsText = '';
       await refresh();
       showLessons();
     });
@@ -2549,7 +2343,7 @@ async function submitLesson(event) {
   const error = $('#lesson-error');
   error.hidden = true;
   try {
-    await api('POST', '/api/lessons', { text: form.elements.text.value, project: projects.current });
+    await api('POST', '/api/lessons', { text: form.elements.text.value, project: state.projects.current });
     form.reset();
     showLessons();
   } catch (err) {
@@ -2584,7 +2378,7 @@ async function showPlans() {
   const dialog = $('#plans-dialog');
   let plans;
   try {
-    plans = await api('GET', `/api/plans?project=${encodeURIComponent(projects.current)}`);
+    plans = await api('GET', `/api/plans?project=${encodeURIComponent(state.projects.current)}`);
   } catch (err) {
     return toast(err.message, 'error');
   }
@@ -2597,7 +2391,7 @@ async function showPlans() {
       } catch (err) {
         toast(err.message, 'error');
       }
-      boardText = '';
+      state.boardText = '';
       await refresh();
       showPlans();
     });
@@ -2645,7 +2439,7 @@ async function submitPlan(event) {
   const error = $('#plan-error');
   error.hidden = true;
   try {
-    await api('POST', '/api/plans', { goal: form.elements.goal.value, project: projects.current });
+    await api('POST', '/api/plans', { goal: form.elements.goal.value, project: state.projects.current });
     form.reset();
     showPlans();
   } catch (err) {
@@ -2659,7 +2453,7 @@ async function showSuggestions() {
   const list = $('#suggestions-list');
   let suggestions;
   try {
-    suggestions = await api('GET', `/api/suggestions${hasProjects() ? `?project=${encodeURIComponent(projects.current)}` : ''}`);
+    suggestions = await api('GET', `/api/suggestions${hasProjects() ? `?project=${encodeURIComponent(state.projects.current)}` : ''}`);
   } catch (err) {
     return toast(err.message, 'error');
   }
@@ -2676,7 +2470,7 @@ async function showSuggestions() {
       } catch (err) {
         toast(err.message, 'error');
       }
-      projectsText = ''; // the count on the button has changed
+      state.projectsText = ''; // the count on the button has changed
       await refresh();
       showSuggestions();
     });
@@ -2714,8 +2508,8 @@ async function switchProject(name) {
   if (!(await mayLeaveTicket())) return refresh();
   try {
     await api('PATCH', '/api/harness/config', { repo: name });
-    if (open) closePanel(); // the open ticket belongs to the project being left
-    boardText = '';
+    if (state.open) closePanel(); // the open ticket belongs to the project being left
+    state.boardText = '';
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -2726,17 +2520,17 @@ async function refresh() {
   try {
     await refreshProjects();
     const params = new URLSearchParams();
-    if (filters.archived !== 'active') params.set('archived', filters.archived === 'archived' ? 'true' : 'all');
+    if (state.filters.archived !== 'active') params.set('archived', state.filters.archived === 'archived' ? 'true' : 'all');
     // With projects, the board shows the tickets of the current one only.
-    if (hasProjects()) params.set('project', projects.current);
+    if (hasProjects()) params.set('project', state.projects.current);
     const res = await fetch(`/api/items${params.size ? `?${params}` : ''}`);
     if (!res.ok) throw new Error(`Request failed (${res.status})`);
     const text = await res.text();
     $('#offline').hidden = true;
     // Never rebuild the cards under an ongoing drag; dragend refreshes again.
-    if (text !== boardText && draggingId === null) {
-      boardText = text;
-      items = JSON.parse(text);
+    if (text !== state.boardText && state.draggingId === null) {
+      state.boardText = text;
+      state.items = JSON.parse(text);
       renderBoard();
     }
     await refreshPanel();
@@ -2751,16 +2545,12 @@ async function refresh() {
 // Menus and popovers
 // ---------------------------------------------------------------------------
 
-// The one menu or popover that is open, and the toolbar button it hangs under (none for a right-click).
-let floating = null;
-let floatingOpener = null;
-
 function hideFloating() {
-  if (!floating) return;
-  floating.hidden = true;
-  floatingOpener?.setAttribute('aria-expanded', 'false');
-  floating = null;
-  floatingOpener = null;
+  if (!state.floating) return;
+  state.floating.hidden = true;
+  state.floatingOpener?.setAttribute('aria-expanded', 'false');
+  state.floating = null;
+  state.floatingOpener = null;
   for (const node of board.querySelectorAll('.card.context')) node.classList.remove('context');
 }
 
@@ -2772,8 +2562,8 @@ function showFloating(node, place, opener = null) {
   const { left, top } = place({ width: box.width, height: box.height }, { width: window.innerWidth, height: window.innerHeight });
   node.style.left = `${left}px`;
   node.style.top = `${top}px`;
-  floating = node;
-  floatingOpener = opener;
+  state.floating = node;
+  state.floatingOpener = opener;
   opener?.setAttribute('aria-expanded', 'true');
 }
 
@@ -2786,7 +2576,7 @@ function floatingStops(node) {
 function floatUnder(button, node) {
   button.addEventListener('click', (event) => {
     event.stopPropagation();
-    if (floating === node) return hideFloating();
+    if (state.floating === node) return hideFloating();
     showFloating(node, (size, viewport) => placeUnder(button.getBoundingClientRect(), size, viewport), button);
     if (event.detail === 0) floatingStops(node)[0]?.focus();
     return undefined;
@@ -2799,8 +2589,8 @@ async function toggleArchived(item) {
   try {
     if (item.archived_at === null) {
       await api('POST', `/api/items/${id}/archive`);
-      const stillShown = filters.archived !== 'active';
-      if (!stillShown && open?.id === id) closePanel(); // its card is about to disappear from the board
+      const stillShown = state.filters.archived !== 'active';
+      if (!stillShown && state.open?.id === id) closePanel(); // its card is about to disappear from the board
       toast(stillShown ? `Archived #${id}` : `Archived #${id}. Set "Show" in Filters to "Archived Tickets" to see it again.`);
     } else {
       await api('POST', `/api/items/${id}/unarchive`);
@@ -2817,7 +2607,7 @@ async function deleteTicket(id) {
   if (!(await confirmAlert({ title: `Delete ticket #${id}?`, message: 'Its comments and activity are deleted too. You can’t undo this.', confirm: 'Delete', danger: true }))) return;
   try {
     await api('DELETE', `/api/items/${id}`);
-    if (open?.id === id) closePanel();
+    if (state.open?.id === id) closePanel();
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -2858,7 +2648,7 @@ for (const menu of document.querySelectorAll('.menu')) {
   });
 }
 document.addEventListener('pointerdown', (event) => {
-  if (floating && !floating.contains(event.target) && !floatingOpener?.contains(event.target)) hideFloating();
+  if (state.floating && !state.floating.contains(event.target) && !state.floatingOpener?.contains(event.target)) hideFloating();
 });
 window.addEventListener('resize', hideFloating);
 
@@ -2882,7 +2672,7 @@ function showShortcuts() {
 function moveToCard(direction) {
   const columns = [...board.children].map((column) => [...column.querySelectorAll('.card')].map((node) => Number(node.dataset.id)));
   const focused = document.activeElement?.closest?.('.card');
-  const next = nextCard(columns, focused ? Number(focused.dataset.id) : (open?.id ?? null), direction);
+  const next = nextCard(columns, focused ? Number(focused.dataset.id) : (state.open?.id ?? null), direction);
   const node = next === null ? null : board.querySelector(`.card[data-id="${next}"]`);
   node?.focus();
   node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -2894,17 +2684,17 @@ const KEY_ACTIONS = {
     $('#search').focus();
     $('#search').select();
   },
-  settings: () => harnessConfigured && openSettings(),
-  pipeline: () => harnessConfigured && (pipelineView.hidden ? openPipeline() : closePipeline()),
+  settings: () => state.harnessConfigured && openSettings(),
+  pipeline: () => state.harnessConfigured && (pipelineView.hidden ? openPipeline() : closePipeline()),
   shortcuts: showShortcuts,
-  sidebar: () => narrowScreen.matches || setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }),
+  sidebar: () => narrowScreen.matches || setSidebar({ ...state.sidebarLayout, minimised: !state.sidebarLayout.minimised }),
   // The button is pressed, not the form sent, so that a field that is not filled in is pointed at as with the mouse.
   save: () => (pipelineView.hidden ? $('#save-item') : $('#pipeline-save')).click(),
   comment: () => $('#comment-submit').click(),
   close: () => {
     // What was opened last goes first: a menu or popover, then the ticket.
-    const opener = floatingOpener;
-    if (floating) {
+    const opener = state.floatingOpener;
+    if (state.floating) {
       hideFloating();
       opener?.focus();
     } else leavePanel();
@@ -2914,8 +2704,8 @@ const KEY_ACTIONS = {
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented) return;
   // In an open menu the arrow keys go from item to item.
-  if (floating?.classList.contains('menu') && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-    const stops = floatingStops(floating);
+  if (state.floating?.classList.contains('menu') && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    const stops = floatingStops(state.floating);
     const at = stops.indexOf(document.activeElement);
     const to = { ArrowDown: (at + 1) % stops.length, ArrowUp: (at <= 0 ? stops.length : at) - 1, Home: 0, End: stops.length - 1 }[event.key];
     stops[to]?.focus();
@@ -2927,8 +2717,8 @@ document.addEventListener('keydown', (event) => {
   const action = shortcutFor(event, {
     typing,
     dialog: document.querySelector('dialog[open]') !== null,
-    floating: floating !== null,
-    panel: open !== null,
+    floating: state.floating !== null,
+    panel: state.open !== null,
     pipeline: !pipelineView.hidden,
     commenting: target === $('#comment-body'),
   });
@@ -2962,11 +2752,11 @@ itemForm.addEventListener('submit', async (event) => {
   };
   try {
     if (hasProjects()) fields.project = itemForm.elements.project.value;
-    if (open.id === null) {
+    if (state.open.id === null) {
       const created = await api('POST', '/api/items', fields);
       // The files chosen while writing the ticket are stored now that it exists.
-      const chosen = pendingFiles;
-      pendingFiles = [];
+      const chosen = state.pendingFiles;
+      state.pendingFiles = [];
       for (const file of chosen) {
         try {
           await uploadFile(created.id, file);
@@ -2976,10 +2766,10 @@ itemForm.addEventListener('submit', async (event) => {
       }
       await refresh();
       await openItem(created.id, { force: true });
-      toast(matchesFilters(created, filters) ? `Created #${created.id} in Backlog` : `Created #${created.id} in Backlog (hidden by the current filters)`);
+      toast(matchesFilters(created, state.filters) ? `Created #${created.id} in Backlog` : `Created #${created.id} in Backlog (hidden by the current filters)`);
     } else {
-      await api('PATCH', `/api/items/${open.id}`, fields);
-      open.loaded = null; // take every field from the server again
+      await api('PATCH', `/api/items/${state.open.id}`, fields);
+      state.open.loaded = null; // take every field from the server again
       await refresh();
       toast('Saved');
     }
@@ -2992,8 +2782,8 @@ itemForm.elements.status.append(...STATUSES.map((status) => el('option', { value
 itemForm.elements.status.addEventListener('change', async (event) => {
   const select = event.target;
   select.blur();
-  if (open?.detail && select.value !== open.detail.status) await requestMove(open.detail, select.value);
-  if (open?.detail) select.value = open.detail.status;
+  if (state.open?.detail && select.value !== state.open.detail.status) await requestMove(state.open.detail, select.value);
+  if (state.open?.detail) select.value = state.open.detail.status;
 });
 
 $('#harness-start').addEventListener('click', () => harnessAction('/api/harness/start'));
@@ -3018,13 +2808,13 @@ $('#pipeline-scope').addEventListener('change', async (event) => {
   // The other pipeline takes the place of this one: changes that are not saved would be gone.
   const wanted = event.target.value;
   if (!(await mayDropPipelineChanges('Show the other pipeline without saving?'))) {
-    event.target.value = pipelineScope;
+    event.target.value = state.pipelineScope;
     return;
   }
   try {
     await loadPipelineEditor(wanted);
   } catch (err) {
-    event.target.value = pipelineScope;
+    event.target.value = state.pipelineScope;
     pipelineError(err.message);
   }
 });
@@ -3042,9 +2832,9 @@ window.addEventListener('beforeunload', (event) => {
   if (pipelineChanged() || panelUnsaved()) event.preventDefault();
 });
 $('#pipeline-unset').addEventListener('click', async () => {
-  const remove = await confirmAlert({ title: `Remove the pipeline of ${pipelineProject}?`, message: 'Its tickets then go through the pipeline shared by all projects.', confirm: 'Remove', danger: true });
+  const remove = await confirmAlert({ title: `Remove the pipeline of ${state.pipelineProject}?`, message: 'Its tickets then go through the pipeline shared by all projects.', confirm: 'Remove', danger: true });
   if (remove && (await savePipeline(null))) {
-    toast(`The project "${pipelineProject}" uses the shared pipeline again.`);
+    toast(`The project "${state.pipelineProject}" uses the shared pipeline again.`);
   }
 });
 /** Saves what the pane "This Project" says for the project on screen. Returns whether it worked; if not, the pane says why. */
@@ -3055,7 +2845,7 @@ async function saveProjectSettings() {
   // An empty field means "as for all projects".
   const value = (name) => form.elements[name].value.trim() || null;
   try {
-    renderProjectSettings(await api('PATCH', projectSettingsPath(projects.current), { base_branch: value('base_branch'), read_files: value('read_files'), aider_args: value('aider_args'), delivery: form.elements.delivery.value || null }));
+    renderProjectSettings(await api('PATCH', projectSettingsPath(state.projects.current), { base_branch: value('base_branch'), read_files: value('read_files'), aider_args: value('aider_args'), delivery: form.elements.delivery.value || null }));
     return true;
   } catch (err) {
     error.textContent = err.message;
@@ -3070,7 +2860,7 @@ $('#settings-close').addEventListener('click', () => settingsDialog.close());
 for (const tab of settingsTabs) tab.addEventListener('click', () => showSettingsPane(tab.dataset.pane));
 // A field that keeps the settings from being saved may be on a pane that is not shown: show it, so the browser can point at it.
 settingsForm.addEventListener('invalid', (event) => showSettingsPane(event.target.closest('[data-pane]')?.dataset.pane ?? 'general'), true);
-$('#sidebar-toggle').addEventListener('click', () => setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }));
+$('#sidebar-toggle').addEventListener('click', () => setSidebar({ ...state.sidebarLayout, minimised: !state.sidebarLayout.minimised }));
 // The right edge of the project list is dragged to resize it. While the pointer is held, the edge follows it;
 // what it is left at is remembered when the pointer is let go.
 $('#sidebar-resize').addEventListener('pointerdown', (event) => {
@@ -3078,11 +2868,11 @@ $('#sidebar-resize').addEventListener('pointerdown', (event) => {
   edge.setPointerCapture(event.pointerId);
   document.body.classList.add('resizing-sidebar');
   const left = $('#sidebar').getBoundingClientRect().left;
-  const follow = (move) => setSidebar(draggedLayout(move.clientX - left, sidebarLayout), { remember: false });
+  const follow = (move) => setSidebar(draggedLayout(move.clientX - left, state.sidebarLayout), { remember: false });
   const done = () => {
     edge.removeEventListener('pointermove', follow);
     document.body.classList.remove('resizing-sidebar');
-    setSidebar(sidebarLayout);
+    setSidebar(state.sidebarLayout);
   };
   edge.addEventListener('pointermove', follow);
   edge.addEventListener('pointerup', done, { once: true });
@@ -3090,40 +2880,39 @@ $('#sidebar-resize').addEventListener('pointerdown', (event) => {
   event.preventDefault();
 });
 $('#sidebar-resize').addEventListener('keydown', (event) => {
-  const next = keyedLayout(event.key, sidebarLayout);
-  if (next === sidebarLayout) return;
+  const next = keyedLayout(event.key, state.sidebarLayout);
+  if (next === state.sidebarLayout) return;
   event.preventDefault();
   setSidebar(next);
 });
-$('#sidebar-resize').addEventListener('dblclick', () => setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }));
+$('#sidebar-resize').addEventListener('dblclick', () => setSidebar({ ...state.sidebarLayout, minimised: !state.sidebarLayout.minimised }));
 narrowScreen.addEventListener('change', renderSidebar);
 renderSidebar();
 
 // The inspector is as wide as the human left it: a preference of this browser, like the width of the panel at the left.
 // Its left edge is dragged, or moved with the arrow keys; a double click gives it its first width back.
 const INSPECTOR_WIDTH_KEY = 'botthebuilder.inspector-width';
-let inspectorSize = INSPECTOR.initial;
 try {
-  inspectorSize = storedInspectorWidth(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+  state.inspectorSize = storedInspectorWidth(localStorage.getItem(INSPECTOR_WIDTH_KEY));
 } catch {
   // Private mode, or storage switched off: it starts as it comes.
 }
 
 function setInspectorWidth(width, { remember = true } = {}) {
-  inspectorSize = inspectorWidth(width, window.innerWidth);
-  document.documentElement.style.setProperty('--inspector-width', `${inspectorSize}px`);
+  state.inspectorSize = inspectorWidth(width, window.innerWidth);
+  document.documentElement.style.setProperty('--inspector-width', `${state.inspectorSize}px`);
   const edge = $('#panel-resize');
   edge.ariaValueMin = String(INSPECTOR.min);
   edge.ariaValueMax = String(INSPECTOR.max);
-  edge.ariaValueNow = String(inspectorSize);
+  edge.ariaValueNow = String(state.inspectorSize);
   if (!remember) return;
   try {
-    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(inspectorSize));
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(state.inspectorSize));
   } catch {
     // Not remembered, then.
   }
 }
-setInspectorWidth(inspectorSize, { remember: false });
+setInspectorWidth(state.inspectorSize, { remember: false });
 $('#panel-resize').addEventListener('pointerdown', (event) => {
   const edge = event.currentTarget;
   edge.setPointerCapture(event.pointerId);
@@ -3132,7 +2921,7 @@ $('#panel-resize').addEventListener('pointerdown', (event) => {
   const done = () => {
     edge.removeEventListener('pointermove', follow);
     document.body.classList.remove('resizing-sidebar');
-    setInspectorWidth(inspectorSize);
+    setInspectorWidth(state.inspectorSize);
   };
   edge.addEventListener('pointermove', follow);
   edge.addEventListener('pointerup', done, { once: true });
@@ -3144,13 +2933,13 @@ $('#panel-resize').addEventListener('keydown', (event) => {
   const step = { ArrowLeft: INSPECTOR.step, ArrowRight: -INSPECTOR.step }[event.key];
   if (!step) return;
   event.preventDefault();
-  setInspectorWidth(inspectorSize + step);
+  setInspectorWidth(state.inspectorSize + step);
 });
 $('#panel-resize').addEventListener('dblclick', () => setInspectorWidth(INSPECTOR.initial));
 $('#new-project').addEventListener('click', () => {
   $('#project-form').reset();
   $('#project-error').hidden = true;
-  $('#project-hint').textContent = `Creates a new folder${projects.projects_dir ? ` in ${projects.projects_dir}` : ''}: a git repository with a README and a first commit. The board switches to it, and its tickets are worked on there.`;
+  $('#project-hint').textContent = `Creates a new folder${state.projects.projects_dir ? ` in ${state.projects.projects_dir}` : ''}: a git repository with a README and a first commit. The board switches to it, and its tickets are worked on there.`;
   $('#project-dialog').showModal();
 });
 $('#project-cancel').addEventListener('click', () => $('#project-dialog').close());
@@ -3159,12 +2948,12 @@ settingsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const fields = settingsForm.elements;
   // A new address of the model server is looked at when it is saved: what was found there is worth staying for.
-  const serverChanged = fields.llm_url.value.trim() !== (savedLlmUrl ?? '');
+  const serverChanged = fields.llm_url.value.trim() !== (state.savedLlmUrl ?? '');
   const saved = await saveSettings(
     {
       llm_url: fields.llm_url.value,
       // A different server has different models: fall back to automatic when the address changes.
-      llm_model: fields.llm_url.value.trim() === (savedLlmUrl ?? '') ? fields.llm_model.value : '',
+      llm_model: fields.llm_url.value.trim() === (state.savedLlmUrl ?? '') ? fields.llm_model.value : '',
       model: fields.model.value,
       tool: fields.tool.value,
       timeout_minutes: Number(fields.timeout_minutes.value),
@@ -3194,7 +2983,7 @@ settingsForm.addEventListener('submit', async (event) => {
     { full: true },
   );
   // One Save for all panes: what the project on screen sets for itself goes with it.
-  if (!saved || (projects.current !== '' && !(await saveProjectSettings()))) return;
+  if (!saved || (state.projects.current !== '' && !(await saveProjectSettings()))) return;
   if (serverChanged && fields.llm_url.value.trim() !== '') {
     showSettingsPane('models');
     toast('Settings saved. The model server was looked at: see what was found under Models.');
@@ -3216,7 +3005,7 @@ $('#attach-input').addEventListener('change', (event) => {
 // A screenshot pasted while the panel is open, or files dropped onto it, are attached to the ticket in it.
 document.addEventListener('paste', (event) => {
   const files = [...(event.clipboardData?.files ?? [])];
-  if (!open || files.length === 0 || document.querySelector('dialog[open]')) return;
+  if (!state.open || files.length === 0 || document.querySelector('dialog[open]')) return;
   event.preventDefault();
   addFiles(files);
 });
@@ -3233,7 +3022,7 @@ $('#suggestions-open').addEventListener('click', showSuggestions);
 $('#plans-open').addEventListener('click', showPlans);
 $('#diff-reject').addEventListener('click', () => {
   $('#diff-dialog').close();
-  if (open?.detail) requestMove(open.detail, 'To Do');
+  if (state.open?.detail) requestMove(state.open.detail, 'To Do');
 });
 $('#unlock-form').addEventListener('submit', unlock);
 // The key cannot be skipped: Escape would only bring the dialog back at the next poll.
@@ -3250,32 +3039,32 @@ $('#suggestions-close').addEventListener('click', () => $('#suggestions-dialog')
 $('#changes-load').addEventListener('click', loadChanges);
 $('#changes-view').addEventListener('click', showDiff);
 $('#diff-close').addEventListener('click', () => $('#diff-dialog').close());
-$('#logs-refresh').addEventListener('click', () => (logSource ? showRunLog(logSource.itemId, logSource.run) : showHarnessLog()));
+$('#logs-refresh').addEventListener('click', () => (state.logSource ? showRunLog(state.logSource.itemId, state.logSource.run) : showHarnessLog()));
 $('#logs-close').addEventListener('click', () => $('#logs-dialog').close());
 // However the sheet is closed (Done, Escape, a click outside), the live log is not asked for any more.
 $('#logs-dialog').addEventListener('close', stopLogRefresh);
 $('#logs-slot').addEventListener('change', () => showHarnessLog());
 $('#pull-open').addEventListener('click', async () => {
-  if (!open?.id) return;
+  if (!state.open?.id) return;
   const button = $('#pull-open');
   button.disabled = true;
   try {
-    const published = await api('POST', `/api/items/${open.id}/pr`);
+    const published = await api('POST', `/api/items/${state.open.id}/pr`);
     toast(`Pull request #${published.pull.number} is open on GitHub and has the ticket's commits.`);
   } catch (err) {
     toast(err.message, 'error');
   }
   button.disabled = false;
-  boardText = '';
+  state.boardText = '';
   refresh();
 });
 $('#github-import').addEventListener('click', async () => {
   const error = $('#project-settings-error');
   error.hidden = true;
   try {
-    const result = await api('POST', `/api/projects/${encodeURIComponent(projects.current)}/github/import`);
+    const result = await api('POST', `/api/projects/${encodeURIComponent(state.projects.current)}/github/import`);
     toast(`${result.imported} issue${result.imported === 1 ? '' : 's'} of ${result.remote} imported into Backlog${result.skipped ? `; ${result.skipped} had a ticket already` : ''}.`);
-    boardText = '';
+    state.boardText = '';
     refresh();
   } catch (err) {
     error.textContent = err.message;
@@ -3292,9 +3081,9 @@ $('#settings-notify-test').addEventListener('click', async () => {
   }
 });
 $('#digest-request').addEventListener('click', async () => {
-  if (!open?.id) return;
+  if (!state.open?.id) return;
   try {
-    await api('POST', `/api/items/${open.id}/digest`);
+    await api('POST', `/api/items/${state.open.id}/digest`);
     toast("The conversation is summarised when this ticket's next step starts.");
   } catch (err) {
     toast(err.message, 'error');
@@ -3303,9 +3092,9 @@ $('#digest-request').addEventListener('click', async () => {
 });
 
 $('#digest-discard').addEventListener('click', async () => {
-  if (!open?.id) return;
+  if (!state.open?.id) return;
   try {
-    await api('DELETE', `/api/items/${open.id}/digest`);
+    await api('DELETE', `/api/items/${state.open.id}/digest`);
     toast('Done. The model is given the whole conversation.');
   } catch (err) {
     toast(err.message, 'error');
@@ -3314,9 +3103,9 @@ $('#digest-discard').addEventListener('click', async () => {
 });
 
 $('#hold-resume').addEventListener('click', async () => {
-  if (!open?.id) return;
+  if (!state.open?.id) return;
   try {
-    await api('POST', `/api/items/${open.id}/resume`);
+    await api('POST', `/api/items/${state.open.id}/resume`);
     toast('The ticket is off hold. The harness goes on with it when it has room.');
   } catch (err) {
     toast(err.message, 'error');
@@ -3340,7 +3129,7 @@ $('#clear-filters').addEventListener('click', clearFilters);
 $('#scope-clear').addEventListener('click', clearFilters);
 
 $('#archive-item').addEventListener('click', () => {
-  if (open?.detail) toggleArchived(open.detail);
+  if (state.open?.detail) toggleArchived(state.open.detail);
 });
 
 // The alert and the sheet that asks for a text answer through the button that closes them.
@@ -3358,29 +3147,29 @@ floatUnder($('#more-open'), $('#more-menu'));
 floatUnder($('#harness-state'), $('#harness-popover'));
 
 $('#delete-item').addEventListener('click', async () => {
-  if (open?.id != null) deleteTicket(open.id);
+  if (state.open?.id != null) deleteTicket(state.open.id);
 });
 
-$('#approve').addEventListener('click', () => requestMove(open.detail, 'Done'));
+$('#approve').addEventListener('click', () => requestMove(state.open.detail, 'Done'));
 $('#merge-now').addEventListener('click', async () => {
-  if (!open?.detail) return;
+  if (!state.open?.detail) return;
   const button = $('#merge-now');
   button.disabled = true;
   try {
-    await api('POST', `/api/items/${open.detail.id}/merge`);
-    toast(`Merged the branch of #${open.detail.id}. Its files are now in the project folder.`);
+    await api('POST', `/api/items/${state.open.detail.id}/merge`);
+    toast(`Merged the branch of #${state.open.detail.id}. Its files are now in the project folder.`);
   } catch (err) {
-    if (!(await offerConflictFix(open.detail, err))) toast(err.message, 'error');
+    if (!(await offerConflictFix(state.open.detail, err))) toast(err.message, 'error');
   }
   button.disabled = false;
   refresh();
 });
-$('#reject').addEventListener('click', () => requestMove(open.detail, 'To Do'));
+$('#reject').addEventListener('click', () => requestMove(state.open.detail, 'To Do'));
 
 commentForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
-    await api('POST', `/api/items/${open.id}/comments`, { body: commentForm.elements.body.value });
+    await api('POST', `/api/items/${state.open.id}/comments`, { body: commentForm.elements.body.value });
     commentForm.reset();
   } catch (err) {
     toast(err.message, 'error');

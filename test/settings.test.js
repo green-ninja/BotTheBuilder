@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { digestNote } from '../public/digest.js';
 import { detectLlm, harnessEnv, imageEnv, llmEnv } from '../server.js';
-import { ROOT, TOKEN, GOOD_REVIEW, start, fakeLauncher, runFinished } from './helpers.js';
+import { ROOT, TOKEN, GOOD_REVIEW, start, fakeLauncher, runFinished, pageScript } from './helpers.js';
 
 /** A tiny HTTP server that answers GET requests from a { path: body | status } table. */
 async function fakeLlmServer(t, routes) {
@@ -714,7 +714,7 @@ test('the settings for long tickets are validated and reach the harness; the tic
   assert.deepEqual([digestNote({ ...plain, archived_at: 'x', digest_wanted: true }).canDiscard, digestNote(null).text], [false, '']);
 
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   for (const name of ['history_chars', 'diff_chars', 'diff_parts']) {
     assert.match(page, new RegExp(`<input name="${name}" type="number" `));
     assert.match(script, new RegExp(`${name}: Number\\(fields\\.${name}\\.value\\)`));
@@ -723,6 +723,6 @@ test('the settings for long tickets are validated and reach the harness; the tic
     assert.match(page, new RegExp(`id="${part}"`));
     assert.ok(script.includes(`$('#${part}')`), part);
   }
-  assert.match(script, /await api\('POST', `\/api\/items\/\$\{open\.id\}\/digest`\)/);
-  assert.match(script, /await api\('DELETE', `\/api\/items\/\$\{open\.id\}\/digest`\)/);
+  assert.match(script, /await api\('POST', `\/api\/items\/\$\{state\.open\.id\}\/digest`\)/);
+  assert.match(script, /await api\('DELETE', `\/api\/items\/\$\{state\.open\.id\}\/digest`\)/);
 });

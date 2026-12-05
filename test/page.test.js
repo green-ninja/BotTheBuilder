@@ -13,7 +13,7 @@ import { arrowPath, stepGaps, storedStep } from '../public/pipeline.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from '../public/shortcuts.js';
 import { INSPECTOR, SIDEBAR, draggedLayout, inspectorWidth, keyedLayout, nameHue, projectEntries, projectInitials, storedInspectorWidth, storedLayout } from '../public/sidebar.js';
 import { parseInline, parseMarkdown } from '../public/markdown.js';
-import { ROOT } from './helpers.js';
+import { ROOT, pageScript } from './helpers.js';
 
 test('board filters: dates, text, priority and archived state', () => {
   // Timestamps are built from local dates, because the filter works in the viewer's time zone.
@@ -108,7 +108,7 @@ test('the warning line can be closed, stays closed while it says the same, and r
   // The page has the button inside the line, and the script wires it up and keeps the choice in the browser.
   const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /<div id="harness-notice" class="notice" role="status" hidden>\s*<svg class="icon"><use href="#i-warning"\/><\/svg>\s*<span id="harness-notice-text"><\/span>\s*<button type="button" id="harness-notice-close" class="icon" aria-label="Close this message"/);
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.match(script, /\$\('#harness-notice-close'\)\.addEventListener\('click', dismissNotice\)/);
   assert.match(script, /reconcileNotice\(message, dismissedNotice, harness\.state\)/);
   assert.match(script, /localStorage\.setItem\(NOTICE_DISMISSED_KEY, message\)/);
@@ -131,7 +131,7 @@ test('notifications in the browser say what is new since the last look, once', (
   assert.deepEqual(harnessEvents(quiet, { ...quiet, held: true, held_reason: 'The last 3 harness runs all failed.' }), ['The last 3 harness runs all failed.']);
   assert.deepEqual(harnessEvents(quiet, { ...quiet, held: true, stopped: true }), [], 'a stop by the human themselves is not news to them');
   // The page uses it for the Notification API, behind a switch the human sets in this browser.
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.match(script, /browserNotifications\(\) && harness\.configured\) for \(const text of harnessEvents\(lastHarness, harness\)\) new Notification\(/);
 });
 
@@ -181,7 +181,7 @@ test('projects are listed in a panel at the left that can be resized and minimis
 
   // The page: the list stands beside everything else, the dropdown is gone, and the pieces are wired up.
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
   assert.match(page, /\n {2}<aside id="sidebar" class="sidebar" aria-label="BotTheBuilder and its projects">[^]*<div id="project-list" class="project-list" hidden>[^]*<ul id="projects" class="projects"><\/ul>[^]*<button type="button" id="new-project"[^]*<button type="button" id="harness-settings"[^]*<div id="sidebar-resize" class="sidebar-resize" role="separator" aria-orientation="vertical"[^]*<\/aside>\n\n {2}<div class="page">\n {4}<header id="toolbar" class="toolbar">/);
   // The name of the product heads the panel, not the top bar: it is there before there is any project, and minimised its mark is left.
@@ -189,12 +189,12 @@ test('projects are listed in a panel at the left that can be resized and minimis
   assert.equal(page.match(/<h1/g).length, 1);
   assert.ok(page.includes('<header id="toolbar" class="toolbar">'));
   assert.doesNotMatch(page.slice(page.indexOf('<header id="toolbar" class="toolbar">')), /<h1/);
-  assert.match(script, /\$\('#project-list'\)\.hidden = !hasProjects\(\) && !harnessConfigured;/);
+  assert.match(script, /\$\('#project-list'\)\.hidden = !hasProjects\(\) && !state\.harnessConfigured;/);
   assert.doesNotMatch(script, /\$\('#sidebar'\)\.hidden/, 'the panel itself is always there');
   assert.match(page, /<main id="board" class="board" aria-label="Kanban board"><\/main>\n\n {4}<section id="pipeline-view" class="pipeline-view" aria-label="Pipeline editor" hidden>[^]*?<\/section>\n {2}<\/div>\n/);
   assert.doesNotMatch(page, /<select id="project"|project-box/);
   assert.doesNotMatch(script, /\$\('#project'\)|project-box/);
-  assert.match(script, /setSidebar\(draggedLayout\(move\.clientX - left, sidebarLayout\), \{ remember: false \}\)/);
+  assert.match(script, /setSidebar\(draggedLayout\(move\.clientX - left, state\.sidebarLayout\), \{ remember: false \}\)/);
   assert.match(script, /localStorage\.setItem\(SIDEBAR_WIDTH_KEY, String\(layout\.width\)\);\n\s*localStorage\.setItem\(SIDEBAR_MINIMISED_KEY, layout\.minimised \? 'yes' : 'no'\);/);
   // The panel floats above the board, so its width is a property of the whole page: the board and the toolbar start beside it.
   assert.equal(SIDEBAR.initial, 220);
@@ -255,7 +255,7 @@ test('every pop-up closes on a click outside its frame, as on Escape, and not on
   assert.deepEqual(unwilling.events, [['cancel', true]]);
 
   // The page does this for every dialog there is, and every one of them is a modal dialog; the one for the board key refuses.
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(script, /for \(const dialog of document\.querySelectorAll\('dialog'\)\) closeOnOutsideClick\(dialog\);/);
   assert.match(script, /\$\('#unlock-dialog'\)\.addEventListener\('cancel', \(event\) => event\.preventDefault\(\)\);/);
@@ -314,7 +314,7 @@ test('the pipeline editor offers a step the models that can be meant: those of t
   assert.deepEqual([choices.tool, choices.inherited, choices.groups.length], ['aider', '', 4]);
 
   // The page builds the list from this: "As in Settings" first, "Another model" last, and the explanation under it.
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.equal(OTHER_MODEL, '__other__');
   assert.match(script, /textContent: choices\.inherited \? `As in Settings: \$\{choices\.inherited\}` : 'As in Settings'/);
   assert.match(script, /el\('option', \{ value: OTHER_MODEL, textContent: 'Another model…' \}\)/);
@@ -338,7 +338,7 @@ test('the search field and the filters in index.html are exactly the fields the 
   assert.match(html, /<button type="button" id="filters-toggle" title="Filters" aria-label="Filters" aria-haspopup="dialog" aria-controls="filters" aria-expanded="false">/);
   assert.match(html.match(/<form id="filters"[^>]*>/)[0], /class="popover filters"[^>]* hidden/);
   assert.match(html, /<div id="scope" class="scope" role="status" hidden>\s*<span id="filter-summary" class="filter-summary"><\/span>\s*<span id="filter-tokens" class="tokens"><\/span>\s*<button type="button" id="scope-clear" class="plain">Clear Filters<\/button>/);
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.doesNotMatch(script, /FILTERS_SHOWN_KEY|filtersShown/, 'the bar that could be hidden is gone');
 
   // The words for what is in force.
@@ -355,7 +355,7 @@ test('the search field and the filters in index.html are exactly the fields the 
 });
 
 test('the live log of the harness refreshes by itself every 1.5 seconds while its sheet is open', () => {
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.match(script, /const LOG_REFRESH_MS = 1500;/);
   // A timer asks again for as long as the sheet is open on the live log and the page is looked at; one request at a time.
   // However the sheet is closed, the asking stops; a stored log of an earlier run is not asked for again.
@@ -395,7 +395,7 @@ test('comments are read as Markdown into a structure, and nothing in them become
   assert.equal(parseMarkdown('1. a\n   goes on\n2. b')[0].items[0].spans[0].text, 'a\ngoes on');
 
   // The page builds elements from the structure with textContent only.
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   assert.doesNotMatch(script, /\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML\(/);
 });
 
@@ -406,11 +406,11 @@ test('the inspector can be made wider or narrower within limits, and asks before
   assert.equal(inspectorWidth(700, 300), 320, 'but never narrower than its least');
   assert.deepEqual([inspectorWidth('x', 1440), inspectorWidth(undefined)], [400, 400]);
   assert.deepEqual([storedInspectorWidth(null), storedInspectorWidth('520'), storedInspectorWidth('9999'), storedInspectorWidth('junk')], [400, 520, 760, 400]);
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(page, /<div id="panel-resize" class="panel-resize" role="separator" aria-orientation="vertical"/);
   // Every way out of a ticket the human can take asks first: closing it, another ticket, a new one, another project, the pipeline editor, leaving the page.
-  for (const way of ["$('#panel-close').addEventListener('click', leavePanel);", '} else leavePanel();', 'if (open.id === id || !(await mayLeaveTicket())) return;', 'if (pipelineChanged() || panelUnsaved()) event.preventDefault();']) assert.ok(script.includes(way), way);
+  for (const way of ["$('#panel-close').addEventListener('click', leavePanel);", '} else leavePanel();', 'if (state.open.id === id || !(await mayLeaveTicket())) return;', 'if (pipelineChanged() || panelUnsaved()) event.preventDefault();']) assert.ok(script.includes(way), way);
 });
 
 test('menus and popovers open where there is room for them', () => {
@@ -430,7 +430,7 @@ test('menus and popovers open where there is room for them', () => {
   assert.deepEqual(placeUnder(button(400, 200), { width: 200, height: 600 }, viewport), { left: 320, top: 92 }, 'no room above either: under it, as far up as it has to go');
 
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   for (const id of ['card-menu', 'more-menu']) assert.match(page, new RegExp(`<ul id="${id}" class="menu" role="menu" [^>]*hidden>`), id);
   assert.match(page, /<div id="harness-popover" class="popover" role="dialog" aria-label="Harness" hidden>/);
   // What used to be buttons of the top bar is in the More menu, under the ids the script knows.
@@ -495,7 +495,7 @@ test('single keys are shortcuts while nothing is typed, and the list under "?" i
   assert.equal(new Set(SHORTCUTS.map((shortcut) => shortcut.action)).size, SHORTCUTS.length);
   for (const shortcut of SHORTCUTS) assert.ok(shortcut.label && shortcut.keys.length > 0, shortcut.action);
   assert.deepEqual([keyLabels(['mod', 'S'], true), keyLabels(['mod', 'S'], false), keyLabels(['N'], true)], [['⌘', 'S'], ['Ctrl', 'S'], ['N']]);
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(page, /<dl id="shortcuts-list" class="shortcuts"><\/dl>/);
   // Every action the table and the keys can ask for is carried out by the page.
@@ -504,14 +504,14 @@ test('single keys are shortcuts while nothing is typed, and the list under "?" i
 
 test('the page asks in its own alerts and sheets, shows a ticket in an inspector with tabs, and Settings in panes', () => {
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
   // No question is asked in a box of the browser any more.
   assert.doesNotMatch(script, /\b(confirm|prompt|alert)\(/);
   assert.match(page, /<dialog id="alert-dialog" class="alert" role="alertdialog" aria-labelledby="alert-title" aria-describedby="alert-message">/);
   // Cancel stands before the button that goes on, and something that cannot be undone is never what Return presses.
   assert.match(page, /<button type="button" id="alert-cancel">Cancel<\/button>\s*<button type="button" id="alert-confirm">OK<\/button>/);
-  for (const title of ['`Delete ticket #${id}?`', "'Reset to the default steps?'", '`Remove the pipeline of ${pipelineProject}?`', '`Remove “${attachment.name}”?`']) {
+  for (const title of ['`Delete ticket #${id}?`', "'Reset to the default steps?'", '`Remove the pipeline of ${state.pipelineProject}?`', '`Remove “${attachment.name}”?`']) {
     assert.ok(script.includes(`confirmAlert({ title: ${title}`), title);
   }
 
@@ -543,7 +543,7 @@ test('the page asks in its own alerts and sheets, shows a ticket in an inspector
   assert.equal(new Set(own).size, own.length);
   assert.deepEqual([...form.matchAll(/\sform="([\w-]+)"/g)].map((match) => match[1]), ['variable-form', 'variable-form', 'variable-form', 'project-settings-form', 'project-settings-form', 'project-settings-form', 'project-settings-form']);
   assert.match(page, /<button type="submit" form="settings-form" id="settings-save" class="primary">Save<\/button>/);
-  assert.match(script, /if \(!saved \|\| \(projects\.current !== '' && !\(await saveProjectSettings\(\)\)\)\) return;/);
+  assert.match(script, /if \(!saved \|\| \(state\.projects\.current !== '' && !\(await saveProjectSettings\(\)\)\)\) return;/);
   assert.match(script, /settingsForm\.addEventListener\('invalid', \(event\) => showSettingsPane\(/);
 
   // The symbols are the page's own, and every one the page or the script asks for is drawn.
@@ -579,7 +579,7 @@ test('the pipeline editor is a page of its own: blocks from left to right, arrow
 
   // The page: the editor is a section beside the board, not a pop-up, with a place for the blocks and one for the settings.
   const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const script = pageScript();
   const style = readFileSync(join(ROOT, 'public', 'style.css'), 'utf8');
   assert.doesNotMatch(page, /pipeline-dialog|pipeline-form|pipeline-steps/);
   for (const id of ['pipeline-view', 'pipeline-close', 'pipeline-scope', 'pipeline-dirty', 'pipeline-stats', 'pipeline-reset', 'pipeline-unset', 'pipeline-save', 'pipeline-error', 'pipeline-canvas', 'pipeline-flow', 'pipeline-problems', 'pipeline-inspector']) {

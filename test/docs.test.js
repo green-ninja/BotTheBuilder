@@ -23,7 +23,7 @@ test('the product is called BotTheBuilder everywhere: in the board, the API refe
   // upgrade has to recognise them (db.js), where the rename is recorded (the changelog), and in the tests of both.
   const former = /PM [Tt]ool|(?<![A-Za-z0-9])pm-(tool|harness|repo|data)|PM_URL|(?<![A-Za-z0-9])pm\/\d/;
   const files = ['.env.example', '.dockerignore', 'AGENT_API.md', 'Dockerfile', 'Dockerfile.harness', 'README.md', 'db.js', 'docker-compose.yml', 'harness.py', 'launcher.js', 'openapi.json', 'package.json', 'server.js'];
-  for (const folder of ['docs', 'public', 'scripts', 'test']) files.push(...readdirSync(join(ROOT, folder)).map((name) => `${folder}/${name}`));
+  for (const folder of ['docs', 'public', 'public/app', 'scripts', 'test']) files.push(...readdirSync(join(ROOT, folder), { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${folder}/${entry.name}`));
   const mentioning = files.filter((path) => former.test(read(path)));
   assert.deepEqual(mentioning, ['db.js', 'docs/CHANGELOG.md', 'test/agent.test.js', 'test/database.test.js', 'test/docs.test.js']);
 });
