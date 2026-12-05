@@ -2975,7 +2975,18 @@ test('the harness image is built locally with Node.js added, and a missing local
   assert.match(compose, /harness-image:\n\s+build:\n\s+context: \.\n\s+dockerfile: Dockerfile\.harness/);
   assert.match(compose, /image: botthebuilder-harness:local\n\s+entrypoint: \["true"\]/, 'the build-only service runs nothing');
   assert.match(compose, /HARNESS_IMAGE: \$\{HARNESS_IMAGE:-botthebuilder-harness:local\}/);
+  assert.equal(readConfig({}).image, 'botthebuilder-harness:local', 'the launcher by itself assumes the same image as the compose file gives it');
   const dockerfile = readFileSync(join(ROOT, 'Dockerfile.harness'), 'utf8');
+  // The Aider image is a fixed version, the same wherever it is named: harness.py reads what Aider prints, so a
+  // rebuild must not bring another Aider unnoticed.
+  const aiderImage = dockerfile.match(/^ARG AIDER_IMAGE=(\S+)$/m)[1];
+  assert.match(aiderImage, /^paulgauthier\/aider-full:v\d+\.\d+\.\d+$/, 'a version, not "latest"');
+  assert.ok(compose.includes(`AIDER_IMAGE: \${HARNESS_BASE_IMAGE:-${aiderImage}}`), 'docker-compose.yml builds on the same one');
+  for (const file of ['.env.example', 'README.md', 'docs/TECHNICAL.md']) {
+    const text = readFileSync(join(ROOT, file), 'utf8');
+    assert.ok(text.includes(aiderImage), `${file} names it`);
+    assert.doesNotMatch(text, /aider-full:latest/, `${file} does not name "latest"`);
+  }
   assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version BotTheBuilder runs on');
   assert.match(dockerfile, /^FROM \$\{AIDER_IMAGE\}$/m);
   assert.match(dockerfile, /COPY --from=node \/usr\/local\/bin\/node /);
@@ -3104,7 +3115,7 @@ test('launcher only mounts git repositories that sit directly inside the project
     'AGENT_NAME=aider',
     'AGENT_TOKEN=tok',
   ]);
-  assert.deepEqual([spec.Image, spec.Entrypoint, spec.HostConfig.CapDrop], ['paulgauthier/aider-full:latest', ['python3', '-u', '/harness/harness.py'], ['ALL']], 'image, command and privileges are not the caller\'s to choose');
+  assert.deepEqual([spec.Image, spec.Entrypoint, spec.HostConfig.CapDrop], ['botthebuilder-harness:local', ['python3', '-u', '/harness/harness.py'], ['ALL']], 'image, command and privileges are not the caller\'s to choose');
 
   // Without a configured host path, the launcher reads it from its own container's mounts.
   for (const self of [

@@ -837,7 +837,13 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   `.env` to its name.
 - To build on another Aider image, set `HARNESS_BASE_IMAGE` in `.env`. To use
   the plain Aider image without Node.js, set
-  `HARNESS_IMAGE=paulgauthier/aider-full:latest`.
+  `HARNESS_IMAGE=paulgauthier/aider-full:v0.86.2` (a version, not `latest`: see below).
+- The Aider image is a fixed version (`paulgauthier/aider-full:v0.86.2`), so that a rebuild does not
+  change Aider under the harness, which reads what Aider prints and writes.
+  To move to a newer Aider, set `HARNESS_BASE_IMAGE` in `.env` to a newer
+  version tag, run `docker compose up -d --build` and let one ticket run
+  through all its steps; `.env.example` has the details, and how to name the
+  image by digest.
 - A command that cannot be started at all (exit code 126 or 127, "not found")
   does not send the ticket back: the harness stops with an error that says so,
   because repeating the code step would not help.
@@ -990,7 +996,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_PROJECTS_DIR` | the folder containing the BotTheBuilder folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
 | `HARNESS_REPO` | not set | Pins one repository by absolute path (it may lie outside the projects folder). Used while no repository is chosen in the board |
 | `HARNESS_IMAGE` | `botthebuilder-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
-| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `botthebuilder-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
+| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:v0.86.2` | The Aider image that `botthebuilder-harness:local` is built on: a fixed version, which you change here to move to a newer Aider. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
 | `HARNESS_GITHUB_URL` | `https://github.com` | The web address of your GitHub, if it is a GitHub Enterprise server. Ticket branches are only ever pushed to repositories there |
 | `GITHUB_API_URL` | `https://api.github.com` | The address of its API (for Enterprise: `https://<host>/api/v3`). Read by the board, not the launcher |

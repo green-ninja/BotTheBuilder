@@ -320,7 +320,9 @@ export function readConfig(env = process.env) {
     // its path on the host. If the host path is not given it is looked up.
     projectsMount: env.HARNESS_PROJECTS_MOUNT || '/projects',
     projectsHostDir: env.HARNESS_PROJECTS_HOST_DIR || '',
-    image: env.HARNESS_IMAGE || 'paulgauthier/aider-full:latest',
+    // Without a setting: the image docker compose builds, as in docker-compose.yml. Never something to pull:
+    // an image from a registry is used only if the host names one.
+    image: env.HARNESS_IMAGE || LOCAL_HARNESS_IMAGE,
     // Image for the one-off container that creates a repository (needs sh and
     // git). Default: the image this launcher itself runs in.
     helperImage: env.HARNESS_HELPER_IMAGE || '',

@@ -2011,14 +2011,19 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   build `botthebuilder-harness:local` from `Dockerfile.harness`; its container runs
   `true` and exits (no network, read-only, no capabilities). The Dockerfile
   takes the Aider image (`HARNESS_BASE_IMAGE`, default
-  `paulgauthier/aider-full:latest`) and copies the `node` binary and npm from
+  `paulgauthier/aider-full:v0.86.2`: a version and not `latest`, because
+  `harness.py` reads Aider's chat history file and its "Tokens:" lines, and
+  a rebuild must not change their form unnoticed; the same default stands in
+  `Dockerfile.harness` and `docker-compose.yml`, and a test keeps them
+  equal) and copies the `node` binary and npm from
   `node:26.13.1-slim` into it (both are Debian 12), then installs pytest at
   a fixed version with pip, as the image's unprivileged user, into the Python
   environment Aider and `python3` use. At that version pytest adds three
   packages and changes none of Aider's; the build ends with `aider --version`
   so that it fails if Aider no longer starts. pytest is the one thing the
   build downloads (from PyPI). The launcher is given `HARNESS_IMAGE=botthebuilder-harness:local`
-  unless `.env` names another image. If that local image is missing, the
+  unless `.env` names another image, and uses that same name if it is given
+  none at all (`readConfig`). If that local image is missing, the
   launcher does not try to pull it (it exists on no registry): the start fails
   with a message that says to build it.
 - Its environment is `.env` (optional, and where `HARNESS_MEMORY` and

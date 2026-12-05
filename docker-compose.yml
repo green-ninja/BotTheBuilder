@@ -50,7 +50,9 @@ services:
       dockerfile: Dockerfile.harness
       args:
         # The Aider image to build on. Must be Debian-based, with a user "appuser".
-        AIDER_IMAGE: ${HARNESS_BASE_IMAGE:-paulgauthier/aider-full:latest}
+        # A fixed version, so that a rebuild does not change Aider under the
+        # harness; .env.example says how to move to a newer one.
+        AIDER_IMAGE: ${HARNESS_BASE_IMAGE:-paulgauthier/aider-full:v0.86.2}
         # Optional: a version of Claude Code to add to the image (for example
         # "latest"), for pipeline steps done with the coding tool "claude".
         CLAUDE_CODE_VERSION: ${HARNESS_CLAUDE_CODE:-}
