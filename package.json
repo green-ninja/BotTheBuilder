@@ -1,6 +1,6 @@
 {
   "name": "botthebuilder",
-  "version": "1.38.0",
+  "version": "1.39.0",
   "description": "Local-only Kanban board that sits between a human programmer and an AI coding agent",
   "private": true,
   "type": "module",

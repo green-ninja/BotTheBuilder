@@ -3,6 +3,108 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-05 · (no ticket id) Fixes from a review of the whole project (1.39.0)
+
+Requested directly by the human, so there is no ticket id: "review the
+project holistically and see what can be made to improve", and then, of the
+findings: "Fix them all one by one." Each fix is a commit of its own.
+
+Safety:
+
+- **The GitHub token cannot be taken by what an agent wrote.** The push for
+  a pull request ran `git push` inside the project's repository with the
+  token in its environment, so a hook or a setting planted there by
+  model-run code could read it. The push now runs from a throwaway
+  repository, with no hook and no setting of the project's, and hands the
+  token only to the configured GitHub address. The merge and diff helpers
+  run with hooks off too (your own `post-merge` hook no longer runs on Done).
+- **Only the board's own page may change anything.** A page on another port
+  of this computer (an app an agent built, opened in the same browser) could
+  send requests with the board's cookie. Requests that change something are
+  now refused unless they come from the board's page or carry no browser
+  headers at all (scripts, which need the key). The cookie holds a value
+  derived from the key, not the key; unlocked browsers stay unlocked.
+- **An agent cannot sign as "human", "github" or "BotTheBuilder".** Agent
+  names are letters, digits, dot, underscore and hyphen.
+- **A board key with "=", "+", a space or ";"** unlocks the browser; the
+  link in the log carries it encoded.
+
+Work that was lost or misreported:
+
+- **A ticket's branch is never taken as the base branch.** With no base
+  branch set and a ticket's branch checked out in the project folder, moving
+  the ticket to Done "merged" it into itself and recorded a merge that never
+  reached `main`. The base is then `main`, else `master`, else a refusal that
+  says to set it in Settings.
+- **A ticket keeps its branch when it is renamed**; two branches for one
+  ticket are refused, naming both.
+- **A restart of the board no longer loses a step.** The harness retries its
+  requests for five minutes; if it gives up, only its ticket is tried again.
+  A first code step that is run again counts what its branch already holds.
+- **What you typed in a ticket is not thrown away without a word**: closing
+  the inspector, opening another ticket, switching project or leaving the
+  page asks first.
+- **The merge moves the base branch only if it still stands where the merge
+  found it.**
+- **A move decided before a wait does not undo what happened during it**
+  (409 if the ticket moved meanwhile).
+
+Robustness:
+
+- **Database upgrades happen whole or not at all**, after a copy of the file
+  is written beside it (three are kept). **Download Backup** in the More
+  menu, or `GET /api/backup`, gives a consistent copy at any time.
+- **A step has one time limit, and it stops everything the step started.** A
+  container that hangs anyway is stopped from outside after three time
+  limits and ten minutes, alone, and its ticket put on hold.
+- **The supervisor does one thing at a time**: ticks, Start and Stop no
+  longer overlap.
+- **A ticket whose project folder is gone no longer blocks the queue**; the
+  yellow line names it.
+- **Every failure of a step is said on the ticket**, also one nobody foresaw
+  (a file that is not UTF-8, a screenshot command that hangs).
+- **Harness containers have a limit on processes**, and on memory and
+  processors if `.env` sets `HARNESS_MEMORY` and `HARNESS_CPUS`. One-off
+  containers (merge, diff, push) have a time limit and no longer block each
+  other.
+- **The Aider image is a fixed version** (`paulgauthier/aider-full:v0.86.2`,
+  the same image as `latest` was on this day), so a rebuild cannot silently
+  change what the harness parses.
+- **The board's image has the certificates git needs**: without them every
+  push to GitHub over HTTPS failed.
+- Small defects: the cap on lessons also holds for a lesson given with a
+  rejection; a large JSON body gets the right message; and others.
+
+The page:
+
+- **Comments are shown as Markdown** (headings, lists, code, quotes, bold,
+  italic, links), built with `textContent` from a structure that
+  `public/markdown.js` reads: nothing in a comment becomes HTML.
+- **The inspector can be made wider or narrower** by its left edge.
+- **Archive Done Tickets…** in the More menu.
+
+Workflow:
+
+- **`scripts/check.sh` runs every check** (code map, tests, click-through)
+  with only Docker; `npm run check` does the same on the Node.js at hand, and
+  GitHub runs it on every push. It fails when tests were skipped.
+- **41 test assertions that pinned lines of the page's script or stylesheet
+  are gone**; the click-through checks that behaviour.
+- The version is the same wherever it is written (a test holds it).
+
+Changes you may notice: a first code step after a rejection that changes
+nothing now passes if the branch already holds commits; with two branches for
+one ticket in a repository, merge, diff and push refuse until one is deleted;
+the server does not start if it cannot write the copy before an upgrade; and
+the next build fetches the manifest of the pinned Aider image.
+
+How it was checked: 130 tests (107 before) and 120 click-through checks,
+through `scripts/check.sh`; the page fixes, the origin check and the backup
+also in a headless Chromium on the copy of the server with made-up tickets;
+the certificates with `git ls-remote` against GitHub in the old and the new
+image. Not run: a real push to GitHub with a token, the restore commands in
+the README, and anything against a real model.
+
 ## 2026-12-05 · (no ticket id) More ways into Settings
 
 Requested directly by the human, so there is no ticket id. They wrote: "I
