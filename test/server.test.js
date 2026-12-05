@@ -8872,6 +8872,9 @@ test('the version is the same wherever it is written', () => {
   // The image of the board is built without what only the checks need.
   assert.deepEqual(Object.keys(read('package.json').dependencies), ['express']);
   assert.match(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'), /npm ci --omit=dev/);
+  // The push of a ticket's branch to GitHub runs git in this image, over HTTPS: without the list of certificate
+  // authorities it cannot check GitHub's certificate, and every push fails.
+  assert.match(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'), /apt-get install -y --no-install-recommends git ca-certificates /);
 });
 
 test('docs/CODEMAP.md generated section is up to date', () => {

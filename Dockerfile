@@ -7,9 +7,11 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-# git is used by the one-off container that creates a new repository from the
-# board (launcher.js starts it from this same image).
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# git is used by the one-off containers that launcher.js starts from this same
+# image: to create a repository, to merge and show a ticket's branch, and to
+# push it to GitHub. The push goes over HTTPS, and git checks the server's
+# certificate against the system's list, which the slim image does not have.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first, so this layer is reused until package*.json change.
 COPY package.json package-lock.json ./
