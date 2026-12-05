@@ -167,6 +167,45 @@ Pull the new code and restart: `docker compose up -d --build` (Docker) or
 `npm ci && npm start`. A database created by an older version is upgraded in
 place on startup; no data is lost and no manual step is needed.
 
+The upgrade happens whole or not at all: if it is interrupted, the database
+is as it was and the next start tries again. Before it changes anything, the
+server writes a copy of the database beside it, named after the moment
+(`data.db.before-upgrade-2026-12-05T10-15-00-000Z`), and keeps the three
+newest of these copies. With Docker they are in the data volume, next to
+`/data/data.db`. If the copy cannot be written, the server does not start
+and says so, with the database untouched.
+
+## Backing up
+
+Everything is in one SQLite file: tickets, comments, attachments, the logs of
+harness runs and all settings. The board hands you a consistent copy of it,
+also while it is in use:
+
+```sh
+curl -fsS -H "X-Board-Key: $BOARD_KEY" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup
+```
+
+(Without `-o`, add `-OJ` to have curl use the name the server proposes,
+`botthebuilder-<date>-<time>.db`. With the lock switched off, leave the header
+out. In a browser that is unlocked, opening
+<http://127.0.0.1:8000/api/backup> downloads the file.)
+
+Keep that file like a password: it holds the API keys and the GitHub token
+you stored in the settings, the notification address, the agent token and
+the board key, all in plain text.
+
+To go back to a copy, stop the server, put the copy in the place of the
+database file, and start again. Without Docker: replace `./data.db` (or what
+`DB_PATH` names) and delete `data.db-wal` and `data.db-shm` if they are
+there. With Docker, from the folder that holds the copy:
+
+```sh
+docker compose stop botthebuilder
+docker compose run --rm --no-deps -v "$PWD":/backup:ro botthebuilder \
+  sh -c 'rm -f /data/data.db-wal /data/data.db-shm && cp /backup/botthebuilder-backup.db /data/data.db'
+docker compose start botthebuilder
+```
+
 ## Configuration
 
 All configuration is through environment variables.

@@ -1395,6 +1395,28 @@ If the agent is stuck or working on the wrong thing, drag the card out of In
 Progress (for example back to To Do or Backlog). The agent's claim is removed.
 Add a comment that explains why.
 
+## Keeping a copy of your data
+
+Everything the board knows is in one file: your tickets with their comments
+and attachments, what the agent's runs printed, and all settings. You can
+download a copy of it at any time, also while the agent is working. In a
+browser in which the board is unlocked, open
+<http://127.0.0.1:8000/api/backup>; the browser saves a file named
+`botthebuilder-<date>-<time>.db`. Or, in a terminal, with your board key:
+
+```sh
+curl -fsS -H "X-Board-Key: YOUR-BOARD-KEY" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup
+```
+
+Treat the file like a password. It contains the API keys and the GitHub
+token you entered in Settings, your board key and the agent's token, readable
+by anyone who has the file.
+
+When you install a new version that changes how the data is stored, the tool
+first puts a copy of the data aside by itself, and keeps the last three such
+copies. The README says where they are and how to go back to a copy
+("Upgrading" and "Backing up").
+
 ## Troubleshooting
 
 | Problem | What to do |

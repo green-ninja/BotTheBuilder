@@ -38,6 +38,21 @@
         }
       }
     },
+    "/api/backup": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "Download a copy of the database",
+        "description": "Answers with a consistent copy of the whole SQLite database as it is at this moment, also while the board is in use: items, comments, attachments, harness runs with their output, and all settings. The copy is written to a temporary file beside the database, sent, and removed.\n\nThe file holds the stored credentials in plain text (the API keys and the GitHub token of the harness settings, the notification address, the agent token and the board key): keep it like a password. To go back to it, stop the server and put the file in the place of the database file (see the README, \"Backing up\").\n\nExample: `curl -fsS -H \"X-Board-Key: $BOARD_KEY\" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup`",
+        "responses": {
+          "200": {
+            "description": "The database file. `Content-Disposition` proposes the name `botthebuilder-<date>-<time>.db`",
+            "content": { "application/vnd.sqlite3": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "401": { "description": "The board is locked and the request carries no board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "500": { "description": "The copy could not be written, for example because the disk is full", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The copy of the database could not be written: database or disk is full" } } } }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": ["System"],

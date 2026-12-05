@@ -1,8 +1,9 @@
 // HTTP layer: routes, validation, agent auth and the workflow rules.
 // Storage and the atomic state changes live in db.js.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream';
 import express from 'express';
 import { FORMER_AUTHOR, STATUSES, openDb } from './db.js';
 import { CHECK_KINDS, sendBackTarget, shapeProblems, stageExits, stageOf, stagesOf } from './public/pipeline.js';
@@ -2605,6 +2606,29 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     const item = existingItem(req);
     // A comment by the human on a ticket whose agent is waiting for an answer is that answer.
     res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body'), { answers: Boolean(item.question_at) }));
+  });
+
+  // --- Backup -------------------------------------------------------------------
+
+  // The whole database as one file to keep somewhere else: tickets, comments, attachments, runs and settings. It is
+  // a copy made at this moment (not the live file, which may be in the middle of a write), sent and then removed.
+  // The settings hold the stored credentials in plain text, which is why this is the human's and behind the key.
+  app.get('/api/backup', (req, res) => {
+    let file;
+    try {
+      file = db.snapshot();
+    } catch (err) {
+      throw new HttpError(500, `The copy of the database could not be written: ${err.message}`);
+    }
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+    res.set({
+      'Content-Type': 'application/vnd.sqlite3',
+      'Content-Disposition': `attachment; filename="botthebuilder-${stamp}.db"`,
+      'Content-Length': String(statSync(file).size),
+      'Cache-Control': 'no-store',
+    });
+    // Sent or broken off, the copy has served its purpose.
+    pipeline(createReadStream(file), res, () => rmSync(file, { force: true }));
   });
 
   // --- Suggestions for follow-up tickets (human, no auth) -----------------------

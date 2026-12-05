@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { STATUSES, openDb } from '../db.js';
+import { SCHEMA_VERSION, STATUSES, openDb } from '../db.js';
 import { DEFAULT_FILTERS, activeFilterCount, filterTokens, fullColumnIndex, matchesFilters } from '../public/filters.js';
 import { placeAt, placeUnder } from '../public/floating.js';
 import { parsePatch } from '../public/diff.js';
@@ -1896,9 +1896,186 @@ test('a database from before archiving is upgraded in place and keeps its data',
     assert.equal(after.activity.at(-1).id, 28, 'activity ids continue after the old ones');
     assert.deepEqual(db.listItems().map((item) => item.title), ['Finished long ago', 'Never started', 'Rejected', 'New after upgrade'], 'the archived one is left out');
     db.close();
+
+    // The file was copied before the upgrade touched it, once: the copy is the database as the old version left it.
+    const copies = readdirSync(dir).filter((name) => name.startsWith('old.db.before-upgrade-'));
+    assert.equal(copies.length, 1, 'one copy for the upgrade, none for opening a current database');
+    assert.match(copies[0], /^old\.db\.before-upgrade-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/);
+    const copy = new DatabaseSync(join(dir, copies[0]));
+    assert.deepEqual(copy.prepare('PRAGMA table_info(items)').all().map((column) => column.name).includes('archived_at'), false);
+    assert.deepEqual(copy.prepare('SELECT id, title FROM items ORDER BY id').all().map((row) => [row.id, row.title]), [[4, 'Old ticket'], [5, 'Finished long ago'], [6, 'Never started'], [7, 'Rejected']]);
+    assert.equal(copy.prepare('PRAGMA user_version').get().user_version, 0);
+    copy.close();
+    const now = new DatabaseSync(file);
+    assert.equal(now.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION, 'the file says which schema it has');
+    now.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('an upgrade of the database happens whole or not at all, repairs what an earlier version left half done, and keeps the last three copies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-upgrade-'));
+  const file = join(dir, 'data.db');
+  const columns = (handle, table) => handle.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
+  const copies = () => readdirSync(dir).filter((name) => name.startsWith('data.db.before-upgrade-')).sort();
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 5)); // the copies are named after the millisecond
+  try {
+    // A new database: created with the current schema and its number, and there is nothing to make a copy of.
+    let db = openDb(file);
+    const { id } = db.createItem({ title: 'Kept through every upgrade' });
+    db.close();
+    assert.deepEqual(copies(), []);
+    let raw = new DatabaseSync(file);
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    const current = { items: columns(raw, 'items'), runs: columns(raw, 'runs'), attachments: columns(raw, 'attachments') };
+
+    // What earlier versions could leave behind when they were stopped between two statements of one step: the
+    // first column of the step is there, a later one is not. They looked at the first only, so this was never repaired.
+    const half = [['items', 'pipeline_unresolved'], ['items', 'merged_at'], ['items', 'budget_grants'], ['items', 'retry_at'], ['items', 'github_issue'], ['items', 'run_tool'], ['items', 'digest_wanted'], ['runs', 'model'], ['runs', 'tokens_received'], ['attachments', 'step']];
+    for (const [table, column] of half) raw.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    raw.close();
+    db = openDb(file);
+    assert.equal(db.getItem(id).title, 'Kept through every upgrade');
+    assert.deepEqual([db.getItem(id).pipeline_unresolved, db.getItem(id).merged_at, db.getItem(id).budget_grants], [false, null, 0], 'the columns that were missing are there, with their defaults');
+    db.startRun({ item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', returns: 0, model: 'sonnet', started_at: '2026-12-05T10:00:00.000Z' });
+    assert.equal(db.noteRunUsage(id, { tokens_sent: 10, tokens_received: 5, cost_usd: 0.01 }), true);
+    db.close();
+    raw = new DatabaseSync(file);
+    for (const table of ['items', 'runs', 'attachments']) assert.deepEqual(columns(raw, table).toSorted(), current[table].toSorted(), table);
+    raw.close();
+    assert.equal(copies().length, 1, 'and the file was copied before it was changed');
+
+    // An upgrade that fails half-way changes nothing: not the columns it had added already, not the tables, not the number.
+    raw = new DatabaseSync(file);
+    raw.exec('ALTER TABLE items DROP COLUMN archived_at; DROP TABLE plans; PRAGMA user_version = 0;');
+    // The last step renames "activity" to "activity_old" to rebuild it. With that name taken, it fails after everything before it was done.
+    raw.exec(`ALTER TABLE activity RENAME TO activity_new; CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('created', 'edited', 'status', 'comment')), from_status TEXT, to_status TEXT, detail TEXT, created_at TEXT NOT NULL);
+      INSERT INTO activity SELECT * FROM activity_new; DROP TABLE activity_new; CREATE TABLE activity_old (x)`);
+    raw.close();
+    await pause();
+    assert.throws(() => openDb(file), /activity_old/);
+    raw = new DatabaseSync(file);
+    assert.equal(columns(raw, 'items').includes('archived_at'), false, 'the column the failed upgrade had added is gone again');
+    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'plans'").get().n, 0, 'and so is the table');
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 0);
+    assert.equal(raw.prepare('SELECT title FROM items WHERE id = ?').get(id).title, 'Kept through every upgrade');
+    assert.equal(copies().length, 2, 'the copy was made before the attempt');
+    // With the obstacle out of the way, the next start does the whole upgrade.
+    raw.exec('DROP TABLE activity_old');
+    raw.close();
+    await pause();
+    db = openDb(file);
+    assert.ok(db.archiveItem(id).archived_at);
+    assert.equal(db.createPlan({ project: 'alpha', goal: 'Something' }).status, 'pending');
+    db.close();
+    raw = new DatabaseSync(file);
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    raw.close();
+    assert.equal(copies().length, 3);
+
+    // Of the copies, the newest three are kept. Each is the database as it was before that upgrade.
+    const oldest = copies()[0];
+    for (let round = 0; round < 2; round++) {
+      raw = new DatabaseSync(file);
+      raw.exec('ALTER TABLE items DROP COLUMN digest_wanted');
+      raw.close();
+      await pause();
+      openDb(file).close();
+    }
+    assert.equal(copies().length, 3, 'older copies are deleted');
+    assert.equal(copies().includes(oldest), false);
+    const newest = new DatabaseSync(join(dir, copies().at(-1)));
+    assert.equal(columns(newest, 'items').includes('digest_wanted'), false);
+    assert.equal(newest.prepare('SELECT title FROM items WHERE id = ?').get(id).title, 'Kept through every upgrade');
+    newest.close();
+    // Opening a current database makes no copy, and neither does a file from a newer version, whose number is left alone.
+    raw = new DatabaseSync(file);
+    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 5}`);
+    raw.close();
+    openDb(file).close();
+    raw = new DatabaseSync(file);
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION + 5);
+    raw.close();
+    assert.equal(copies().length, 3);
+
+    // If the copy cannot be written, the upgrade is not begun. (Here: a file name so long that the copy's name is not allowed.)
+    const long = join(dir, `${'x'.repeat(236)}.db`);
+    openDb(long).close();
+    raw = new DatabaseSync(long);
+    raw.exec("INSERT INTO items (title, created_at, updated_at) VALUES ('Mine', '2026-12-05T10:00:00.000Z', '2026-12-05T10:00:00.000Z'); ALTER TABLE items DROP COLUMN digest_wanted");
+    raw.close();
+    assert.throws(() => openDb(long), /has to be upgraded, but the copy that is made of it first could not be written \(.*\): .*\. Nothing was changed\. Make room in that folder, or make it writable, and start again\.$/s);
+    raw = new DatabaseSync(long);
+    assert.equal(columns(raw, 'items').includes('digest_wanted'), false);
+    raw.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the whole database can be downloaded as one consistent copy, by the human only', async (t) => {
+  const { human, agent, base, db, itemIn } = await start(t);
+  const id = await itemIn('To Do', { title: 'In the backup' });
+  await human('POST', `/api/items/${id}/comments`, { body: 'With its comments.' });
+  await fetch(`${base}/api/items/${id}/attachments?name=shot.png`, { method: 'POST', body: MEDIA.png });
+  db.setSetting('harness_config', JSON.stringify({ variables: { OPENAI_API_KEY: 'sk-stored' } }));
+  const temporary = () => readdirSync(tmpdir()).filter((name) => name.startsWith('botthebuilder.download-'));
+  const leftBefore = temporary().length;
+
+  const res = await fetch(`${base}/api/backup`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/vnd.sqlite3');
+  assert.match(res.headers.get('content-disposition'), /^attachment; filename="botthebuilder-\d{8}-\d{6}\.db"$/);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const bytes = Buffer.from(await res.arrayBuffer());
+  assert.equal(Number(res.headers.get('content-length')), bytes.length);
+  assert.equal(bytes.subarray(0, 16).toString('latin1'), 'SQLite format 3\0');
+
+  // What was downloaded is a database that opens by itself, with everything in it.
+  const dir = mkdtempSync(join(tmpdir(), 'btb-backup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'restored.db'), bytes);
+  const restored = openDb(join(dir, 'restored.db'));
+  const detail = restored.getItemDetail(id);
+  assert.deepEqual([detail.title, detail.status, detail.comments.map((comment) => comment.body), detail.attachments.map((file) => file.name)], ['In the backup', 'To Do', ['With its comments.'], ['shot.png']]);
+  assert.deepEqual(restored.getAttachment(id, detail.attachments[0].id).data, MEDIA.png);
+  assert.match(restored.getSetting('harness_config'), /sk-stored/, 'the stored keys are in it, in plain text: it is to be kept like one');
+  restored.close();
+  // The copy the server made for the download is gone again.
+  for (let tries = 0; tries < 200 && temporary().length > leftBefore; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(temporary().length, leftBefore);
+  // A download that is broken off leaves nothing behind either.
+  const controller = new AbortController();
+  const broken = await fetch(`${base}/api/backup`, { signal: controller.signal });
+  controller.abort();
+  await broken.arrayBuffer().catch(() => {});
+  for (let tries = 0; tries < 200 && temporary().length > leftBefore; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(temporary().length, leftBefore);
+
+  // It is the human's: the agent's token does not open it, and on a locked board it needs the key.
+  assert.equal((await agent('GET', '/backup')).status, 404);
+  const KEY = 'board-key-for-the-test';
+  const locked = await lockedBoard(t, KEY);
+  assert.equal((await locked.call('GET', '/api/backup')).status, 401);
+  assert.equal((await locked.call('GET', '/api/backup', { headers: { Authorization: `Bearer ${TOKEN}` } })).status, 401);
+  assert.equal((await fetch(`${locked.base}/api/backup`, { headers: { 'X-Board-Key': KEY } })).status, 200);
+
+  // A database in a file is copied beside it, where there is room; a copy left over from a download that never ended is cleared away at the next start.
+  const file = join(dir, 'data.db');
+  let store = openDb(file);
+  store.createItem({ title: 'On disk' });
+  const snapshot = store.snapshot();
+  assert.match(snapshot, /data\.db\.download-[0-9a-f]{16}$/);
+  assert.equal(snapshot.startsWith(dir), true);
+  store.close();
+  assert.equal(existsSync(snapshot), true, 'whoever asked for the copy removes it');
+  const copy = new DatabaseSync(snapshot);
+  assert.deepEqual(copy.prepare('SELECT title FROM items').all().map((row) => row.title), ['On disk']);
+  copy.close();
+  store = openDb(file);
+  assert.equal(existsSync(snapshot), false);
+  store.close();
 });
 
 test('comments the product wrote under its former name are shown under the new one after an upgrade', () => {

@@ -42,8 +42,38 @@ SQLite, created on startup with `CREATE TABLE IF NOT EXISTS`. Foreign keys are
 enabled; journal mode is WAL. Timestamps are ISO 8601 UTC strings.
 
 A database created by an earlier version is upgraded on startup by `migrate`
-in `db.js`. Each step inspects the actual schema and does nothing if the
-database is already current. The steps so far: add `items.archived_at` and
+in `db.js`:
+
+- `upgradeSteps` works out what there is to do by looking at the actual
+  schema: every column of `ADDED_COLUMNS` that its table lacks, one by one
+  (a step that added several columns used to look at the first only, so a
+  database left between two of its statements was never repaired), the
+  rows written under the product's former name, and the `activity` table
+  with its old CHECK. A current database gives an empty list.
+- If there is something to do and the database is a file with data in it,
+  `backupBeforeUpgrade` first writes a copy beside it with `VACUUM INTO`,
+  named `<file>.before-upgrade-<time>`, and deletes all but the three newest
+  such copies. If the copy cannot be written, `openDb` throws and nothing is
+  changed. A database in memory, a new file, and a current database get no
+  copy.
+- `SCHEMA` (for the tables and indexes that are new), the steps and
+  `PRAGMA user_version = SCHEMA_VERSION` then run in one `BEGIN IMMEDIATE`
+  transaction: SQLite rolls back `CREATE`, `ALTER TABLE`, `DROP TABLE` and
+  the version number alike, so after an error or a kill the file is exactly
+  as it was and the next start tries again. (`journal_mode` cannot be set in
+  a transaction and is set before it.)
+- `user_version` records which schema the file was brought to. The steps do
+  not rely on it; raise `SCHEMA_VERSION` with every step that is added. A
+  file with a higher number (written by a newer version) keeps it.
+
+`GET /api/backup` gives the human a copy on demand: `snapshot` in `db.js`
+writes one with `VACUUM INTO` beside the database file (not in `/tmp`, which
+is memory in the container), the route streams it as a download and removes
+it, also when the download is broken off; a copy left by a server that was
+stopped meanwhile is removed at the next start. The copy holds the stored
+credentials in plain text, like the database itself.
+
+The steps so far: add `items.archived_at` and
 rebuild `activity` (keeping all rows and ids) so its CHECK constraint accepts
 the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
 (1.6), add `items.pipeline_returns` and `items.pipeline_unresolved` (1.7), and

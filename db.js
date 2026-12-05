@@ -1,6 +1,10 @@
 // Storage layer: schema, queries and the atomic state-changing operations.
 // Uses Node's built-in node:sqlite (synchronous), so every function here runs
 // to completion without yielding to another request.
+import { randomBytes } from 'node:crypto';
+import { readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
@@ -191,34 +195,78 @@ const RUN_LOGS_KEPT = 300;
 
 const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'project', 'blocked_by', 'run_model', 'run_tool'];
 
-// Upgrades a database created by an earlier version. Every step looks at the
-// actual schema first, so running it on a current database changes nothing.
-function migrate(db) {
-  // 1.2: items.archived_at
-  const itemColumns = db.prepare('PRAGMA table_info(items)').all();
-  if (!itemColumns.some((column) => column.name === 'archived_at')) {
-    db.exec('ALTER TABLE items ADD COLUMN archived_at TEXT');
-  }
+// The number of the schema this code works with, kept in the database file as PRAGMA user_version, so that a file
+// says which version of the schema it was last brought to. Raise it by one with every upgrade step that is added
+// below. The steps do not rely on it: each looks at the actual schema.
+export const SCHEMA_VERSION = 1;
 
-  // 1.6: items.pipeline_step
-  if (!itemColumns.some((column) => column.name === 'pipeline_step')) {
-    db.exec('ALTER TABLE items ADD COLUMN pipeline_step INTEGER');
-  }
+// How many of the copies made before an upgrade are kept beside the database. Older ones are deleted.
+const BACKUPS_KEPT = 3;
+const BACKUP_MARK = '.before-upgrade-';
+const DOWNLOAD_MARK = '.download-';
+
+// The columns that were added to a table after it first existed, in the order they were added, with the version
+// that added them: [table, column, definition]. A database from before gets each one it lacks.
+const ADDED_COLUMNS = [
+  ['items', 'archived_at', 'TEXT'], // 1.2
+  ['items', 'pipeline_step', 'INTEGER'], // 1.6
   // 1.7: how often the pipeline sent an item back a step, and whether a step was left unsatisfied
-  if (!itemColumns.some((column) => column.name === 'pipeline_returns')) {
-    db.exec('ALTER TABLE items ADD COLUMN pipeline_returns INTEGER NOT NULL DEFAULT 0');
-    db.exec('ALTER TABLE items ADD COLUMN pipeline_unresolved INTEGER NOT NULL DEFAULT 0');
-  }
+  ['items', 'pipeline_returns', 'INTEGER NOT NULL DEFAULT 0'],
+  ['items', 'pipeline_unresolved', 'INTEGER NOT NULL DEFAULT 0'],
   // 1.9: where an item's work was done, and when its branch was merged
-  if (!itemColumns.some((column) => column.name === 'work_repo')) {
-    db.exec('ALTER TABLE items ADD COLUMN work_repo TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN merged_at TEXT');
-  }
-  // 1.10: every item belongs to a project (a repository folder). Items that
-  // exist already go to the repository their work was done in, else to the
-  // repository that was selected when the upgrade happened.
-  if (!itemColumns.some((column) => column.name === 'project')) {
-    db.exec("ALTER TABLE items ADD COLUMN project TEXT NOT NULL DEFAULT ''");
+  ['items', 'work_repo', 'TEXT'],
+  ['items', 'merged_at', 'TEXT'],
+  ['items', 'project', "TEXT NOT NULL DEFAULT ''"], // 1.10: every item belongs to a project (see FILLS)
+  ['items', 'blocked_by', "TEXT NOT NULL DEFAULT '[]'"], // 1.14: the items an item waits for (a JSON list of ids)
+  ['items', 'question_at', 'TEXT'], // 1.15: when the agent asked the human a question that is not answered yet
+  ['items', 'resume_step', 'INTEGER'], // 1.17: the pipeline step a ticket in To Do starts at when it is claimed
+  ['items', 'assignee', 'TEXT'], // 1.24: the agent whose work an item is (see FILLS)
+  // 1.24: which agent, with which model, a harness run was done by
+  ['runs', 'agent', "TEXT NOT NULL DEFAULT ''"],
+  ['runs', 'model', "TEXT NOT NULL DEFAULT ''"],
+  ['runs', 'slot', 'INTEGER NOT NULL DEFAULT 0'], // 1.25: which of the harness containers that run side by side
+  ['runs', 'tool', "TEXT NOT NULL DEFAULT ''"], // 1.26: the coding tool (aider, claude, custom)
+  // 1.27: what a harness run used (tokens, and money where the model has a price), and items that are on
+  // hold: set aside by the tool itself (a used-up budget) until the human resumes them. round_run is the last
+  // harness run of the item that had ended when it was last claimed: its budget counts the runs after that
+  // one. budget_grants is how often the human has given it the budget again since.
+  ['runs', 'tokens_sent', 'INTEGER'],
+  ['runs', 'tokens_received', 'INTEGER'],
+  ['runs', 'cost_usd', 'REAL'],
+  ['items', 'hold_kind', 'TEXT'],
+  ['items', 'hold_reason', 'TEXT'],
+  ['items', 'round_run', 'INTEGER NOT NULL DEFAULT 0'],
+  ['items', 'budget_grants', 'INTEGER NOT NULL DEFAULT 0'],
+  // 1.28: how often the step an item is on has been tried again after a passing failure, and when the next try is due
+  ['items', 'retries', 'INTEGER NOT NULL DEFAULT 0'],
+  ['items', 'retry_at', 'TEXT'],
+  // 1.30: the pull request an item's work was published as (a JSON object), and the GitHub issue an item was imported from
+  ['items', 'pull', 'TEXT'],
+  ['items', 'github_issue', 'INTEGER'],
+  // 1.31: who attached a file (the human, or the harness: a screenshot of the running app) and, for a
+  // screenshot, which pipeline step took it
+  ['attachments', 'source', "TEXT NOT NULL DEFAULT 'human'"],
+  ['attachments', 'step', 'INTEGER'],
+  // 1.32: an item can be a replay of another one, and can name the model and coding tool it is to be done with
+  ['items', 'replay_of', 'INTEGER'],
+  ['items', 'run_model', "TEXT NOT NULL DEFAULT ''"],
+  ['items', 'run_tool', "TEXT NOT NULL DEFAULT ''"],
+  // 1.37: steps of a pipeline can run side by side. stage_done says which steps of the stage the item is on have
+  // reported, and how: a JSON object of step index -> "done" or "send_back". Empty again once the item moves on.
+  ['items', 'stage_done', "TEXT NOT NULL DEFAULT '{}'"],
+  // 1.36: the older part of a long conversation can be replaced, for the model, by a summary kept with the item:
+  // digest is its text, digest_upto the id of the last comment it covers. digest_wanted: the human asked for one.
+  ['items', 'digest', 'TEXT'],
+  ['items', 'digest_upto', 'INTEGER'],
+  ['items', 'digest_at', 'TEXT'],
+  ['items', 'digest_wanted', 'INTEGER NOT NULL DEFAULT 0'],
+];
+
+// What the rows that exist already get in a column that has just been added, where the default is not it.
+const FILLS = {
+  // Items that exist already go to the repository their work was done in, else to the repository that was
+  // selected when the upgrade happened.
+  'items.project': (db) => {
     let selected = '';
     try {
       selected = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'harness_config'").get()?.value ?? '{}').repo ?? '';
@@ -226,119 +274,53 @@ function migrate(db) {
       // No readable settings: existing items stay without a project.
     }
     db.prepare("UPDATE items SET project = COALESCE(NULLIF(work_repo, ''), ?)").run(String(selected));
-  }
-
-  // 1.14: the items an item waits for (a JSON list of ids)
-  if (!itemColumns.some((column) => column.name === 'blocked_by')) {
-    db.exec("ALTER TABLE items ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]'");
-  }
-
-  // 1.15: when the agent asked the human a question that is not answered yet
-  if (!itemColumns.some((column) => column.name === 'question_at')) {
-    db.exec('ALTER TABLE items ADD COLUMN question_at TEXT');
-  }
-
-  // 1.17: the pipeline step a ticket in To Do starts at when it is claimed (set by a rejection)
-  if (!itemColumns.some((column) => column.name === 'resume_step')) {
-    db.exec('ALTER TABLE items ADD COLUMN resume_step INTEGER');
-  }
-
-  // 1.24: the assignee of an item, the agent whose work it is. Items that
-  // exist already get the agent that holds them or, in Review and Done, the
-  // agent that last claimed them, as the activity log tells.
-  if (!itemColumns.some((column) => column.name === 'assignee')) {
-    db.exec('ALTER TABLE items ADD COLUMN assignee TEXT');
+  },
+  // Items that exist already get the agent that holds them or, in Review and Done, the agent that last claimed
+  // them, as the activity log tells.
+  'items.assignee': (db) => {
     db.exec(`
       UPDATE items SET assignee = COALESCE(claimed_by, (
         SELECT actor FROM activity
          WHERE item_id = items.id AND action = 'status' AND to_status = 'In Progress' AND detail LIKE 'claimed by %'
          ORDER BY id DESC LIMIT 1))
        WHERE status IN ('In Progress', 'Review', 'Done')`);
-  }
-  // 1.24: which agent, with which model, a harness run was done by
-  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'agent')) {
-    db.exec("ALTER TABLE runs ADD COLUMN agent TEXT NOT NULL DEFAULT ''");
-    db.exec("ALTER TABLE runs ADD COLUMN model TEXT NOT NULL DEFAULT ''");
-  }
+  },
+};
 
-  // 1.25: which of the harness containers that run side by side a run was done in
-  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'slot')) {
-    db.exec('ALTER TABLE runs ADD COLUMN slot INTEGER NOT NULL DEFAULT 0');
-  }
-
-  // 1.26: the coding tool (aider, claude, custom) a harness run was done with
-  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'tool')) {
-    db.exec("ALTER TABLE runs ADD COLUMN tool TEXT NOT NULL DEFAULT ''");
-  }
-
-  // 1.27: what a harness run used (tokens, and money where the model has a price), and items that are on
-  // hold: set aside by the tool itself (a used-up budget) until the human resumes them. round_run is the last
-  // harness run of the item that had ended when it was last claimed: its budget counts the runs after that
-  // one. budget_grants is how often the human has given it the budget again since.
-  if (!db.prepare('PRAGMA table_info(runs)').all().some((column) => column.name === 'cost_usd')) {
-    db.exec('ALTER TABLE runs ADD COLUMN tokens_sent INTEGER');
-    db.exec('ALTER TABLE runs ADD COLUMN tokens_received INTEGER');
-    db.exec('ALTER TABLE runs ADD COLUMN cost_usd REAL');
-  }
-  if (!itemColumns.some((column) => column.name === 'hold_reason')) {
-    db.exec('ALTER TABLE items ADD COLUMN hold_kind TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN hold_reason TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN round_run INTEGER NOT NULL DEFAULT 0');
-    db.exec('ALTER TABLE items ADD COLUMN budget_grants INTEGER NOT NULL DEFAULT 0');
-  }
-
-  // 1.28: how often the step an item is on has been tried again after a passing failure, and when the next try is due
-  if (!itemColumns.some((column) => column.name === 'retries')) {
-    db.exec('ALTER TABLE items ADD COLUMN retries INTEGER NOT NULL DEFAULT 0');
-    db.exec('ALTER TABLE items ADD COLUMN retry_at TEXT');
-  }
-
-  // 1.30: the pull request an item's work was published as (a JSON object), and the GitHub issue an item was imported from
-  if (!itemColumns.some((column) => column.name === 'pull')) {
-    db.exec('ALTER TABLE items ADD COLUMN pull TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN github_issue INTEGER');
-  }
-
-  // 1.31: who attached a file (the human, or the harness: a screenshot of the running app) and, for a
-  // screenshot, which pipeline step took it
-  if (!db.prepare('PRAGMA table_info(attachments)').all().some((column) => column.name === 'source')) {
-    db.exec("ALTER TABLE attachments ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
-    db.exec('ALTER TABLE attachments ADD COLUMN step INTEGER');
-  }
-
-  // 1.32: an item can be a replay of another one, and can name the model and coding tool it is to be done with
-  if (!itemColumns.some((column) => column.name === 'replay_of')) {
-    db.exec('ALTER TABLE items ADD COLUMN replay_of INTEGER');
-    db.exec("ALTER TABLE items ADD COLUMN run_model TEXT NOT NULL DEFAULT ''");
-    db.exec("ALTER TABLE items ADD COLUMN run_tool TEXT NOT NULL DEFAULT ''");
-  }
-
-  // 1.37: steps of a pipeline can run side by side. stage_done says which steps of the stage the item is on have
-  // reported, and how: a JSON object of step index -> "done" or "send_back". Empty again once the item moves on.
-  if (!itemColumns.some((column) => column.name === 'stage_done')) {
-    db.exec("ALTER TABLE items ADD COLUMN stage_done TEXT NOT NULL DEFAULT '{}'");
-  }
-
-  // 1.36: the older part of a long conversation can be replaced, for the model, by a summary kept with the item:
-  // digest is its text, digest_upto the id of the last comment it covers. digest_wanted: the human asked for one.
-  if (!itemColumns.some((column) => column.name === 'digest')) {
-    db.exec('ALTER TABLE items ADD COLUMN digest TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN digest_upto INTEGER');
-    db.exec('ALTER TABLE items ADD COLUMN digest_at TEXT');
-    db.exec('ALTER TABLE items ADD COLUMN digest_wanted INTEGER NOT NULL DEFAULT 0');
+/**
+ * What has to be done to a database created by an earlier version: one
+ * function per step, in the order they are to be run. Every step is found by
+ * looking at the actual schema, column by column, so a current database gives
+ * an empty list, and a database that an earlier version left half upgraded
+ * (it added the columns of a step one statement at a time) gets the rest.
+ */
+function upgradeSteps(db) {
+  const steps = [];
+  const tables = new Map(db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all().map((row) => [row.name, row.sql]));
+  const columnsOf = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
+  for (const [table, column, definition] of ADDED_COLUMNS) {
+    // A table that is not there at all is created whole, from SCHEMA.
+    if (!tables.has(table) || columnsOf(table).includes(column)) continue;
+    steps.push(() => {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      FILLS[`${table}.${column}`]?.(db);
+    });
   }
 
   // 1.21: the product, formerly "PM Tool", is called BotTheBuilder. The
   // comments it wrote itself (on a merge) carried its old name as author.
-  db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = ?").run(FORMER_AUTHOR);
-  db.prepare("UPDATE activity SET actor = 'BotTheBuilder' WHERE actor = ?").run(FORMER_AUTHOR);
+  const former = tables.has('comments') && tables.has('activity') && db.prepare('SELECT 1 FROM comments WHERE author = ? UNION ALL SELECT 1 FROM activity WHERE actor = ? LIMIT 1').get(FORMER_AUTHOR, FORMER_AUTHOR);
+  if (former) {
+    steps.push(() => {
+      db.prepare("UPDATE comments SET author = 'BotTheBuilder' WHERE author = ?").run(FORMER_AUTHOR);
+      db.prepare("UPDATE activity SET actor = 'BotTheBuilder' WHERE actor = ?").run(FORMER_AUTHOR);
+    });
+  }
 
   // 1.2: the 'archived' and 'unarchived' activity actions. SQLite cannot
   // change a CHECK constraint in place, so the table is rebuilt with its rows.
-  const activity = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'activity'").get();
-  if (!activity.sql.includes("'archived'")) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+  if (tables.has('activity') && !tables.get('activity').includes("'archived'")) {
+    steps.push(() => {
       db.exec(`
         ALTER TABLE activity RENAME TO activity_old;
         ${ACTIVITY_TABLE};
@@ -347,20 +329,77 @@ function migrate(db) {
         DROP TABLE activity_old;
         CREATE INDEX activity_by_item ON activity (item_id, id);
       `);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    });
+  }
+  return steps;
+}
+
+/** Whether `path` names a file on disk (and not a database in memory, which is gone when it is closed). */
+const onDisk = (path) => path !== '' && path !== ':memory:' && !path.startsWith('file:');
+
+/**
+ * Writes a copy of the database as it is now beside it, named after the
+ * moment, and deletes all such copies but the newest few. Called before an
+ * upgrade changes anything, so that a faulty upgrade step can be undone by
+ * putting the copy back. Throws, with nothing changed, if it cannot be written.
+ */
+function backupBeforeUpgrade(db, path) {
+  const target = `${path}${BACKUP_MARK}${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  try {
+    rmSync(target, { force: true }); // VACUUM INTO refuses a file that exists
+    db.prepare('VACUUM INTO ?').run(target);
+  } catch (err) {
+    throw new Error(
+      `The database ${path} was written by an earlier version and has to be upgraded, but the copy that is made of it first could not be written (${target}): ${err.message}. Nothing was changed. Make room in that folder, or make it writable, and start again.`,
+      { cause: err },
+    );
+  }
+  const copies = readdirSync(dirname(path))
+    .filter((name) => name.startsWith(`${basename(path)}${BACKUP_MARK}`))
+    .sort(); // the names carry the time, so this is oldest first
+  for (const name of copies.slice(0, -BACKUPS_KEPT)) rmSync(join(dirname(path), name), { force: true });
+}
+
+/**
+ * Creates the tables of a new database and upgrades one created by an
+ * earlier version, all in one transaction: either the file ends up with the
+ * current schema, or (after an error, or if the process is killed half-way)
+ * it is exactly as it was and the next start tries again. An existing file
+ * that the upgrade will change is copied first (see backupBeforeUpgrade).
+ */
+function migrate(db, path) {
+  const have = new Set(db.prepare('SELECT name FROM sqlite_master').all().map((row) => row.name));
+  const steps = upgradeSteps(db);
+  // What SCHEMA would add: tables and indexes that came with later versions and need no step of their own.
+  const lacking = [...SCHEMA.matchAll(/CREATE (?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].some(([, name]) => !have.has(name));
+  const version = db.prepare('PRAGMA user_version').get().user_version;
+  if (!lacking && steps.length === 0 && version >= SCHEMA_VERSION) return;
+  // A file that has tables is somebody's data. Only stamping the version on it changes nothing worth a copy.
+  if (have.has('items') && (lacking || steps.length > 0) && onDisk(path)) backupBeforeUpgrade(db, path);
+  // Everything used here can be rolled back in SQLite: CREATE, ALTER TABLE, DROP TABLE and PRAGMA user_version.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(SCHEMA);
+    for (const step of steps) step();
+    // A file from a newer version keeps its higher number.
+    if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }
 
 /** Opens (and if needed creates) the database and returns the store API. */
 export function openDb(path = './data.db') {
   const db = new DatabaseSync(path);
+  // The journal mode cannot be changed inside a transaction, so it is set before the upgrade.
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA);
-  migrate(db);
+  migrate(db, path);
+  // A copy for a download that was never fetched to its end (the server was stopped meanwhile) is of no use.
+  if (onDisk(path)) {
+    for (const name of readdirSync(dirname(path))) if (name.startsWith(`${basename(path)}${DOWNLOAD_MARK}`)) rmSync(join(dirname(path), name), { force: true });
+  }
 
   const statements = new Map();
   function q(sql) {
@@ -1323,6 +1362,24 @@ export function openDb(path = './data.db') {
     );
   }
 
+  /**
+   * Writes a consistent copy of the whole database, as it is at this moment,
+   * to a new file and returns that file's path. The caller removes the file
+   * when it is done with it. The copy is written beside the database (a
+   * database in memory: in the system's folder for temporary files), where
+   * there is room for it; it holds everything, the stored credentials too.
+   */
+  function snapshot() {
+    const target = onDisk(path) ? `${path}${DOWNLOAD_MARK}${randomBytes(8).toString('hex')}` : join(tmpdir(), `botthebuilder${DOWNLOAD_MARK}${randomBytes(8).toString('hex')}`);
+    try {
+      db.prepare('VACUUM INTO ?').run(target);
+    } catch (err) {
+      rmSync(target, { force: true }); // what was written of it before the disk was full
+      throw err;
+    }
+    return target;
+  }
+
   function close() {
     statements.clear();
     db.close();
@@ -1408,6 +1465,7 @@ export function openDb(path = './data.db') {
     projectCounts,
     getSetting,
     setSetting,
+    snapshot,
     close,
   };
 }
