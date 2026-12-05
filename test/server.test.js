@@ -5441,6 +5441,7 @@ test('harness.py runs one pipeline step per run and passes results on through th
  * changes nothing. "hang" never finishes, and has started a program of its own that would leave the file
  * `still-alive` behind if it lived for two and a half seconds. "linger" does the work and ends, but leaves a program
  * running, in a session of its own, that keeps the output open for half a minute (its process id is in `linger.pid`).
+ * "latin1" commits a text file that is not UTF-8, and "wreck" deletes the working copy it was started in.
  * Asked for an answer, it writes one into the chat history the way Aider does.
  */
 function harnessSetup(t, base) {
@@ -5460,13 +5461,18 @@ function harnessSetup(t, base) {
   const stubLog = join(dir, 'stub-log.jsonl');
   writeFileSync(stub, `
     import { execFileSync, spawn } from 'node:child_process';
-    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
     const args = process.argv.slice(2);
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     const id = prompt.match(/ticket #(\\d+)/)[1];
     const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
     const mode = process.env.STUB_MODE ?? 'work';
-    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode }) + '\\n');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode, prompt }) + '\\n');
+    if (mode === 'wreck') {
+      console.log('tidying up');
+      rmSync(process.cwd(), { recursive: true, force: true });
+      process.exit(0);
+    }
     if (mode === 'hang') {
       spawn('sh', ['-c', 'sleep 2.5 && touch "$STUB_DIR/still-alive"'], { stdio: 'inherit' });
       console.log('thinking, for ever');
@@ -5479,6 +5485,10 @@ function harnessSetup(t, base) {
     }
     if (ask) {
       appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n# aider chat started at 2026-12-05 10:00:00\\n\\n#### the prompt\\n\\nREPORT for ticket ' + id + ': all is well.\\n\\n> Tokens: 10 sent, 10 received.  \\n');
+    } else if (mode === 'latin1') {
+      writeFileSync('menu.txt', Buffer.concat([Buffer.from('caf'), Buffer.from([0xe9]), Buffer.from(' au lait\\n')]));
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: a file in Latin-1']);
     } else if (mode === 'work' || mode === 'linger') {
       appendFileSync('work-' + id + '.txt', 'a round of work\\n');
       execFileSync('git', ['add', '-A']);
@@ -5722,6 +5732,55 @@ print("RUNS " + json.dumps(runs))
 
   await pause(Math.max(0, 4500 - (Date.now() - commandBegan)));
   assert.equal(existsSync(join(dir, 'mark')), false, 'what the command of the test step had started was stopped with it');
+});
+
+test('harness.py says on the ticket why it stopped, also for an error nobody foresaw', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Review', kind: 'analyse', prompt: 'Review.' }] });
+  const { runHarness, stubCalls } = harnessSetup(t, base);
+  const front = await boardFront(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+
+  // The ticket's changes hold a byte that is not UTF-8 (a file in another encoding). The diff is read all the same,
+  // with the byte replaced, and the step that is shown the diff runs.
+  const first = await itemIn('To Do', { title: 'Menu' });
+  assert.equal((await runHarness({ STUB_MODE: 'latin1' })).code, 0);
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(stubCalls().at(-1).prompt, /\n\+caf\ufffd au lait\n/, 'the diff reached the prompt, with the byte it could not read replaced');
+  assert.equal((await item(first)).status, 'Review');
+
+  // Something goes wrong that the harness has no message for: here the tool deletes the working copy, so the git
+  // command after it cannot even be started. The ticket says so, the log has the traceback, and the run ends as a
+  // failed step (exit code 1), which sets the ticket aside.
+  const second = await itemIn('To Do', { title: 'Wrecked' });
+  run = await runHarness({ STUB_MODE: 'wreck' });
+  assert.equal(run.code, 1, run.stdout);
+  let ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 0]);
+  assert.match(
+    ticket.comments.at(-1).body,
+    /^The harness stopped on this ticket at step 1\/2 "Write the code": The harness ran into an error it did not expect \(FileNotFoundError: .*\)\. The log of this run has the details; the fault may well be in BotTheBuilder and not in the ticket\.\n\nLast output:\n```\ntidying up\n```\n\nThe ticket is still In Progress at this step, and BotTheBuilder has set it aside/,
+  );
+  assert.match(run.stdout, /\[harness\] an error the harness did not expect:\nTraceback \(most recent call last\):[\s\S]*FileNotFoundError[\s\S]*\[harness\] FAILED: The harness ran into an error it did not expect/);
+
+  // A step that was done but that the board does not take (anything but "the ticket is gone") is said on the ticket too.
+  front.down = (request) => (request.endsWith('/step') ? 422 : null);
+  run = await runHarness({ BOTTHEBUILDER_URL: front.url });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, new RegExp(`^The harness stopped on this ticket at step 1/2 "Write the code": Reporting step 1/2 "Write the code" of ticket #${second} failed \\(HTTP 422\\)`));
+  front.down = () => null;
+  assert.equal((await runHarness({ BOTTHEBUILDER_URL: front.url, STUB_MODE: 'noop' })).code, 0);
+  // So is a hand-over for review that fails, after the last step was done and reported.
+  front.down = (request) => (request.endsWith('/review') ? 400 : null);
+  run = await runHarness({ BOTTHEBUILDER_URL: front.url });
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`^The harness stopped on this ticket at the hand-over for review: Submitting ticket #${second} for review failed \\(HTTP 400\\)`));
+  front.down = () => null;
+  assert.equal((await runHarness({ BOTTHEBUILDER_URL: front.url })).code, 0);
+  assert.equal((await item(second)).status, 'Review');
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.
@@ -7377,6 +7436,15 @@ test('harness.py does a screenshot step: it starts the app, takes a picture of e
   run = await runHarness({ HARNESS_SCREENSHOT_CMD: '' });
   assert.equal(run.code, 1, run.stdout);
   assert.match((await item(second)).comments.at(-1).body, /A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it\./);
+  assert.equal(await answering(), false);
+  // A command for the pictures that does not finish is stopped when the step's time is up, and one that cannot be
+  // started is named. Both are said on the ticket, and the app is not left running.
+  run = await runHarness({ HARNESS_SCREENSHOT_CMD: 'sh -c "sleep 30"', HARNESS_TIMEOUT_MINUTES: '0.04' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /at step 2\/3 "Look at it": The screenshot command did not finish within \d+ seconds for http:\/\/127\.0\.0\.1:\d+\/ and was stopped\./);
+  run = await runHarness({ HARNESS_SCREENSHOT_CMD: join(dir, 'no-such-camera') });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /The screenshot command \(HARNESS_SCREENSHOT_CMD\) could not be started: .*No such file or directory/);
   assert.equal(await answering(), false);
 
   // The project's download cache: if one is mounted, the package managers are pointed at it, also in the commands

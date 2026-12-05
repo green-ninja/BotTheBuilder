@@ -59,6 +59,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -312,7 +313,9 @@ def comment(item_id, text):
 
 
 def git(*args, cwd=CLONE, check=True):
-    result = subprocess.run(["git"] + list(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # What git prints is not always UTF-8: a diff shows the bytes of the files, whatever their encoding. A byte that
+    # cannot be decoded is replaced, never an error: the text is for prompts and comments.
+    result = subprocess.run(["git"] + list(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if check and result.returncode != 0:
         raise TicketFailed("git %s failed:\n%s" % (" ".join(args), result.stdout.strip()))
     return result.stdout.strip()
@@ -323,7 +326,7 @@ def prepare_clone():
     global BASE_BRANCH
     # The mounted repository usually belongs to another user id.
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=False)
-    inside = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--git-dir"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    inside = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--git-dir"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if inside.returncode != 0:
         raise ConfigError("%s is not a git repository (HARNESS_REPO must point at one): %s" % (REPO_DIR, inside.stdout.strip()))
     if not BASE_BRANCH:
@@ -343,7 +346,7 @@ def prepare_clone():
 
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)
-    cloned = subprocess.run(["git", "clone", "--quiet", REPO_DIR, CLONE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cloned = subprocess.run(["git", "clone", "--quiet", REPO_DIR, CLONE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if cloned.returncode != 0:
         raise ConfigError("Could not clone %s: %s" % (REPO_DIR, cloned.stdout.strip()))
     if git("rev-parse", "--verify", "--quiet", "origin/" + BASE_BRANCH, check=False) == "":
@@ -402,7 +405,7 @@ def push_branch(branch):
     instant. That passes, so the push is tried a few times.
     """
     for attempt in range(4):
-        pushed = subprocess.run(["git", "push", "--quiet", "origin", branch], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        pushed = subprocess.run(["git", "push", "--quiet", "origin", branch], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         if pushed.returncode == 0:
             return
         if attempt < 3 and re.search(r"lock|another git process", pushed.stdout, flags=re.IGNORECASE):
@@ -422,7 +425,7 @@ def merge_base(branch):
     behind = int(git("rev-list", "--count", "HEAD..origin/" + BASE_BRANCH) or 0)
     if behind == 0:
         return 0, []
-    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + BASE_BRANCH], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + BASE_BRANCH], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if merged.returncode == 0:
         log("merged %s into %s (it was %d commit(s) ahead)" % (BASE_BRANCH, branch, behind))
         return behind, []
@@ -1744,10 +1747,20 @@ def take_pictures(urls):
     if SHOT_CMD:
         for number, url in enumerate(urls, 1):
             path = os.path.join(SHOTS_DIR, "%d.png" % number)
-            done = subprocess.run(SHOT_CMD + [url, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=SHOT_PAGE_SECONDS * 4)
-            if done.returncode != 0 or not os.path.isfile(path):
-                raise TicketFailed("The screenshot command failed for %s (exit code %d):\n%s" % (url, done.returncode, done.stdout.strip()[-1500:]))
-            shots.append((path, url, [line for line in done.stdout.strip().splitlines() if line][:10]))
+            limit = max(1, min(SHOT_PAGE_SECONDS * 4, time_left()))  # its own limit, within what the step has left
+            try:
+                process = subprocess.Popen(SHOT_CMD + [url, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as error:
+                raise TicketFailed("The screenshot command (HARNESS_SCREENSHOT_CMD) could not be started: %s" % error)
+            try:
+                printed = process.communicate(timeout=limit)[0].decode("utf-8", errors="replace").strip()
+            except subprocess.TimeoutExpired:
+                raise TicketFailed("The screenshot command did not finish within %d seconds for %s and was stopped." % (limit, url))
+            finally:
+                kill_group(process)  # the command and whatever it started (a browser, say)
+            if process.returncode != 0 or not os.path.isfile(path):
+                raise TicketFailed("The screenshot command failed for %s (exit code %d):\n%s" % (url, process.returncode, printed[-1500:]))
+            shots.append((path, url, [line for line in printed.splitlines() if line][:10]))
         return shots
     try:
         from playwright.sync_api import sync_playwright  # not part of Python: it comes with the Aider image
@@ -1937,6 +1950,58 @@ AFTER_TRANSIENT = (
 )
 
 
+def failed_on_ticket(item_id, where, caught, output=""):
+    """Says on the ticket why the harness stopped on it, and returns the TicketFailed the run is to end with.
+
+    `caught` is whatever was raised. A TicketFailed says itself what went
+    wrong. Anything else is an error nobody foresaw: a fault of the harness
+    itself, a file it could not read or write, a tool that printed something
+    in a form it does not know. It is reported on the ticket all the same,
+    because a run that ends without a word there leaves the human with a
+    ticket that stopped for no reason they can see; the traceback goes to the
+    log of the run.
+    """
+    failed = caught
+    if not isinstance(caught, TicketFailed):
+        log("an error the harness did not expect:\n" + "".join(traceback.format_exception(type(caught), caught, caught.__traceback__)).rstrip())
+        failed = TicketFailed(
+            "The harness ran into an error it did not expect (%s: %s). The log of this run has the details; the fault may well be in BotTheBuilder and not in the ticket."
+            % (type(caught).__name__, str(caught)[:500])
+        )
+    detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
+    comment(item_id, "The harness stopped on this ticket at %s: %s%s\n\n%s" % (where, failed, detail, AFTER_TRANSIENT if isinstance(failed, Transient) else AFTER_FAILURE))
+    return failed
+
+
+def report_step(item_id, label, index, result, send_back):
+    """Tells BotTheBuilder what a step concluded and logs what follows from it. Returns like run_step."""
+    report = {"step": index, "output": result[:60000], "result": "send_back" if send_back else "done", "agent": AGENT_NAME}
+    status, body = api("POST", "/items/%d/step" % item_id, report)
+    if status == 409:
+        # The human moved or archived the ticket meanwhile. Nothing more to do here.
+        log("ticket #%d: %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
+        return "gone"
+    if status != 200:
+        raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
+    POSITION["step"] = body.get("pipeline_step") or 0
+    if body.get("stage_waiting"):
+        log("ticket #%d: %s %s; the ticket waits for the steps that run beside it" % (item_id, label, "was not satisfied" if send_back else "done"))
+        return "waits"
+    if body.get("sent_back"):
+        if send_back:
+            log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, POSITION["step"] + 1))
+        else:
+            log("ticket #%d: %s done, but a step beside it was not satisfied: the ticket goes back to step %d" % (item_id, label, POSITION["step"] + 1))
+        return "back"
+    if body.get("moved_on"):
+        log("ticket #%d: %s %s: the ticket goes on to step %d" % (item_id, label, "was not satisfied" if send_back else "done, but a step beside it was not satisfied", POSITION["step"] + 1))
+    elif body.get("limit_reached"):
+        log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
+    else:
+        log("ticket #%d: %s done" % (item_id, label))
+    return "next"
+
+
 def run_step(item, steps, index, max_returns, questions=False, general="", lessons=()):
     """Runs one pipeline step for a claimed ticket and reports it.
 
@@ -1945,7 +2010,8 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     beside it), "asked" (the step asked the human a question; the ticket
     waits) or "gone" (the human took the ticket away meanwhile). POSITION
     says where the ticket stands afterwards. Raises TicketFailed if the
-    step could not be completed.
+    step could not be completed, whatever the reason, after it has said so
+    on the ticket (failed_on_ticket).
     """
     item_id = item["id"]
     step = steps[index]
@@ -2053,39 +2119,11 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             if send_back:
                 # The reason for sending back is what the model wrote; that is what the previous step needs to read.
                 result = "%s\n\n%s" % (answer[-6000:], result if commits else "No code was changed in this step.")
-    except TicketFailed as error:
-        detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
-        comment(
-            item_id,
-            "The harness stopped on this ticket at %s: %s%s\n\n%s" % (label, error, detail, AFTER_TRANSIENT if isinstance(error, Transient) else AFTER_FAILURE),
-        )
-        raise
-
-    report = {"step": index, "output": result[:60000], "result": "send_back" if send_back else "done", "agent": AGENT_NAME}
-    status, body = api("POST", "/items/%d/step" % item_id, report)
-    if status == 409:
-        # The human moved or archived the ticket meanwhile. Nothing more to do here.
-        log("ticket #%d: %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
-        return "gone"
-    if status != 200:
-        raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
-    POSITION["step"] = body.get("pipeline_step") or 0
-    if body.get("stage_waiting"):
-        log("ticket #%d: %s %s; the ticket waits for the steps that run beside it" % (item_id, label, "was not satisfied" if send_back else "done"))
-        return "waits"
-    if body.get("sent_back"):
-        if send_back:
-            log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, POSITION["step"] + 1))
-        else:
-            log("ticket #%d: %s done, but a step beside it was not satisfied: the ticket goes back to step %d" % (item_id, label, POSITION["step"] + 1))
-        return "back"
-    if body.get("moved_on"):
-        log("ticket #%d: %s %s: the ticket goes on to step %d" % (item_id, label, "was not satisfied" if send_back else "done, but a step beside it was not satisfied", POSITION["step"] + 1))
-    elif body.get("limit_reached"):
-        log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
-    else:
-        log("ticket #%d: %s done" % (item_id, label))
-    return "next"
+        return report_step(item_id, label, index, result, send_back)
+    except (ConfigError, Unreachable):
+        raise  # not this ticket's failure, or nobody to tell
+    except Exception as caught:  # on purpose everything: see failed_on_ticket
+        raise failed_on_ticket(item_id, label, caught, output)
 
 
 def submit_for_review(item, steps):
@@ -2244,8 +2282,13 @@ def make_plan():
             except ValueError:
                 shown = answer[-2000:] or output[-2000:] or "(nothing)"
                 result["error"] = "The model did not end its answer with the tickets as a JSON list. The end of what it wrote:\n\n%s" % shown
+    except (ConfigError, Unreachable):
+        raise
     except TicketFailed as error:
         result["error"] = str(error)
+    except Exception as error:  # an error nobody foresaw: the plan must not stay "being written" for it
+        log("an error the harness did not expect:\n" + traceback.format_exc().rstrip())
+        result["error"] = "The harness ran into an error it did not expect (%s: %s). The log of the run has the details." % (type(error).__name__, str(error)[:500])
     if USAGE["tokens_sent"] or USAGE["tokens_received"] or USAGE["cost_usd"] is not None:
         result["usage"] = USAGE
     status, body = api("POST", "/plans/%s/result" % PLAN, result)
@@ -2347,7 +2390,12 @@ def main():
             return
         index = POSITION["step"]
     if index >= len(steps):
-        submit_for_review(item, steps)
+        try:
+            submit_for_review(item, steps)
+        except (ConfigError, Unreachable):
+            raise
+        except Exception as caught:  # as in run_step: the ticket says why it was not handed over
+            raise failed_on_ticket(item["id"], "the hand-over for review", caught)
         log("Done with ticket #%d." % item["id"])
     # One step per container, on purpose: nothing from this step (files, Aider's
     # conversation, caches) can reach the next one except through the ticket.

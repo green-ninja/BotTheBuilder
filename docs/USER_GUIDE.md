@@ -971,6 +971,10 @@ holds no change at all. The harness then:
   yellow line names it,
 - and goes on with the other tickets.
 
+The same happens if the harness itself runs into an error it did not expect:
+the comment then says so and names the error, and the log of the run (under
+"Harness Runs" on the ticket's Work tab) has the details.
+
 Open the ticket and read the comment. Then either fix the cause, or add a
 comment with guidance, and press **Resume**: the step that failed is tried
 again, and the steps already done are kept. Or drag the ticket away (back to

@@ -1601,7 +1601,10 @@ Per step:
   step reports `send_back` with what the app printed. A missing browser, an
   upload that fails, and exit codes 126 and 127 fail the run instead.
   `HARNESS_SCREENSHOT_CMD` (host only) replaces the browser with a command
-  that is given an address and a file name.
+  that is given an address and a file name. It runs in a process group of
+  its own with a limit of two minutes a page, or what the step has left if
+  that is less; one that does not finish in time, or cannot be started,
+  fails the step with a comment that says so.
 - Screenshots reach later steps like any attached image (`fetch_attachments`;
   the prompt says which pictures the harness took, and in which step).
 - A `test` step (`run_command`): the command runs with `sh -c` in the clone,
@@ -1659,6 +1662,18 @@ Per step:
   and Aider's last output, leaves the ticket In Progress at that step and
   exits with code 1. Starting again retries the same step; completed steps
   are kept.
+- Every failure of a step leaves that comment (`failed_on_ticket`), not only
+  the ones the harness has a message for. `run_step` catches whatever is
+  raised between checking out the branch and reporting the step, except a
+  configuration problem and an unreachable board. An error nobody foresaw (a
+  fault of the harness itself, a file it cannot write, output of a tool in a
+  form it does not know) is reported as such with its type and text, its
+  traceback goes to the log of the run, and the run ends like any failed
+  step, with exit code 1. The same holds when the board does not take the
+  step's report (anything but 200 and 409) and when the hand-over for review
+  fails. A planning run reports such an error as the plan's error.
+- What git prints is decoded with `errors="replace"` (`git`): a diff shows
+  the bytes of the files, which need not be UTF-8.
 - After the last step: the summary says whether the ticket was sent back on
   the way and, if `pipeline_unresolved` is set, carries a warning that not
   every step was satisfied. It names the branch, its commits and changed
