@@ -2945,6 +2945,123 @@ test('the supervisor does one thing at a time: a tick that comes due during anot
   assert.equal((await harness.tick()).held, true, 'and the next tick runs as usual');
 });
 
+test('a harness container that hangs is stopped from outside after three time limits and ten minutes, and its ticket is put on hold', async (t) => {
+  const MINUTE = 60_000;
+  // One container at a time, as by default.
+  const launcher = fakeLauncher();
+  const told = [];
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock, notifier: async (url, payload) => told.push(payload.message) });
+  await human('PATCH', '/api/harness/config', { timeout_minutes: 20, notify_url: 'http://127.0.0.1:9/hook' });
+  const after = (minutes) => {
+    clock += minutes * MINUTE;
+    return harness.tick();
+  };
+  const stops = () => launcher.calls.filter((call) => call === 'stop').length;
+  const id = await itemIn('To Do', { title: 'Hangs' });
+  const other = await itemIn('To Do', { title: 'Waits its turn' });
+  await after(1);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+
+  // The script in the container hangs: it reports nothing and does not end. 3 x 20 + 10 minutes are allowed.
+  let view = await after(69);
+  assert.deepEqual([view.state, stops(), db.getItem(id).hold_reason], ['running', 0, null], 'within the time, it is left alone');
+  view = await after(2);
+  assert.equal(stops(), 1, 'beyond it, the container is stopped through the launcher');
+  const reason = 'The harness container for its step 1 (Plan) was still running after 70 minutes, although a step has 20: it hung.';
+  const held = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual([held.status, held.claimed_by, held.hold_kind, held.hold_reason], ['In Progress', 'aider', 'timeout', reason]);
+  assert.deepEqual([held.comments.at(-1).author, /^\*\*On hold: the harness container for step 1 \(Plan\) did not come to an end\*\*\n\nIt was still running after 70 minutes\. The time limit of a step is 20 minutes \(in the harness settings\), and no working step takes 3 times that\. The container was stopped\. .* Press \*\*Resume\*\* in the ticket to have the step run again\.$/.test(held.comments.at(-1).body)], ['BotTheBuilder', true]);
+  assert.deepEqual(held.runs.map((run) => [run.outcome, run.exit_code, run.has_log]), [['stopped', 143, true]], 'the run is recorded, with what the container printed');
+  assert.deepEqual(told, [`Ticket #${id} is on hold. ${reason}`], 'and the human is told');
+  // It was the harness that stopped it, for a reason that is dealt with: the others go on.
+  assert.deepEqual([view.held, view.holds.map((entry) => [entry.id, entry.kind])], [false, [[id, 'timeout']]]);
+  view = await after(1);
+  assert.deepEqual([view.state, launcher.starts.at(-1).env.HARNESS_TICKET], ['running', String(other)]);
+  await agent('POST', `/items/${other}/claim`, { agent: 'aider' });
+  await human('POST', `/api/items/${other}/move`, { status: 'Done' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  // Resumed, the step is run again, with the full time once more.
+  assert.equal((await human('POST', `/api/items/${id}/resume`)).status, 200);
+  view = await after(1);
+  assert.deepEqual([view.state, launcher.starts.at(-1).env.HARNESS_TICKET, stops()], ['running', String(id), 1]);
+  view = await after(60);
+  assert.equal(stops(), 1);
+  await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await after(1);
+
+  // A container that hangs before it has taken its ticket: the ticket stays in To Do, and no second container is
+  // sent after the first by itself.
+  const untaken = await itemIn('To Do', { title: 'Never taken' });
+  await after(1);
+  const startsBefore = launcher.starts.length;
+  assert.equal(launcher.starts.at(-1).env.HARNESS_TICKET, String(untaken));
+  view = await after(71);
+  assert.equal(stops(), 2);
+  assert.deepEqual([view.state, view.detail], ['needs_config', `The harness container for ticket #${untaken} was still running after 70 minutes without having taken the ticket, and was stopped. Check the Log, then press Start to try again.`]);
+  assert.deepEqual([db.getItem(untaken).status, db.listRuns(untaken).map((run) => run.outcome)], ['To Do', ['stopped']]);
+  await after(5);
+  await after(5);
+  assert.equal(launcher.starts.length, startsBefore);
+  assert.equal((await human('POST', '/api/harness/start')).status, 200, 'Start tries again');
+  assert.equal(launcher.starts.length, startsBefore + 1);
+  await human('POST', `/api/items/${untaken}/move`, { status: 'Backlog' });
+  launcher.state = { state: 'exited', exit_code: 0 };
+  await after(1);
+
+  // A planning run that hangs fails its plan, with the reason.
+  const plan = (await human('POST', '/api/plans', { goal: 'Export the board', project: 'alpha' })).data;
+  await after(1);
+  assert.equal(db.getPlan(plan.id).status, 'running');
+  await after(69);
+  assert.equal(db.getPlan(plan.id).status, 'running');
+  view = await after(2);
+  assert.deepEqual([db.getPlan(plan.id).status, db.getPlan(plan.id).error, stops()], ['failed', 'The planning run was still going after 70 minutes, although the time limit is 20 minutes: it hung, and was stopped. Press "Try Again" to have the tickets written again.', 3]);
+  assert.equal(view.held, false);
+});
+
+test('with several containers at work, one that hangs has its ticket put on hold at once and is stopped when the others are through', async (t) => {
+  const MINUTE = 60_000;
+  // The launcher stops all its containers at once, so a stop while another ticket is being worked on would end that work too.
+  const launcher = parallelLauncher(2);
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock });
+  await human('PATCH', '/api/harness/config', { timeout_minutes: 20, max_parallel: 2 });
+  const after = (minutes) => {
+    clock += minutes * MINUTE;
+    return harness.tick();
+  };
+  const hangs = await itemIn('To Do', { title: 'Hangs' });
+  await after(1);
+  await agent('POST', `/items/${hangs}/claim`, { agent: 'aider' });
+  const works = await itemIn('To Do', { title: 'Still within its time' });
+  await after(50);
+  await agent('POST', `/items/${works}/claim`, { agent: 'aider' });
+  assert.deepEqual(launcher.slots.map((slot) => [slot.state, slot.ticket]), [['running', hangs], ['running', works]]);
+
+  let view = await after(21); // 71 minutes for the first, 21 for the second
+  assert.deepEqual(launcher.calls, [], 'nothing is stopped while a container is at work that is within its time');
+  const item = (await human('GET', `/api/items/${hangs}`)).data;
+  assert.equal(item.hold_kind, 'timeout', 'but the ticket is on hold already, and says why');
+  assert.match(item.comments.at(-1).body, /Other harness containers are at work, and the launcher can only stop all of them at once, so this one is stopped as soon as they are through\./);
+  assert.deepEqual([item.runs.map((run) => run.outcome), view.workers.map((entry) => entry.id)], [[null], [works]]);
+  await after(5);
+  assert.equal((await human('GET', `/api/items/${hangs}`)).data.comments.filter((comment) => /^\*\*On hold/.test(comment.body)).length, 1, 'said once');
+  assert.deepEqual(launcher.calls, []);
+
+  // The other container comes to its end: now stopping hits only the one that hangs.
+  await agent('POST', `/items/${works}/step`, { step: 0, output: 'Planned.' });
+  launcher.exit(1);
+  view = await after(1);
+  assert.deepEqual(launcher.calls, ['stop']);
+  assert.deepEqual(db.listRuns(hangs).map((run) => [run.outcome, run.exit_code]), [['stopped', 143]]);
+  assert.deepEqual(db.listRuns(works).map((run) => run.outcome).slice(0, 1), ['done'], 'the run that was within its time ended by itself, as done');
+  assert.equal(view.held, false, 'and the harness goes on');
+  view = await after(1);
+  assert.deepEqual([view.state, launcher.starts.at(-1).env.HARNESS_TICKET], ['running', String(works)], 'with the next step of the other ticket');
+});
+
 test('without a launcher the harness is reported as not configured', async (t) => {
   const { human, itemIn, harness } = await start(t);
   await itemIn('To Do');

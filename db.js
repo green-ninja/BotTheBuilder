@@ -947,7 +947,7 @@ export function openDb(path = './data.db') {
   /**
    * Puts an In Progress item on hold: the harness sets it aside and works on
    * other items until the human resumes it. `kind` says what kind of reason
-   * it is ('budget', 'failed', 'stalled' or 'folder'), `reason` is the sentence shown to the human, and
+   * it is ('budget', 'failed', 'stalled', 'folder' or 'timeout'), `reason` is the sentence shown to the human, and
    * `comment`, if given, is posted on the item by `author`. One conditional
    * UPDATE; false if the item is not In Progress or is on hold already.
    */

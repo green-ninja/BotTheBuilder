@@ -49,6 +49,11 @@ const MAX_RETRY_LIMIT = RETRY_DELAYS_MS.length;
 const TRANSIENT_EXIT = 3; // the exit code with which harness.py says "this may pass"
 const CONFIG_EXIT = 2; // and "the setup is wrong", which no other ticket would survive either
 const BREAKER_RUNS = 3; // this many failed runs in a row stop everything: something is wrong beyond one ticket
+// A harness container that is still up after this many time limits, and this much more, is taken to hang.
+// harness.py ends each call of a coding tool or a command after one time limit, and a step may need a few calls
+// (a long diff is read in parts, a summary is written first), so no working step comes near it.
+const WATCHDOG_LIMITS = 3;
+const WATCHDOG_GRACE_MS = 10 * 60_000;
 // What the human can be told about through the notification address.
 export const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 const NOTIFY_TIMEOUT_MS = 5000;
@@ -1737,6 +1742,61 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   }
 
   /**
+   * The time limit of a step is kept by harness.py, inside the container. If
+   * that script itself hangs (or the container does before the script gets
+   * anywhere), nothing in there ends it: the slot would stay "running" and
+   * the ticket In Progress for ever, with no word to the human. So a
+   * container that has been up far longer than a step can take (see
+   * WATCHDOG_LIMITS) is dealt with from outside: its ticket is put on hold
+   * with the reason, and the container is stopped.
+   *
+   * The launcher can only stop all containers at once. So the stop waits
+   * until every container that is up is one that hangs; until then the hung
+   * one keeps its slot, and its ticket is on hold already.
+   */
+  async function watchdog() {
+    if (!reachable()) return;
+    const minutes = loadConfig().timeout_minutes;
+    const allowed = minutes * 60_000 * WATCHDOG_LIMITS + WATCHDOG_GRACE_MS;
+    const waited = Math.round(allowed / 60_000);
+    const hangs = (work) => {
+      const slot = slots().find((entry) => entry.slot === work.slot);
+      return Boolean(slot) && active(slot) && now() - Date.parse(work.started_at) > allowed;
+    };
+    const runs = db.openRuns().filter(hangs);
+    const plans = db.runningPlans().filter(hangs);
+    if (runs.length + plans.length === 0) return;
+    const hung = new Set([...runs, ...plans].map((work) => work.slot));
+    const stopping = slots().filter(active).every((slot) => hung.has(slot.slot));
+    for (const run of runs) {
+      const item = db.getItem(run.item_id);
+      const step = `step ${run.step + 1}${run.step_name ? ` (${run.step_name})` : ''}`;
+      const reason = `The harness container for its ${step} was still running after ${waited} minutes, although a step has ${minutes}: it hung.`;
+      const comment =
+        `**On hold: the harness container for ${step} did not come to an end**\n\n` +
+        `It was still running after ${waited} minutes. The time limit of a step is ${minutes} minutes (in the harness settings), and no working step takes ${WATCHDOG_LIMITS} times that. ` +
+        `${stopping ? 'The container was stopped.' : 'Other harness containers are at work, and the launcher can only stop all of them at once, so this one is stopped as soon as they are through.'} ` +
+        'The log of the run, under Runs, may show where it hung. Press **Resume** in the ticket to have the step run again.';
+      // Only a ticket that is In Progress can be put on hold; one whose container never took it stays in To Do (see below).
+      if (item && db.holdItem(item.id, 'timeout', reason, { comment })) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
+    }
+    if (!stopping) return;
+    try {
+      last = await launcher.stop();
+    } catch {
+      return; // the next tick tries again
+    }
+    for (const plan of plans) db.finishPlan(plan.id, { error: `The planning run was still going after ${waited} minutes, although the time limit is ${minutes} minutes: it hung, and was stopped. Press "Try Again" to have the tickets written again.` });
+    await recordRuns(); // as stopped, with what the containers printed
+    // These containers were stopped by the harness itself, for a reason that has been dealt with: they hold up nothing.
+    for (const slot of slots()) if (hung.has(slot.slot) && failed(slot)) acknowledged.set(slot.slot, signature(slot));
+    // A container that hung before it had taken its ticket leaves that ticket in To Do. Starting another one for
+    // it would most likely hang in the same place, so that is for the human to decide.
+    const untaken = runs.map((run) => db.getItem(run.item_id)).find((item) => item?.status === 'To Do');
+    if (untaken) stalled = `The harness container for ticket #${untaken.id} was still running after ${waited} minutes without having taken the ticket, and was stopped. Check the Log, then press Start to try again.`;
+  }
+
+  /**
    * Starts a harness container for one ticket, in that ticket's project folder, in the slot given. `step` names the
    * step it is to do where the ticket is on several at once (HARNESS_STEP); otherwise the harness finds it itself.
    */
@@ -1836,6 +1896,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     await checkFolders();
     await recordRuns();
     holdStranded();
+    await watchdog();
     await recordPlans();
     await syncPulls();
     await checkLlm();

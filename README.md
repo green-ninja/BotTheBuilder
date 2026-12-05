@@ -793,6 +793,7 @@ when something goes wrong:
 | --- | --- |
 | A step failed for the ticket's own reasons | Comments on the ticket, puts it on hold, goes on with other tickets. **Resume** in the ticket tries the step again |
 | A run ended without an error but did not complete its step | The same: the ticket is on hold, the others go on |
+| A harness container hangs: it is still running after three times the time limit per step plus ten minutes | Stops the container and puts the ticket on hold, with the reason; the others go on. With several containers at work, the ticket is put on hold at once and the container is stopped when the others are through |
 | The model provider had trouble (too many requests, overloaded, no connection, a 5xx answer) | Waits and tries the step again by itself: after 1 minute, then 5, 15, 30 and 60, as often as **Settings** (pane "Notifications") allows (default 2). Nothing else is started during the wait, since the provider is the same for every ticket. **Start** tries at once. When the tries are used up, the ticket is put on hold |
 | A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
 | The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
@@ -998,7 +999,7 @@ database and apply to work that starts from then on.
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
-| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60. A container that is still running after three times this plus ten minutes is stopped from outside, and its ticket put on hold |
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send failed checks back to the agent | With pull requests: failing checks reject the ticket by themselves. Off by default |

@@ -120,7 +120,7 @@ new database.
 | `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
-| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`, `failed`, `stalled` or `folder`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
+| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`, `failed`, `stalled`, `folder` or `timeout`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
 | `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
 | `pull` | TEXT | nullable | The pull request the item's work was published as: a JSON object `{number, url, repo, state, ci, note, commit, review, rejected}`; see "Pull requests and issues on GitHub" |
 | `github_issue` | INTEGER | nullable | The number of the GitHub issue the item was imported from |
@@ -1042,6 +1042,22 @@ and decides whether to start a container, and for which ticket.
   ended): see "Failures, retries and notifications". In short, a failure of a
   ticket the harness holds puts that ticket on hold or schedules a retry, and
   its container is then no reason to hold anything (`acknowledged`).
+- Watchdog (`watchdog`, each tick): the time limit of a step is kept by
+  `harness.py` inside the container, which ends a call of the coding tool
+  or a command that takes too long. If the script itself hangs, nothing in
+  there ends it. So a run or a planning run whose container is still up
+  after `WATCHDOG_LIMITS` (3) times `timeout_minutes` plus 10 minutes (a
+  step can take several calls) is dealt with from outside: the item is put
+  on hold (`hold_kind` `timeout`) with a comment and a notification, the
+  container is stopped through the launcher, the run is recorded as
+  `stopped` with its output, and its slot holds up nothing (`acknowledged`).
+  A plan is failed with the reason. If the container had not taken its
+  ticket yet, the ticket stays in To Do and the state becomes
+  `needs_config` until Start, so that no second container is sent after
+  the first. The launcher's `POST /stop` stops all containers, so the stop
+  waits until every container that is up is one that hangs; the item is on
+  hold from the first moment. The limit is the setting as it is now, not as
+  it was when the run started.
 - Hold of everything (`held`): while a harness container has `exited` with a
   non-zero code that was not settled on a ticket (a configuration problem,
   exit code 2; a manual stop; a failure before the ticket was claimed), or
