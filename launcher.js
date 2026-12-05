@@ -146,6 +146,14 @@ git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit 
  * moved and the working tree is left alone. The last line printed is
  * "RESULT: merged <branch> into <base>" or "RESULT: nothing".
  *
+ * The script is not alone in the repository: the human commits there, and
+ * harness containers push ticket branches. So it notes at the start which
+ * commits the base branch and the ticket's branch stand at, works with those
+ * two, and moves the base branch only if it still stands where it stood
+ * (\`git update-ref\` with the old value); a commit that arrived on it
+ * meanwhile would otherwise be dropped from the branch without a word. The
+ * ticket's branch is removed afterwards only if it still is what was merged.
+ *
  * Exit codes: 0 = merged or nothing to merge; 6 = the branch conflicts with
  * the base branch (the last line names the files); 3 and 5 = it could not be
  * merged for another reason (3 also: the ticket has two branches). In every
@@ -156,11 +164,13 @@ ${NO_HOOKS}
 cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
 ${FIND_BASE}
-if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
+if ! old=$(git rev-parse --verify --quiet "refs/heads/$base^{commit}"); then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
 ${FIND_BRANCH}
+tip=$(git rev-parse --verify "refs/heads/$branch^{commit}")
 name=$(git config user.name || echo "BotTheBuilder")
 email=$(git config user.email || echo "botthebuilder@localhost")
-if git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$base"; then
+moved() { echo "The base branch $base was changed by something else while the merge was being made (see above). The merge changed nothing; try again."; exit 5; }
+if git merge-base --is-ancestor "$tip" "$old"; then
   : # everything on the ticket's branch is already in the base branch
 elif [ "$(git symbolic-ref --quiet --short HEAD || true)" = "$base" ]; then
   if ! git -c user.name="$name" -c user.email="$email" merge --quiet --no-edit "$branch" 2>&1; then
@@ -170,20 +180,20 @@ elif [ "$(git symbolic-ref --quiet --short HEAD || true)" = "$base" ]; then
     echo "The branch $branch could not be merged into $base (see above). Nothing was changed."
     exit 5
   fi
-elif git merge-base --is-ancestor "refs/heads/$base" "refs/heads/$branch"; then
-  git update-ref "refs/heads/$base" "$(git rev-parse "refs/heads/$branch")"
+elif git merge-base --is-ancestor "$old" "$tip"; then
+  git update-ref "refs/heads/$base" "$tip" "$old" || moved
 else
-  if ! tree=$(git merge-tree --write-tree --name-only "refs/heads/$base" "refs/heads/$branch" 2>/dev/null); then
+  if ! tree=$(git merge-tree --write-tree --name-only "$old" "$tip" 2>/dev/null); then
     # On a conflict the output is the tree, then the conflicting files, then an empty line and messages.
     conflicted=$(printf '%s\\n' "$tree" | sed -n '2,/^$/p' | tr '\\n' ' ' | sed 's/ *$//')
     if [ -n "$conflicted" ]; then echo "The branch $branch conflicts with $base in: $conflicted. Nothing was changed."; exit 6; fi
     echo "The branch $branch could not be merged into $base. Nothing was changed."
     exit 5
   fi
-  commit=$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git commit-tree "$tree" -p "refs/heads/$base" -p "refs/heads/$branch" -m "Merge branch '$branch' into $base")
-  git update-ref "refs/heads/$base" "$commit"
+  commit=$(GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git commit-tree "$tree" -p "$old" -p "$tip" -m "Merge branch '$branch' into $base")
+  git update-ref "refs/heads/$base" "$commit" "$old" || moved
 fi
-git branch -D "$branch" >/dev/null 2>&1 || true
+if [ "$(git rev-parse --verify --quiet "refs/heads/$branch")" = "$tip" ]; then git branch -D "$branch" >/dev/null 2>&1 || true; fi
 echo "RESULT: merged $branch into $base"
 `;
 

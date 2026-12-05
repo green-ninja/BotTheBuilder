@@ -3604,6 +3604,64 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   r = makeRepo();
   r.git('branch', 'botthebuilder/7', 'main');
   assert.match(lastLine(merge(r.repo)), /^Ticket #7 has more than one branch in the repository \(botthebuilder\/7 botthebuilder\/7-feature\)/);
+
+  // 14. The script is not alone in the repository. Here a stand-in in front of git lets something else happen at
+  // a chosen moment: just before the git command named in RACE_AT runs, the commands in RACE_DO are carried out.
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+  const shim = join(root, 'shim');
+  mkdirSync(shim);
+  writeFileSync(join(shim, 'git'), `#!/bin/sh
+if [ -n "$RACE_AT" ] && [ ! -e "$RACE_ONCE" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "$RACE_AT" ]; then
+      : > "$RACE_ONCE"
+      (cd "$REPO_DIR" && eval "$RACE_DO") >/dev/null 2>&1
+      break
+    fi
+  done
+fi
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
+  let races = 0;
+  const racing = (repo, at, what) => spawnSync('sh', ['-euc', MERGE_SCRIPT], { env: { ...env, PATH: `${shim}:${env.PATH}`, REPO_DIR: repo, TICKET_ID: '7', WORK_BASE: 'main', RACE_AT: at, RACE_DO: what, RACE_ONCE: join(root, `raced-${++races}`) }, encoding: 'utf8' });
+  /** makeRepo, with the human on another branch (so that main is moved behind the scenes) and a commit of theirs waiting on "theirs". */
+  const withTheirs = (diverged) => {
+    const made = makeRepo();
+    if (diverged) {
+      writeFileSync(join(made.repo, 'other.txt'), 'human work\n');
+      made.git('add', '-A');
+      made.git('commit', '--quiet', '-m', 'human: other work');
+    }
+    made.git('checkout', '--quiet', '-b', 'theirs');
+    writeFileSync(join(made.repo, 'theirs.txt'), 'pushed in the meantime\n');
+    made.git('add', '-A');
+    made.git('commit', '--quiet', '-m', 'human: arrives while the merge is made');
+    return made;
+  };
+  // The base branch gets a commit from elsewhere between the moment the merge looks at it and the moment it would
+  // move it. Moving it all the same would drop that commit from the branch. The merge gives way instead.
+  for (const [diverged, at] of [[false, 'update-ref'], [true, 'commit-tree'], [true, 'update-ref']]) {
+    r = withTheirs(diverged);
+    run = racing(r.repo, at, `"${realGit}" update-ref refs/heads/main refs/heads/theirs`);
+    assert.equal(run.status, 5, `${at}: ${run.stdout}${run.stderr}`);
+    assert.equal(lastLine(run), 'The base branch main was changed by something else while the merge was being made (see above). The merge changed nothing; try again.');
+    assert.equal(r.git('rev-parse', 'main'), r.git('rev-parse', 'theirs'), 'what arrived meanwhile is still on the base branch');
+    assert.equal(r.git('branch', '--list', 'botthebuilder/7-feature').trim(), 'botthebuilder/7-feature', 'and the ticket\'s branch is still there to be merged');
+    run = merge(r.repo, 7, 'main');
+    assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main', 'tried again, it is merged');
+    assert.equal(r.git('ls-tree', '-r', '--name-only', 'main').includes('theirs.txt'), true);
+  }
+  // The ticket's branch gets a commit while the merge is made (a harness delivered one more). What was there at
+  // the start is merged; the branch is not removed, because not everything on it is in the base branch.
+  r = withTheirs(false);
+  r.git('checkout', '--quiet', '-b', 'later', 'botthebuilder/7-feature');
+  writeFileSync(join(r.repo, 'later.txt'), 'one more commit\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'feat: one more');
+  const merged = r.git('rev-parse', 'botthebuilder/7-feature');
+  run = racing(r.repo, 'update-ref', `"${realGit}" update-ref refs/heads/botthebuilder/7-feature refs/heads/later`);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual([lastLine(run), r.git('rev-parse', 'main'), r.git('rev-parse', 'botthebuilder/7-feature')], ['RESULT: merged botthebuilder/7-feature into main', merged, r.git('rev-parse', 'later')]);
 });
 
 // --- Changes of a ticket (the diff) -------------------------------------------------

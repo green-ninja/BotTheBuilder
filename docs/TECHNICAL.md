@@ -1338,6 +1338,14 @@ the ticket delivers it.
     with `git update-ref`, or, if it has diverged, a merge commit is built
     with `git merge-tree --write-tree` and `git commit-tree`. A conflict is a
     refusal.
+  - The script notes at its start which commits the base branch and the
+    ticket's branch stand at, and works with those two. The base branch is
+    moved with `git update-ref <ref> <new> <old>`, which git carries out only
+    if the branch still stands at `<old>`. If a commit arrived on it
+    meanwhile (the human committed, a pull was made), the merge is refused
+    with exit code 5 and "The base branch ... was changed by something else
+    while the merge was being made", instead of the branch being set to a
+    commit that does not contain what arrived. Asking again merges.
   - A conflict has its own exit code, 6, and the last line names the
     conflicting files. `mergeTicket` marks the refusal (`conflict` on the
     `Refused` error and in the launcher's HTTP answer), and the server passes
@@ -1346,7 +1354,9 @@ the ticket delivers it.
     to To Do with the message as the comment and `restart_step` set to the
     first code step). Every other refusal stays a plain message.
   - After a merge the ticket's branch is deleted (it is fully contained in the
-    base branch); if it is the branch checked out, it stays.
+    base branch); if it is the branch checked out, it stays. So it does if a
+    harness delivered another commit to it while the merge was made: only a
+    branch that still is what was merged is removed.
   - No hook of the repository is run, by the merge or by anything else in
     the script, and the file-system monitor its configuration can name is
     not started: the script begins by setting `core.hooksPath=/dev/null` and
