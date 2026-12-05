@@ -3,11 +3,21 @@
 // It holds no tests. `node --test` runs it all the same, as it does every .js file under test/, and counts it as
 // one more entry that passed.
 import { spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../db.js';
 import { createApp, createHarnessControl } from '../server.js';
 
 export const ROOT = join(import.meta.dirname, '..');
+
+/**
+ * The script of the page as one text: `public/app.js` and every module under `public/app/`. For the tests that
+ * look for a piece of the page's code, whichever of these files it is in.
+ */
+export function pageScript() {
+  const modules = readdirSync(join(ROOT, 'public', 'app')).sort().map((name) => join('app', name));
+  return ['app.js', ...modules].map((file) => readFileSync(join(ROOT, 'public', file), 'utf8')).join('\n');
+}
 export const TOKEN = 'test-token';
 // Some tests run real tools; they are skipped where those are not installed.
 export const python = ['python3', 'python'].find((name) => spawnSync(name, ['--version']).status === 0);

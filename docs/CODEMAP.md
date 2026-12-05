@@ -304,6 +304,22 @@ browser (public/app.js refreshHarness)
 ├── package-lock.json
 ├── package.json
 ├── public/
+│   ├── app/
+│   │   ├── board.js
+│   │   ├── changes.js
+│   │   ├── csv-import.js
+│   │   ├── dom.js
+│   │   ├── format.js
+│   │   ├── harness.js
+│   │   ├── inspector.js
+│   │   ├── keys.js
+│   │   ├── lists.js
+│   │   ├── log.js
+│   │   ├── menus.js
+│   │   ├── pipeline-editor.js
+│   │   ├── projects.js
+│   │   ├── settings.js
+│   │   └── state.js
 │   ├── app.js
 │   ├── diff.js
 │   ├── digest.js
@@ -367,7 +383,22 @@ browser (public/app.js refreshHarness)
 | `harness_lib/tools.py` | - | `aider_command`, `run_aider`, `__init__`, `show`, `claude_command`, `run_claude`, `run_custom`, `step_tool`, `ask_model` |
 | `harness.py` | - | - |
 | `launcher.js` | `containerName`, `CREATE_REPO_SCRIPT`, `MERGE_SCRIPT`, `DIFF_SCRIPT`, `PUSH_SCRIPT`, `readConfig`, `forwardedEnv`, `Refused`, `callerEnv`, `cacheVolume`, `memoryLimit`, `cpuLimit`, `harnessSpec`, `repoInitSpec`, `mergeSpec`, `diffSpec`, `pushSpec`, `dockerClient`, `harnessModules`, `tarWithFile`, `tarWithFiles`, `demuxLogs`, `createLauncher` | `isForwardable`, `request`, `parseJson`, `dockerMessage`, `header`, `assertSlot`, `listRepos`, `selfInfo`, `hostProjectsDir`, `repos`, `createRepo`, `helperImage`, `runHelper`, `mergeTicket`, `diffTicket`, `pushTicket`, `resolveRepo`, `slotStatus`, `status`, `pullImage`, `launch`, `start`, `stop`, `logs`, `readBody`, `handle` |
-| `public/app.js` | - | `el`, `api`, `icon`, `toast`, `confirmAlert`, `askText`, `formatTime`, `initials`, `assigneeChip`, `assigneeRole`, `renderMarkdown`, `docsChecklist`, `buildBoard`, `card`, `renderBoard`, `doneTickets`, `archiveDone`, `renderBoardTitle`, `renderScope`, `applyFilters`, `clearFilters`, `clearDropMarker`, `dropIndex`, `onDragOver`, `onDrop`, `requestMove`, `offerConflictFix`, `ask`, `fieldValues`, `parseTicketNumbers`, `markSelected`, `panelUnsaved`, `mayLeaveTicket`, `leavePanel`, `closePanel`, `showPanel`, `showPanelTab`, `openNewItem`, `openItem`, `renderPanel`, `describeActivity`, `formatSize`, `preview`, `attachmentRow`, `renderPendingFiles`, `uploadFile`, `addFiles`, `formatDuration`, `runTitle`, `formatTokens`, `formatCost`, `formatUsage`, `runBy`, `runRow`, `renderChanges`, `loadChanges`, `patchLine`, `noteRow`, `writeNote`, `showDiff`, `refreshPanel`, `openImport`, `submitImport`, `describeHarness`, `harnessNotice`, `harnessTrouble`, `rememberDismissed`, `dismissNotice`, `browserNotifications`, `renderHarness`, `refreshHarness`, `harnessAction`, `pipelineError`, `columnLabel`, `svg`, `modelsUsedWith`, `stepModelFields`, `formRow`, `stackRow`, `formGroup`, `blockDetail`, `renderPipelineFlow`, `drawPipelineArrows`, `renderPipelineInspector`, `renderPipelineStatus`, `renderPipeline`, `selectPipelineStep`, `addPipelineStep`, `movePipelineStep`, `loadPipelineEditor`, `openPipeline`, `mayDropPipelineChanges`, `closePipeline`, `savePipeline`, `showStats`, `describeLlm`, `settingsError`, `renderSettings`, `renderProjectSettings`, `showSettingsPane`, `openSettings`, `createProject`, `renderBrowserNotify`, `toggleBrowserNotify`, `saveSettings`, `selectingInLog`, `showLogText`, `stopLogRefresh`, `startLogRefresh`, `showRunLog`, `showHarnessLog`, `hasProjects`, `renderSidebar`, `setSidebar`, `projectOptions`, `askForKey`, `unlock`, `renderHarnessDependents`, `refreshProjects`, `loadComparison`, `createReplay`, `showLessons`, `submitLesson`, `proposedTicket`, `showPlans`, `submitPlan`, `showSuggestions`, `switchProject`, `refresh`, `hideFloating`, `showFloating`, `floatingStops`, `floatUnder`, `toggleArchived`, `deleteTicket`, `showCardMenu`, `showShortcuts`, `moveToCard`, `saveProjectSettings`, `setInspectorWidth` |
+| `public/app/board.js` | `STATUSES`, `board`, `moveDialog`, `moveForm`, `filterForm`, `buildBoard`, `renderBoard`, `archiveDone`, `renderBoardTitle`, `applyFilters`, `clearFilters`, `requestMove`, `offerConflictFix` | `card`, `doneTickets`, `renderScope`, `clearDropMarker`, `dropIndex`, `onDragOver`, `onDrop`, `ask` |
+| `public/app/changes.js` | `renderChanges`, `loadChanges`, `showDiff` | `patchLine`, `noteRow`, `writeNote` |
+| `public/app/csv-import.js` | `importDialog`, `importForm`, `openImport`, `submitImport` | - |
+| `public/app/dom.js` | `$`, `el`, `api`, `icon`, `toast`, `confirmAlert`, `askText`, `askForKey` | - |
+| `public/app/format.js` | `formatTime`, `assigneeChip`, `assigneeRole`, `renderMarkdown`, `docsChecklist`, `formatDuration`, `formatTokens`, `formatCost`, `formatUsage` | `initials` |
+| `public/app/harness.js` | `describeHarness`, `dismissNotice`, `BROWSER_NOTIFY_KEY`, `browserNotifications`, `refreshHarness`, `harnessAction`, `showStats` | `harnessNotice`, `harnessTrouble`, `rememberDismissed`, `renderHarness` |
+| `public/app/inspector.js` | `panel`, `itemForm`, `commentForm`, `docsChecked`, `parseTicketNumbers`, `panelUnsaved`, `mayLeaveTicket`, `leavePanel`, `closePanel`, `panelTabs`, `showPanelTab`, `openNewItem`, `openItem`, `uploadFile`, `addFiles`, `runTitle`, `refreshPanel`, `setInspectorWidth` | `fieldValues`, `markSelected`, `showPanel`, `renderPanel`, `describeActivity`, `formatSize`, `preview`, `attachmentRow`, `renderPendingFiles`, `runBy`, `runRow` |
+| `public/app/keys.js` | `showShortcuts`, `moveToCard`, `KEY_ACTIONS` | - |
+| `public/app/lists.js` | `loadComparison`, `createReplay`, `showLessons`, `submitLesson`, `showPlans`, `submitPlan`, `showSuggestions` | `proposedTicket` |
+| `public/app/log.js` | `stopLogRefresh`, `showRunLog`, `showHarnessLog` | `selectingInLog`, `showLogText`, `startLogRefresh` |
+| `public/app/menus.js` | `hideFloating`, `floatingStops`, `floatUnder`, `toggleArchived`, `deleteTicket`, `showCardMenu` | `showFloating` |
+| `public/app/pipeline-editor.js` | `TOOL_LABELS`, `pipelineView`, `pipelineError`, `draftSteps`, `pipelineChanged`, `drawPipelineArrows`, `selectPipelineStep`, `projectSettingsPath`, `loadPipelineEditor`, `openPipeline`, `mayDropPipelineChanges`, `closePipeline`, `savePipeline` | `columnLabel`, `svg`, `modelsUsedWith`, `stepModelFields`, `formRow`, `stackRow`, `formGroup`, `blockDetail`, `renderPipelineFlow`, `renderPipelineInspector`, `renderPipelineStatus`, `renderPipeline`, `addPipelineStep`, `movePipelineStep` |
+| `public/app/projects.js` | `hasProjects`, `narrowScreen`, `renderSidebar`, `setSidebar`, `projectOptions`, `unlock`, `renderHarnessDependents`, `createProject`, `refresh` | `refreshProjects`, `switchProject` |
+| `public/app/settings.js` | `settingsDialog`, `settingsForm`, `variableForm`, `NOTIFY_EVENTS`, `settingsTabs`, `showSettingsPane`, `openSettings`, `toggleBrowserNotify`, `saveSettings`, `saveProjectSettings` | `describeLlm`, `settingsError`, `renderSettings`, `renderProjectSettings`, `renderBrowserNotify` |
+| `public/app/state.js` | `state` | - |
+| `public/app.js` | - | - |
 | `public/diff.js` | `parsePatch` | - |
 | `public/digest.js` | `digestNote` | - |
 | `public/dismiss.js` | `outsideFrame`, `dismiss`, `closeOnOutsideClick` | - |
@@ -388,7 +419,7 @@ browser (public/app.js refreshHarness)
 | `test/docs.test.js` | - | - |
 | `test/harness-steps.test.js` | - | `claudeCommandModel`, `harnessEval`, `longTicketSetup` |
 | `test/harness.test.js` | - | `harnessSetup`, `boardFront` |
-| `test/helpers.js` | `ROOT`, `TOKEN`, `python`, `hasGit`, `GOOD_REVIEW`, `MEDIA`, `start`, `lockedBoard`, `fakeLauncher`, `runFinished`, `parallelLauncher`, `SHAPED` | `call`, `itemIn` |
+| `test/helpers.js` | `ROOT`, `pageScript`, `TOKEN`, `python`, `hasGit`, `GOOD_REVIEW`, `MEDIA`, `start`, `lockedBoard`, `fakeLauncher`, `runFinished`, `parallelLauncher`, `SHAPED` | `call`, `itemIn` |
 | `test/items.test.js` | - | - |
 | `test/launcher-scripts.test.js` | - | - |
 | `test/launcher.test.js` | - | `fakeDocker`, `settled` |
