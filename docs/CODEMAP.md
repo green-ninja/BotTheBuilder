@@ -294,7 +294,22 @@ browser (public/app.js refreshHarness)
 │   └── ui-smoke.mjs
 ├── server.js
 └── test/
-    └── server.test.js
+    ├── agent.test.js
+    ├── database.test.js
+    ├── delivery.test.js
+    ├── docs.test.js
+    ├── harness-steps.test.js
+    ├── harness.test.js
+    ├── helpers.js
+    ├── items.test.js
+    ├── launcher-scripts.test.js
+    ├── launcher.test.js
+    ├── lessons.test.js
+    ├── page.test.js
+    ├── pipeline.test.js
+    ├── security.test.js
+    ├── settings.test.js
+    └── supervisor.test.js
 ```
 
 ### Symbols
@@ -319,6 +334,21 @@ browser (public/app.js refreshHarness)
 | `public/sidebar.js` | `SIDEBAR`, `projectInitials`, `nameHue`, `projectEntries`, `INSPECTOR`, `inspectorWidth`, `storedInspectorWidth`, `storedLayout`, `draggedLayout`, `keyedLayout` | - |
 | `scripts/codemap.js` | - | `walk`, `renderTree`, `flatten`, `unique`, `exportedNames`, `functionNames`, `pythonFunctionNames`, `generate`, `main` |
 | `server.js` | `NOTIFY_EVENTS`, `AGENT_TRANSITIONS`, `checkTransition`, `resolveToken`, `resolveBoardKey`, `cookieValue`, `unlockLink`, `reviewPayload`, `sniffMedia`, `parseCsv`, `importRows`, `notesText`, `planTickets`, `withoutTickets`, `TOOLS`, `DEFAULT_PIPELINE`, `DEFAULT_MAX_RETURNS`, `validateMaxReturns`, `validateGeneralPrompt`, `validateQuestions`, `validatePipeline`, `startStep`, `loadProjectSettings`, `loadPipeline`, `runStats`, `launcherClient`, `detectLlm`, `imageEnv`, `llmEnv`, `mergeHarnessConfig`, `overBudget`, `githubClient`, `postNotification`, `harnessEnv`, `createHarnessControl`, `createApp`, `sendBackTarget` | `assertTransition`, `assertNotArchived`, `assertNotWaiting`, `sha256`, `bearerOf`, `bodyOf`, `requiredText`, `optionalText`, `optionalIndex`, `itemFields`, `agentName`, `archivedFilter`, `statusFilter`, `attachmentName`, `detectDelimiter`, `endRecord`, `saveProjectSettings`, `call`, `llmBase`, `request`, `singleLine`, `pullBody`, `inTurn`, `breaker`, `focus`, `queue`, `stageSteps`, `freeSlots`, `assignments`, `loadConfig`, `configFor`, `sharedProjectSettings`, `checkLlm`, `homeless`, `cooling`, `dayBudget`, `checkTicketBudget`, `notify`, `testNotification`, `settle`, `budgetView`, `workerView`, `view`, `assertConfigured`, `refresh`, `checkFolders`, `holdStranded`, `settled`, `openRun`, `runOutcome`, `recordRuns`, `watchdog`, `launch`, `launchPlan`, `recordPlans`, `launchAll`, `tick`, `tickNow`, `start`, `startNow`, `stop`, `logs`, `setAutoStart`, `available`, `getConfig`, `projects`, `assertProject`, `setConfig`, `createRepo`, `hub`, `publish`, `publishLater`, `mergePull`, `sendBack`, `syncPull`, `syncPulls`, `importIssues`, `deliver`, `changes`, `mergeWork`, `existingItem`, `existingProject`, `assertBlockers`, `projectFor`, `sendAttachment`, `pendingSuggestion`, `existingLesson`, `assertRoomForLesson`, `existingPlan` |
-| `test/server.test.js` | - | `start`, `call`, `itemIn`, `lockedBoard`, `claudeCommandModel`, `fakeLauncher`, `runFinished`, `slowLauncher`, `parallelLauncher`, `fakeDocker`, `settled`, `fakeGitHub`, `fakeLlmServer`, `harnessSetup`, `boardFront`, `harnessEval`, `longTicketSetup` |
+| `test/agent.test.js` | - | - |
+| `test/database.test.js` | - | - |
+| `test/delivery.test.js` | - | `fakeGitHub` |
+| `test/docs.test.js` | - | - |
+| `test/harness-steps.test.js` | - | `claudeCommandModel`, `harnessEval`, `longTicketSetup` |
+| `test/harness.test.js` | - | `harnessSetup`, `boardFront` |
+| `test/helpers.js` | `ROOT`, `TOKEN`, `python`, `hasGit`, `GOOD_REVIEW`, `MEDIA`, `start`, `lockedBoard`, `fakeLauncher`, `runFinished`, `parallelLauncher`, `SHAPED` | `call`, `itemIn` |
+| `test/items.test.js` | - | - |
+| `test/launcher-scripts.test.js` | - | - |
+| `test/launcher.test.js` | - | `fakeDocker`, `settled` |
+| `test/lessons.test.js` | - | - |
+| `test/page.test.js` | - | - |
+| `test/pipeline.test.js` | - | - |
+| `test/security.test.js` | - | - |
+| `test/settings.test.js` | - | `fakeLlmServer` |
+| `test/supervisor.test.js` | - | `slowLauncher` |
 
 <!-- codemap:end -->
