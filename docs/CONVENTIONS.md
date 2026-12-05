@@ -131,9 +131,12 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
 - State changes that depend on the current state use a conditional `UPDATE`
   and check the changed-row count (see `claimItem`).
 - A schema change must also upgrade existing databases. Change `SCHEMA` for
-  new databases, add a step to `migrate` in `db.js` that checks the real
-  schema and is safe to run repeatedly, and extend the upgrade test in
-  `test/server.test.js`. Never require the human to delete their data.
+  new databases; for a new column add a line to `ADDED_COLUMNS` in `db.js`,
+  for anything else a step in `upgradeSteps` that checks the real schema and
+  is safe to run repeatedly; raise `SCHEMA_VERSION`; and extend the upgrade
+  test in `test/server.test.js`. The whole upgrade runs in one transaction,
+  after a copy of the database file was written beside it. Never require the
+  human to delete their data.
 - Validate every request body field. Answer with `{"error": "..."}` and the
   status codes described in `docs/TECHNICAL.md`: 400, 401, 404, 409 (workflow),
   422 (invalid field).

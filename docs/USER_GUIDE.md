@@ -66,7 +66,8 @@ contrast or less motion, the board follows.
   follow-up tickets for the project on screen (see "Follow-up tickets the
   agent suggests"), **Lessons** (see "Teaching the agent with a lesson"),
   **Archive Done Tickets…** while Done has tickets (it archives all of them
-  at once, after asking), **Import CSV…** to create many tickets at once,
+  at once, after asking), **Import CSV…** to create many tickets at once, **Download Backup** (a
+  copy of the board's database; see "Keeping a copy of your data"),
   **API Documentation**, **Settings…** and **Keyboard Shortcuts**. A dot on
   the button means that suggestions or lessons the agent proposed are waiting
   for you.
@@ -1419,9 +1420,10 @@ Add a comment that explains why.
 
 Everything the board knows is in one file: your tickets with their comments
 and attachments, what the agent's runs printed, and all settings. You can
-download a copy of it at any time, also while the agent is working. In a
+download a copy of it at any time, also while the agent is working: choose
+**Download Backup** in the More menu (**···**) of the toolbar (or, in a
 browser in which the board is unlocked, open
-<http://127.0.0.1:8000/api/backup>; the browser saves a file named
+<http://127.0.0.1:8000/api/backup>); the browser saves a file named
 `botthebuilder-<date>-<time>.db`. Or, in a terminal, with your board key:
 
 ```sh

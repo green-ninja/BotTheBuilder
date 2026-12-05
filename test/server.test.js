@@ -2564,6 +2564,9 @@ test('menus and popovers open where there is room for them', () => {
   const more = page.match(/<ul id="more-menu"[\s\S]*?<\/ul>/)[0];
   for (const id of ['plans-open', 'suggestions-open', 'lessons-open', 'import-items', 'settings-open', 'shortcuts-open']) assert.match(more, new RegExp(`role="menuitem" id="${id}"`), id);
   assert.match(more, /<a role="menuitem" href="\/docs">/);
+  assert.match(more, /<a role="menuitem" id="backup-download" href="\/api\/backup" download /);
+  // The yellow line names the tickets whose project folder is gone.
+  assert.match(script, /const stranded = harness\.no_folder \?\? \[\];/);
   // Settings has three ways in: the gear at the foot of the panel at the left, the More menu, and the popover of the harness.
   assert.match(page, /<div id="harness-popover"[^]*?<button type="button" id="harness-popover-settings"[^>]*>Harness Settings…<\/button>/);
   for (const way of ["$('#harness-settings').addEventListener('click', () => openSettings());", "$('#settings-open').addEventListener('click', () => openSettings());", "$('#harness-popover-settings').addEventListener('click', () => openSettings('general'));"]) assert.ok(script.includes(way), way);

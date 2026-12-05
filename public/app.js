@@ -1245,7 +1245,13 @@ function harnessNotice(harness) {
     thin.length === 0
       ? ''
       : `${thin.length === 1 ? 'A ticket in To Do is' : `${thin.length} tickets in To Do are`} not taken because ${thin.length === 1 ? 'it says' : 'they say'} too little: ${thin.map((ticket) => `#${ticket.id}`).join(', ')}. Add a description and acceptance criteria, or switch the check off in Settings.`;
-  return [harnessTrouble(harness), questions, holds, unready, harness.notify_error ?? ''].filter(Boolean).join(' ');
+  // And tickets in To Do whose project has no folder any more: there is nowhere to work on them.
+  const stranded = harness.no_folder ?? [];
+  const noFolder =
+    stranded.length === 0
+      ? ''
+      : `${stranded.length === 1 ? 'A ticket in To Do is' : `${stranded.length} tickets in To Do are`} not taken because the folder of ${stranded.length === 1 ? 'its' : 'their'} project is not there: ${stranded.map((ticket) => `#${ticket.id} (${ticket.project})`).join(', ')}. Bring the folder back, or move ${stranded.length === 1 ? 'the ticket' : 'them'} to another project.`;
+  return [harnessTrouble(harness), questions, holds, unready, noFolder, harness.notify_error ?? ''].filter(Boolean).join(' ');
 }
 
 function harnessTrouble(harness) {

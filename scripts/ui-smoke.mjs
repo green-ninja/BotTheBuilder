@@ -246,7 +246,8 @@ check('a press elsewhere closes the popover', $('#filters').hidden && $('#filter
 
 // --- menus
 await click($('#more-open'));
-same('the More button opens its menu', [$('#more-menu').hidden, $$('#more-menu button, #more-menu a').filter((item) => !item.hidden).map((item) => item.textContent)], [false, ['Plan Tickets…', 'Lessons', 'Import CSV…', 'API Documentation', 'Settings…', 'Keyboard Shortcuts']]);
+same('the More button opens its menu', [$('#more-menu').hidden, $$('#more-menu button, #more-menu a').filter((item) => !item.hidden).map((item) => item.textContent)], [false, ['Plan Tickets…', 'Lessons', 'Import CSV…', 'Download Backup', 'API Documentation', 'Settings…', 'Keyboard Shortcuts']]);
+same('Download Backup is a link to the copy of the database', [$('#backup-download').getAttribute('href'), $('#backup-download').hasAttribute('download')], ['/api/backup', true]);
 await click($('#import-items'));
 check('a menu item opens its sheet and closes the menu', $('#import-dialog').hasAttribute('open') && $('#more-menu').hidden);
 await click($('#import-cancel'));
