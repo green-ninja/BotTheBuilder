@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test",
+    "test": "node --test \"test/*.test.js\"",
     "smoke": "node scripts/ui-smoke.mjs",
     "check": "sh scripts/check.sh --here",
     "codemap": "node scripts/codemap.js"

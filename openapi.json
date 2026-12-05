@@ -718,7 +718,7 @@
         "tags": ["Items (human)"],
         "summary": "Add a lesson",
         "description": "Adds a lesson to a project, in force at once. A lesson can also be added while rejecting an item: see `lesson` of POST /api/items/{id}/move. A project can have 30 lessons in force.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "maxLength": 500, "description": "The rule, in a sentence or two" }, "project": { "type": "string", "description": "Default: the current project" } } }, "example": { "text": "Every new route has a test in test/server.test.js.", "project": "my-project" } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "maxLength": 500, "description": "The rule, in a sentence or two" }, "project": { "type": "string", "description": "Default: the current project" } } }, "example": { "text": "Every new route has a test in the test/ folder.", "project": "my-project" } } } },
         "responses": {
           "201": { "description": "The lesson", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lesson" } } } },
           "409": { "description": "The project has that lesson already, or 30 in force", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "This project has that lesson already (or had it, and it was discarded)." } } } },

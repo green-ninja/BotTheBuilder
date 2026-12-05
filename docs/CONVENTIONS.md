@@ -82,7 +82,9 @@ public/               static UI: index.html, app.js, style.css, docs.html (/docs
 launcher.js           sidecar that holds the Docker socket; starts/stops the harness containers
 harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
 scripts/codemap.js    npm run codemap
-test/server.test.js   npm test
+test/*.test.js        npm test: one file per area (security, items, agent, database, page, supervisor, pipeline,
+                      settings, delivery, lessons, launcher, launcher-scripts, harness, harness-steps, docs)
+test/helpers.js       what the test files share: the server on a random port, stand-ins for the launcher, constants
 Dockerfile, docker-compose.yml, .dockerignore, .env.example
 README.md, docs/      documentation
 ```
@@ -149,7 +151,7 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
   new databases; for a new column add a line to `ADDED_COLUMNS` in `db.js`,
   for anything else a step in `upgradeSteps` that checks the real schema and
   is safe to run repeatedly; raise `SCHEMA_VERSION`; and extend the upgrade
-  test in `test/server.test.js`. The whole upgrade runs in one transaction,
+  test in `test/database.test.js`. The whole upgrade runs in one transaction,
   after a copy of the database file was written beside it. Never require the
   human to delete their data.
 - Validate every request body field. Answer with `{"error": "..."}` and the
@@ -158,6 +160,14 @@ wrong place. See `docs/CODEMAP.md` for details on each file.
 - Browser logic that can be written without the DOM (such as the board
   filters in `public/filters.js`) goes in a module without DOM access, so
   `npm test` can import and test it. `public/app.js` holds the DOM code.
+- A test goes in the file of its area, `test/<area>.test.js` (the areas are
+  listed in `docs/CODEMAP.md`). What more than one of these files needs is in
+  `test/helpers.js`; a helper for one file stays in that file. `node --test`
+  runs the files side by side, each in a process of its own, and the tests
+  within a file one after another. So a test must not assume that it is alone
+  on the machine: listen on port 0, make folders with `mkdtempSync`, give
+  `harness.py` a work folder of its own (`HARNESS_WORK_DIR`), and write
+  nothing into the repository.
 - In the browser, put text on the page with `textContent` only. Never use
   `innerHTML`, `insertAdjacentHTML` or inline scripts and styles; ticket text
   may come from an agent, and the Content-Security-Policy forbids inline code.
@@ -243,7 +253,7 @@ The agent reaches the API at `http://botthebuilder:8000` on the Docker network
 ## Before submitting a change
 
 1. `scripts/check.sh` (or `npm run check`) passes.
-2. New behaviour has a test in `test/server.test.js`.
+2. New behaviour has a test in the file of its area, `test/<area>.test.js`.
 3. `npm run codemap` has been run and the prose in `docs/CODEMAP.md` is current.
 4. Every affected doc from the table above is updated.
 5. `docs/CHANGELOG.md` has an entry for the ticket.

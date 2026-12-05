@@ -21,7 +21,7 @@ fi
 node scripts/codemap.js --check
 
 log=$(mktemp)
-if ! node --test >"$log" 2>&1; then
+if ! node --test "test/*.test.js" >"$log" 2>&1; then
   cat "$log"
   exit 1
 fi
