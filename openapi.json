@@ -356,7 +356,7 @@
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": {
-            "description": "The move is not allowed: a rejection without a comment, the item is archived, or its branch could not be merged on the way to Done",
+            "description": "The move is not allowed: a rejection without a comment, the item is archived, or its branch could not be merged on the way to Done. Also: the item was moved by someone else (GitHub sent it back, an agent took it) while its branch was being merged for this request; it is then left where it is, and the message says where that is",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },

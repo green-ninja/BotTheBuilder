@@ -2186,12 +2186,20 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     return db.setPull(item.id, { state: 'merged' });
   }
 
-  /** Sends an item in Review back to the agent because of what happened on GitHub; the next round starts at the first code step. */
+  /**
+   * Sends an item in Review back to the agent because of what happened on
+   * GitHub; the next round starts at the first code step. The item was in
+   * Review when GitHub was asked, which took a while: if the human has moved
+   * it since, their move stands. What GitHub said is then added as a comment
+   * for whoever works on the item next, unless the item is Done.
+   */
   function sendBack(item, text, noted) {
     const { steps } = loadPipeline(db, item.project);
     const code = steps.findIndex((step) => step.kind === 'code');
+    // Seen is seen, moved or not: the same review or commit does not send the item back at a later time.
     db.setPull(item.id, noted);
-    db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null });
+    const moved = db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null, from: 'Review' });
+    if (moved === false && db.getItem(item.id).status !== 'Done') db.addComment(item.id, 'github', text);
   }
 
   /** Brings one item up to date with its pull request: merged or closed, how the checks stand, and whether changes were requested. */
@@ -2201,8 +2209,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const pull = await api.call('GET', `/repos/${repo}/pulls/${number}`);
     if (pull.merged) {
       db.setPull(item.id, { state: 'merged', note: null });
-      db.markMerged(item.id, 'BotTheBuilder', `Pull request #${number} was merged on GitHub, so this ticket is done. Pull \`${pull.base?.ref ?? 'the base branch'}\` to have the work in your folder.`);
-      db.moveItem(item.id, 'Done', { actor: 'BotTheBuilder' });
+      // Only an item that is still in Review is done by this. One the human has moved since GitHub was asked stays
+      // where they put it (if that is Done, their own move has said so already).
+      if (db.moveItem(item.id, 'Done', { actor: 'BotTheBuilder', from: 'Review' })) {
+        db.markMerged(item.id, 'BotTheBuilder', `Pull request #${number} was merged on GitHub, so this ticket is done. Pull \`${pull.base?.ref ?? 'the base branch'}\` to have the work in your folder.`);
+      }
       return;
     }
     if (pull.state === 'closed') {
@@ -2571,7 +2582,18 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
         await mergeWork(item, 'so the ticket was not moved to Done');
       }
     }
-    const moved = db.moveItem(item.id, body.status, { index, comment, resumeStep });
+    // The merge above took a while. If the item was moved meanwhile (GitHub sent it back, an agent took it), this
+    // move would undo that on the strength of what was true before: it is not made. Unless the item is where it
+    // was to go anyway, which is what happens when the look at GitHub saw the merge first.
+    let moved = db.moveItem(item.id, body.status, { index, comment, resumeStep, from: item.status });
+    if (moved === false) {
+      const current = db.getItem(item.id);
+      if (current.status !== body.status) {
+        throw new HttpError(409, `Item #${item.id} was moved to "${current.status}" while this request was being worked on, so it was not moved to "${body.status}".${current.merged_at ? ' Its branch has been merged, though.' : ''} Look at the ticket again, and move it if that is still right.`);
+      }
+      moved = current;
+      if (comment) db.addComment(item.id, 'human', comment); // what the human said with the move is kept all the same
+    }
     // The review of this round is over, whichever way: its notes were sent, or are no longer needed.
     if (item.status === 'Review' && body.status !== 'Review') db.clearNotes(item.id);
     if (lesson) db.addLesson({ project: item.project, text: lesson, source: 'human', item_id: item.id });

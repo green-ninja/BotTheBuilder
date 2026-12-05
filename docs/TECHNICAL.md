@@ -1743,6 +1743,21 @@ process were to share the database file. Multi-statement changes run inside
 The handlers also check the current status first, only to produce a precise
 error message.
 
+A handler is only uninterrupted until its first `await`. Two places read an
+item, wait for the launcher or for GitHub, and then move the item: the move
+route on the way to Done (it merges first), and `syncPull`, which moves an
+item in Review to Done when its pull request was merged and back to To Do
+when changes were requested or its checks failed. Both pass the status they
+saw to `db.moveItem` as `from`, which makes the move a conditional `UPDATE`
+(`WHERE id = ? AND status = ?`) and answers `false` if the item has been
+moved since. The route then answers 409 and says where the item is, unless it
+is where it was to go anyway (the look at GitHub saw the merge first), which
+counts as done. `syncPull` leaves the item where the human put it; what a
+reviewer said is added as a comment by `github` for whoever works on it next.
+
+The supervisor's own work (`tick`, Start, Stop) is kept from overlapping
+with itself by `inTurn`: see "Supervisor".
+
 ## Security model
 
 This is a single-user tool for a trusted machine. The protections are:

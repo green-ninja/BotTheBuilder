@@ -4247,6 +4247,140 @@ test('a project can deliver by pull request: the branch is pushed, the pull requ
   assert.deepEqual([without.status, /No GitHub token is stored/.test(without.data.error)], [409, true]);
 });
 
+test('a move that was decided before a wait does not undo what happened to the ticket during the wait', async (t) => {
+  // The storage: with the status the caller saw, a move happens only if the item is still there.
+  const store = openDb(':memory:');
+  const one = store.createItem({ title: 'One' }).id;
+  store.moveItem(one, 'Review');
+  assert.equal(store.moveItem(one, 'Done', { from: 'To Do', comment: 'Not said.' }), false);
+  assert.deepEqual([store.getItem(one).status, store.getItemDetail(one).comments.length], ['Review', 0], 'nothing is changed, and nothing is said');
+  assert.equal(store.moveItem(one, 'Done', { from: 'Review', comment: 'Said.' }).status, 'Done');
+  assert.equal(store.moveItem(one, 'Done', { from: 'Review' }), false, 'also when it is where it was to go, by another hand');
+  assert.equal(store.moveItem(one, 'Done', { from: 'Done', index: 0 }).status, 'Done');
+  assert.equal(store.moveItem(999, 'Done', { from: 'Review' }), undefined);
+  assert.equal(store.moveItem(one, 'To Do').status, 'To Do', 'without it, as before');
+  store.close();
+
+  // GitHub, which answers slowly enough for something to happen meanwhile: `during` is run while it is asked.
+  const pull = { number: 12, html_url: 'https://github.com/octo/proj/pull/12', state: 'open', merged: false, head: { sha: 'c0ffee1' }, base: { ref: 'main' } };
+  let during = () => {};
+  let reviews = [];
+  let checks = [];
+  const hub = await fakeGitHub(t, {
+    'GET /repos/octo/proj/pulls': () => [pull],
+    'GET /repos/octo/proj/pulls/12': () => {
+      during();
+      return pull;
+    },
+    'GET /repos/octo/proj/commits/c0ffee1/check-runs': () => ({ check_runs: checks }),
+    'GET /repos/octo/proj/pulls/12/reviews': () => reviews,
+    'GET /repos/octo/proj/pulls/12/comments': () => [],
+    'PUT /repos/octo/proj/pulls/12/merge': () => {
+      during();
+      return { merged: true };
+    },
+  });
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-05T10:00:00Z');
+  const { human, agent, harness, db } = await start(t, { launcher, now: () => clock, githubApi: hub.url });
+  const next = () => {
+    clock += 61_000;
+    during = () => {};
+    return harness.tick();
+  };
+  await human('POST', '/api/harness/auto-start', { enabled: false });
+  await human('PATCH', '/api/harness/config', { github_token: 'ghp_secretsecretsecret' });
+  /** A ticket in Review whose work is waiting to be delivered; with `pr`, as an open pull request. */
+  const inReview = async ({ pr = false } = {}) => {
+    const id = (await human('POST', '/api/items', { title: 'Work', project: 'alpha' })).data.id;
+    await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+    await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+    if (pr) assert.equal((await human('POST', `/api/items/${id}/pr`)).status, 200);
+    return id;
+  };
+  const state = (id) => {
+    const item = db.getItemDetail(id);
+    return [item.status, item.comments.at(-1).author, item.comments.at(-1).body];
+  };
+
+  // Moving to Done merges the branch first. While the launcher is at it, the ticket is rejected by someone else and taken again.
+  let id = await inReview();
+  const merge = launcher.mergeTicket;
+  launcher.mergeTicket = async (payload) => {
+    db.moveItem(id, 'To Do', { comment: 'Rejected in another window.' });
+    db.claimItem(id, 'aider');
+    return merge(payload);
+  };
+  await human('POST', `/api/items/${id}/notes`, { path: 'a.js', line: 1, body: 'A note.' });
+  let res = await human('POST', `/api/items/${id}/move`, { status: 'Done', comment: 'Fine.' });
+  assert.deepEqual([res.status, res.data.error], [409, `Item #${id} was moved to "In Progress" while this request was being worked on, so it was not moved to "Done". Its branch has been merged, though. Look at the ticket again, and move it if that is still right.`]);
+  let now = db.getItemDetail(id);
+  assert.deepEqual([now.status, now.claimed_by, now.comments.some((comment) => comment.body === 'Fine.')], ['In Progress', 'aider', false], 'the agent keeps the ticket it has taken');
+  launcher.mergeTicket = merge;
+
+  // The same with a pull request: Done merges it on GitHub. Meanwhile the look at GitHub has seen the merge and
+  // moved the ticket to Done itself. That is where it was to go, so the move is answered as made.
+  id = await inReview({ pr: true });
+  during = () => {
+    db.setPull(id, { state: 'merged' });
+    db.moveItem(id, 'Done', { actor: 'BotTheBuilder' });
+  };
+  res = await human('POST', `/api/items/${id}/move`, { status: 'Done', comment: 'Thanks.' });
+  assert.deepEqual([res.status, res.data.status], [200, 'Done']);
+  assert.equal(db.getItemDetail(id).comments.some((comment) => comment.author === 'human' && comment.body === 'Thanks.'), true, 'and what the human said with it is kept');
+  assert.equal(db.getItemDetail(id, { activity: true }).activity.filter((entry) => entry.to_status === 'Done').length, 1, 'moved once');
+
+  // The look at GitHub finds the pull request merged. While GitHub was asked, the human sent the ticket back.
+  id = await inReview({ pr: true });
+  pull.merged = true;
+  await next();
+  assert.deepEqual(state(id).slice(0, 2), ['Done', 'BotTheBuilder'], 'undisturbed: merged on GitHub means done');
+  pull.merged = false;
+  id = await inReview({ pr: true });
+  pull.merged = true;
+  clock += 61_000;
+  during = () => {
+    db.moveItem(id, 'To Do', { comment: 'One more thing before this counts.' });
+    during = () => {};
+  };
+  await harness.tick();
+  assert.deepEqual(state(id), ['To Do', 'human', 'One more thing before this counts.'], 'the human\'s move stands, and nothing says the ticket is done');
+  assert.equal(db.getItem(id).pull.state, 'merged', 'what is known about the pull request is noted all the same');
+  pull.merged = false;
+
+  // A reviewer asks for changes. While GitHub was asked, the human approved the ticket: it is not pulled back out of Done.
+  id = await inReview({ pr: true });
+  reviews = [{ id: 77, state: 'CHANGES_REQUESTED', body: 'Almost.', user: { login: 'mona' } }];
+  clock += 61_000;
+  during = () => {
+    db.moveItem(id, 'Done', { comment: 'Good enough for me.' });
+    during = () => {};
+  };
+  await harness.tick();
+  assert.deepEqual(state(id), ['Done', 'human', 'Good enough for me.']);
+  assert.equal(db.getItem(id).pull.review, 77, 'the review counts as seen');
+  // If the human sent it back themselves meanwhile, it stays as they left it, and the reviewer's words are added for the agent.
+  reviews = [];
+  id = await inReview({ pr: true });
+  reviews = [{ id: 78, state: 'CHANGES_REQUESTED', body: 'And this.', user: { login: 'mona' } }];
+  clock += 61_000;
+  during = () => {
+    db.moveItem(id, 'To Do', { comment: 'Tests are missing.', resumeStep: 2 });
+    during = () => {};
+  };
+  await harness.tick();
+  now = db.getItemDetail(id, { activity: true });
+  assert.deepEqual([now.status, now.resume_step, now.comments.slice(-2).map((comment) => [comment.author, comment.body.split('\n').at(-1)])], ['To Do', 2, [['human', 'Tests are missing.'], ['github', 'And this.']]]);
+  assert.equal(now.activity.filter((entry) => entry.action === 'status' && entry.to_status === 'To Do').length, 2, 'it was not moved a second time');
+  // Undisturbed, the review sends the ticket back, as before.
+  reviews = [];
+  id = await inReview({ pr: true });
+  reviews = [{ id: 79, state: 'CHANGES_REQUESTED', body: 'Last one.', user: { login: 'mona' } }];
+  await next();
+  assert.deepEqual([state(id)[0], state(id)[1]], ['To Do', 'github']);
+});
+
 test('the open issues of a project\'s GitHub repository can be imported as Backlog items, each once', async (t) => {
   const hub = await fakeGitHub(t, {
     'GET /repos/octo/proj/issues': () => [

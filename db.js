@@ -619,19 +619,27 @@ export function openDb(path = './data.db') {
    * claimed_by: only the agent's claim sets it, so it can only be non-null
    * while the item is In Progress. The assignee stays with the item unless it
    * goes back to Backlog or To Do, where it is nobody's until it is claimed.
+   *
+   * `from`, if given, is the status the caller saw the item in before it
+   * went off to wait for something (a merge, an answer from GitHub). The move
+   * then happens only if the item is still there, as one conditional UPDATE:
+   * if it was moved meanwhile, nothing is changed (no comment either) and the
+   * result is false. Returns the item, or undefined if there is none.
    */
-  function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null } = {}) {
+  function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null, from } = {}) {
     return tx(() => {
       const item = getItem(id);
       if (!item) return undefined;
+      if (from !== undefined && item.status !== from) return false;
       if (item.status !== to) {
         // resumeStep: the pipeline step the item starts at when it is claimed next (only for a move to To Do).
-        q(
+        const { changes } = q(
           `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, stage_done = '{}', question_at = NULL, resume_step = ?, updated_at = ?,
                   hold_kind = NULL, hold_reason = NULL, retries = 0, retry_at = NULL,
                   assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
-            WHERE id = ?`,
-        ).run(to, resumeStep, now(), to, id);
+            WHERE id = ? AND status = ?`,
+        ).run(to, resumeStep, now(), to, id, from ?? item.status);
+        if (changes === 0) return false;
         const detail = resumeStep ? `to start again at pipeline step ${resumeStep + 1}` : null;
         logActivity(id, actor, 'status', { from: item.status, to, detail });
         place(id, to, index);
