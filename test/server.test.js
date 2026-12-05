@@ -2658,6 +2658,116 @@ test('harness auto-start can be switched off; routes validate input and report l
   assert.match(failed.data.error, /launcher did not answer/);
 });
 
+/**
+ * A launcher stand-in that can be slow: while `slow` is set, its answers wait until the test lets them through.
+ * It notes what it was asked (`asked`) and how many of its calls were open at the same time at most (`most`).
+ */
+function slowLauncher() {
+  const fake = fakeLauncher();
+  const held = []; // the calls that are waiting to be let through
+  const slowed = { ...fake, fake, slow: false, asked: [], most: 0 };
+  let open = 0;
+  for (const name of ['status', 'start', 'stop', 'logs']) {
+    slowed[name] = async (...args) => {
+      slowed.asked.push(name);
+      open += 1;
+      slowed.most = Math.max(slowed.most, open);
+      try {
+        if (slowed.slow) await new Promise((resolve) => held.push(resolve));
+        return await fake[name](...args);
+      } finally {
+        open -= 1;
+      }
+    };
+  }
+  /** Lets through the calls that are waiting now. */
+  slowed.letThrough = () => held.splice(0).forEach((resolve) => resolve());
+  /** Lets every call through as it comes, until `promise` has settled; answers with what it settled to. */
+  slowed.drain = async (promise) => {
+    let settled = false;
+    const watched = promise.finally(() => {
+      settled = true;
+    });
+    watched.catch(() => {});
+    while (!settled) {
+      slowed.letThrough();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return watched;
+  };
+  return slowed;
+}
+
+test('the supervisor does one thing at a time: a tick that comes due during another is left out, Start and Stop wait their turn, and a run is settled once', async (t) => {
+  const launcher = slowLauncher();
+  const pending = Symbol('pending');
+  const rightNow = (promise) => Promise.race([promise, new Promise((resolve) => setImmediate(() => resolve(pending)))]);
+  const until = async (condition) => {
+    for (let tries = 0; tries < 500 && !condition(); tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(condition(), 'waited in vain');
+  };
+  const moment = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+  let clock = 1_000_000;
+  const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock });
+  const id = await itemIn('To Do');
+  await harness.tick();
+  assert.equal((await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).status, 200);
+  assert.deepEqual(db.openRuns().map((run) => run.item_id), [id], 'a container is at work on the ticket');
+
+  // Its step fails in a way that may pass (exit code 3), and the launcher takes its time to say so.
+  launcher.fake.state = { state: 'exited', exit_code: 3 };
+  clock += 60_000;
+  launcher.slow = true;
+  launcher.asked.length = 0;
+  const first = harness.tick();
+  // The timer fires again and again while that tick waits for the launcher: those ticks are left out.
+  const second = harness.tick();
+  const third = harness.tick();
+  assert.notEqual(await rightNow(second), pending, 'a tick that is left out answers at once, with what is known');
+  assert.notEqual(await rightNow(third), pending);
+  assert.equal(await rightNow(first), pending);
+  assert.deepEqual(launcher.asked, ['status'], 'and asks the launcher nothing');
+  // The human presses Start meanwhile. That is not left out, but it does not begin before the tick is through.
+  const pressed = human('POST', '/api/harness/start');
+  await moment();
+  assert.deepEqual(launcher.asked, ['status'], 'Start waits for its turn');
+  assert.notEqual(await rightNow(harness.tick()), pending, 'ticks that come due while Start waits are left out as well');
+  const [viewed, started] = await launcher.drain(Promise.all([first, pressed]));
+  launcher.slow = false;
+
+  assert.deepEqual(launcher.asked, ['status', 'logs', 'status', 'start'], 'first the whole tick, then the whole Start');
+  assert.equal(launcher.most, 1, 'never two requests to the launcher at once');
+  // The tick settled the run that ended: one retry is counted, not two. Start, after it, found nothing left to record.
+  assert.equal(viewed.retrying[0].retries, 1);
+  assert.equal(db.getItem(id).retries, 1, 'the retry was counted once');
+  assert.deepEqual(db.listRuns(id).map((run) => [run.outcome, run.exit_code]), [['failed', 3], [null, null]], 'the run was recorded once, and Start began the next');
+  assert.equal(started.status, 200);
+  assert.equal(launcher.fake.starts.length, 2);
+
+  // Stop takes its turn in the same way, and what goes wrong in one piece of work does not hold up the next.
+  launcher.slow = true;
+  launcher.asked.length = 0;
+  const again = human('POST', '/api/harness/start');
+  await until(() => launcher.asked.length === 1);
+  const stopped = human('POST', '/api/harness/stop');
+  await moment();
+  assert.deepEqual(launcher.asked, ['status'], 'Stop waits for its turn');
+  launcher.fake.fail = true; // the launcher goes away while Start waits for it
+  launcher.letThrough();
+  const failed = await again;
+  assert.deepEqual([failed.status, /launcher did not answer/.test(failed.data.error)], [502, true]);
+  await until(() => launcher.asked.includes('stop'));
+  launcher.fake.fail = false;
+  const halted = await launcher.drain(stopped);
+  assert.deepEqual([halted.status, halted.data.stopped], [200, true], 'Stop ran after Start, although Start had failed');
+  assert.deepEqual(launcher.asked, ['status', 'stop', 'logs']);
+  assert.equal(launcher.most, 1);
+  launcher.slow = false;
+  assert.deepEqual(db.listRuns(id).map((run) => run.outcome), ['failed', 'stopped']);
+  assert.equal((await harness.tick()).held, true, 'and the next tick runs as usual');
+});
+
 test('without a launcher the harness is reported as not configured', async (t) => {
   const { human, itemIn, harness } = await start(t);
   await itemIn('To Do');

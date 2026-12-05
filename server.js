@@ -1215,6 +1215,23 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   let saidStopped = false; // whether the human has been told that the harness is held
   let primed = false; // whether the containers left over from before this process started have been looked at
 
+  // --- One thing at a time ----------------------------------------------------
+
+  // A tick, a Start and a Stop all ask the launcher, record the runs that ended and start containers, and wait
+  // for the launcher (and for GitHub) in between. Two of them under way at once would both see the same ended
+  // run and both settle it (a retry counted twice, a comment posted twice), and would overwrite each other's
+  // picture of the containers. So each waits until the one before it is through.
+  let turn = Promise.resolve(); // settles when everything that was asked for so far is done
+  let inFlight = 0; // how many pieces of work are under way or waiting for their turn
+  function inTurn(work) {
+    inFlight += 1;
+    const done = turn.then(work).finally(() => {
+      inFlight -= 1;
+    });
+    turn = done.catch(() => {}); // an error is for whoever asked; the next in line runs all the same
+    return done;
+  }
+
   // --- The harness containers ("slots") ---------------------------------------
 
   const reachable = () => !['unknown', 'unreachable'].includes(last.state);
@@ -1757,8 +1774,16 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
+  /**
+   * The regular look at the harness. If the last one is still under way (the launcher or GitHub is slow), or a
+   * Start or Stop is, this one is left out instead of queueing up behind it: the next is due in a moment anyway.
+   */
   async function tick() {
-    if (!launcher) return view();
+    if (!launcher || inFlight > 0) return view();
+    return inTurn(tickNow);
+  }
+
+  async function tickNow() {
     await refresh();
     await recordRuns();
     await recordPlans();
@@ -1803,6 +1828,10 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   async function start() {
     assertConfigured();
+    return inTurn(startNow);
+  }
+
+  async function startNow() {
     refusal = null;
     stalled = null;
     launched.clear();
@@ -1836,13 +1865,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   async function stop() {
     assertConfigured();
-    try {
-      last = await launcher.stop();
-    } catch (err) {
-      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
-    }
-    await recordRuns();
-    return view();
+    return inTurn(async () => {
+      try {
+        last = await launcher.stop();
+      } catch (err) {
+        throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+      }
+      await recordRuns();
+      return view();
+    });
   }
 
   /** What a harness container printed: the one in `slot`, or the one the status line is about. */
@@ -2172,7 +2203,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The human has resumed an item: whatever its last run did, the next one is wanted and is not "the same work again".
   const forget = (itemId) => [...launched.keys()].filter((key) => key.startsWith(`${itemId}:`)).forEach((key) => launched.delete(key));
 
-  return { publish, publishLater, mergePull, syncPulls, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
+  // Asked for from outside (after a pull request was opened), the look at GitHub takes its turn like a tick: both
+  // act on what they find.
+  const syncPullsInTurn = (options) => inTurn(() => syncPulls(options));
+
+  return { publish, publishLater, mergePull, syncPulls: syncPullsInTurn, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------

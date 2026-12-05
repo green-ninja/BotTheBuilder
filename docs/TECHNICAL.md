@@ -962,6 +962,16 @@ pipeline step of a ticket, one ticket at a time unless the setting
 `createHarnessControl` asks the launcher for the harness state every 3 seconds
 and decides whether to start a container, and for which ticket.
 
+- One thing at a time (`inTurn`): a tick, `POST /api/harness/start`, `POST
+  /api/harness/stop` and the look at GitHub after a pull request was opened
+  all ask the launcher, record the runs that ended and start containers,
+  and wait for the launcher or GitHub in between. They never run
+  interleaved: each begins when the one before it is through, whether that
+  one succeeded or not. Otherwise two of them would see the same ended run
+  and settle it twice (a retry counted twice), and overwrite each other's
+  picture of the containers. A tick that comes due while any of them is
+  under way is left out and answers with the status as it is known, so slow
+  answers from the launcher cannot pile ticks up.
 - Slots: the launcher has a fixed number of harness containers it can run
   (`max_slots`, from `HARNESS_MAX_PARALLEL`), each in a numbered slot, and
   reports them under `slots`. A slot is free when its container is not
