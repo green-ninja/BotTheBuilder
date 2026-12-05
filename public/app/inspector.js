@@ -7,8 +7,10 @@ import { board } from './board.js';
 import { loadChanges, renderChanges } from './changes.js';
 import { $, api, confirmAlert, el, toast } from './dom.js';
 import { assigneeChip, assigneeRole, docsChecklist, formatDuration, formatTime, formatUsage, renderMarkdown } from './format.js';
+import { showRunLog } from './log.js';
+import { TOOL_LABELS } from './pipeline-editor.js';
 import { state } from './state.js';
-import { TOOL_LABELS, hasProjects, loadComparison, projectOptions, refresh, showRunLog } from '../app.js';
+import { hasProjects, loadComparison, projectOptions, refresh } from '../app.js';
 
 const FIELDS = ['title', 'priority', 'description', 'acceptance_criteria', 'project', 'blocked_by'];
 export const panel = $('#panel');
