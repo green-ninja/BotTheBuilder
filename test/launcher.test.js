@@ -1,13 +1,13 @@
 // The launcher sidecar (launcher.js) against a stand-in for the Docker daemon on a unix socket.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, cpuLimit, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, memoryLimit, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { ROOT, start, fakeLauncher } from './helpers.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, cpuLimit, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessModules, harnessSpec, memoryLimit, mergeSpec, readConfig, repoInitSpec, tarWithFile, tarWithFiles } from '../launcher.js';
+import { ROOT, python, start, fakeLauncher } from './helpers.js';
 
 /** A stand-in Docker daemon on a unix socket that implements what the launcher uses. */
 async function fakeDocker(t, { imagePresent = true } = {}) {
@@ -180,7 +180,8 @@ test('the launcher runs several containers for one ticket only when each is told
 test('launcher creates exactly one fixed, locked-down harness container', async (t) => {
   const daemon = await fakeDocker(t);
   const config = readConfig(LAUNCHER_ENV);
-  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => 'print("harness")\n' });
+  const modules = () => ({ 'harness_lib/__init__.py': '', 'harness_lib/run.py': 'def main():\n    pass\n' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => 'print("harness")\n', modules });
 
   assert.equal((await launcher.status()).state, 'idle');
   await assert.rejects(() => launcher.start(), /agent_token is required/);
@@ -215,13 +216,14 @@ test('launcher creates exactly one fixed, locked-down harness container', async 
     'AGENT_TOKEN=tok-123',
   ]);
 
-  // The harness script is copied into the container before it starts.
+  // The harness script is copied into the container before it starts, with its modules in their folder beside it.
   assert.deepEqual([daemon.archives[0].path, daemon.archives[0].type], ['/', 'application/x-tar']);
   const listing = spawnSync('tar', ['-tvf', '-'], { input: daemon.archives[0].body, encoding: 'utf8' });
   assert.equal(listing.status, 0, listing.stderr);
-  assert.match(listing.stdout, /^d.*harness\/\n-rw-r--r--.*\s17\s.*harness\/harness\.py\n$/);
-  const extracted = spawnSync('tar', ['-xOf', '-', 'harness/harness.py'], { input: daemon.archives[0].body, encoding: 'utf8' });
-  assert.equal(extracted.stdout, 'print("harness")\n');
+  assert.match(listing.stdout, /^d.*harness\/\n-rw-r--r--.*\s17\s.*harness\/harness\.py\nd.*harness\/harness_lib\/\n-rw-r--r--.*\s0\s.*harness\/harness_lib\/__init__\.py\n-rw-r--r--.*\s21\s.*harness\/harness_lib\/run\.py\n$/);
+  const extracted = (name) => spawnSync('tar', ['-xOf', '-', name], { input: daemon.archives[0].body, encoding: 'utf8' }).stdout;
+  assert.equal(extracted('harness/harness.py'), 'print("harness")\n');
+  assert.equal(extracted('harness/harness_lib/run.py'), 'def main():\n    pass\n');
   const order = daemon.requests.filter((request) => !request.startsWith('GET'));
   assert.deepEqual(order, ['DELETE /containers/botthebuilder-harness?force=true', 'POST /containers/create?name=botthebuilder-harness', 'PUT /containers/botthebuilder-harness/archive?path=/', 'POST /containers/botthebuilder-harness/start']);
 
@@ -400,6 +402,35 @@ test('a harness container cannot use up the machine: a limit on processes always
   assert.equal(daemon.created.length, before);
 });
 
+test('what the launcher puts into a harness container is the script with every module of its package, and it runs from there', { skip: !python ? 'needs python3' : false }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-archive-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Only the Python files of the package are modules, not what else may lie in its folder.
+  mkdirSync(join(dir, 'package', '__pycache__'), { recursive: true });
+  for (const name of ['b.py', 'a.py', 'notes.txt', '__pycache__/a.cpython-312.pyc']) writeFileSync(join(dir, 'package', name), name);
+  assert.deepEqual(harnessModules(join(dir, 'package')), { 'harness_lib/a.py': Buffer.from('a.py'), 'harness_lib/b.py': Buffer.from('b.py') });
+
+  // Left to itself, the launcher reads the script and the package from beside launcher.js.
+  const daemon = await fakeDocker(t);
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(LAUNCHER_ENV) });
+  await launcher.start({ agentToken: 'tok-123' });
+  await settled(launcher);
+  mkdirSync(join(dir, 'root'));
+  const unpacked = spawnSync('tar', ['-xf', '-', '-C', join(dir, 'root')], { input: daemon.archives[0].body, encoding: 'utf8' });
+  assert.equal(unpacked.status, 0, unpacked.stderr);
+  const inRepository = readdirSync(join(ROOT, 'harness_lib')).filter((name) => name.endsWith('.py')).sort();
+  assert.ok(inRepository.includes('__init__.py') && inRepository.includes('config.py'), 'the package is there');
+  assert.deepEqual(readdirSync(join(dir, 'root')), ['harness']);
+  assert.deepEqual(readdirSync(join(dir, 'root', 'harness')).sort(), ['harness.py', 'harness_lib']);
+  assert.deepEqual(readdirSync(join(dir, 'root', 'harness', 'harness_lib')).sort(), inRepository);
+  for (const name of ['harness.py', ...inRepository.map((module) => `harness_lib/${module}`)]) {
+    assert.deepEqual(readFileSync(join(dir, 'root', 'harness', name)), readFileSync(join(ROOT, name)), name);
+  }
+  // Started as the container starts it, the script finds its modules: it gets as far as asking for its settings.
+  const ran = spawnSync(python, ['-u', join(dir, 'root', 'harness', 'harness.py')], { cwd: dir, env: { PATH: process.env.PATH }, encoding: 'utf8' });
+  assert.deepEqual([ran.status, ran.stdout, ran.stderr], [2, '[harness] CONFIGURATION PROBLEM: AGENT_TOKEN is not set.\n', '']);
+});
+
 test('launcher helpers: forwarded environment, tar header and log frames', () => {
   assert.deepEqual(forwardedEnv(LAUNCHER_ENV), { AIDER_MODEL: 'sonnet', ANTHROPIC_API_KEY: 'sk-test', HARNESS_BASE_BRANCH: 'main', MY_PROXY: 'http://proxy:3128', OPENAI_API_BASE: 'http://llm.local/v1' });
   assert.deepEqual(forwardedEnv({ PATH: '/bin', AGENT_TOKEN: 'x', HARNESS_REPO: '/r', HARNESS_PROJECTS_DIR: '/p', HOME: '/root' }), {});
@@ -434,6 +465,17 @@ test('launcher helpers: forwarded environment, tar header and log frames', () =>
   const stored = Number.parseInt(header.subarray(148, 154).toString(), 8);
   const computed = header.reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 32 : byte), 0);
   assert.equal(stored, computed, 'header checksum');
+  // Several files, some in a folder below: the folder is entered once, before the first file in it.
+  const several = tarWithFiles('harness', { 'harness.py': 'a', 'harness_lib/__init__.py': '', 'harness_lib/board.py': 'x'.repeat(513) });
+  const entries = [];
+  for (let offset = 0; several[offset] !== 0; ) {
+    const size = Number.parseInt(several.subarray(offset + 124, offset + 135).toString(), 8);
+    entries.push([several.subarray(offset, offset + 100).toString().replace(/\0+$/, ''), String.fromCharCode(several[offset + 156]), size]);
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  assert.deepEqual(entries, [['harness/', '5', 0], ['harness/harness.py', '0', 1], ['harness/harness_lib/', '5', 0], ['harness/harness_lib/__init__.py', '0', 0], ['harness/harness_lib/board.py', '0', 513]]);
+  assert.equal(several.length, 5 * 512 + 512 + 1024 + 1024, 'five headers, one block and two blocks of content, end marker');
+  assert.deepEqual(tarWithFile('harness', 'harness.py', 'a'), tarWithFiles('harness', { 'harness.py': 'a' }));
 
   assert.equal(demuxLogs(Buffer.alloc(0)), '');
 });
