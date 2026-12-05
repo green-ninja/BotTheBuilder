@@ -272,6 +272,15 @@ browser (public/app.js refreshHarness)
 │       └── check.yml
 ├── .gitignore
 ├── AGENT_API.md
+├── db/
+│   ├── attachments.js
+│   ├── items.js
+│   ├── lessons.js
+│   ├── notes.js
+│   ├── plans.js
+│   ├── runs.js
+│   ├── schema.js
+│   └── suggestions.js
 ├── db.js
 ├── docker-compose.yml
 ├── Dockerfile
@@ -341,6 +350,20 @@ browser (public/app.js refreshHarness)
 │   ├── check.sh
 │   ├── codemap.js
 │   └── ui-smoke.mjs
+├── server/
+│   ├── auth.js
+│   ├── clients.js
+│   ├── constants.js
+│   ├── csv.js
+│   ├── harness-control.js
+│   ├── harness-delivery.js
+│   ├── harness-settings.js
+│   ├── harness-supervisor.js
+│   ├── pipeline-config.js
+│   ├── routes-agent.js
+│   ├── routes-human.js
+│   ├── validation.js
+│   └── workflow.js
 ├── server.js
 └── test/
     ├── agent.test.js
@@ -365,7 +388,15 @@ browser (public/app.js refreshHarness)
 
 | File | Exports | Other functions |
 | --- | --- | --- |
-| `db.js` | `STATUSES`, `FORMER_AUTHOR`, `SCHEMA_VERSION`, `openDb` | `upgradeSteps`, `backupBeforeUpgrade`, `migrate`, `q`, `now`, `tx`, `toItem`, `logActivity`, `insertComment`, `place`, `getItem`, `lastCommentId`, `getComments`, `getItemDetail`, `listItems`, `nextItem`, `insertItem`, `createItem`, `createItems`, `updateItem`, `deleteItem`, `moveItem`, `claimItem`, `submitReview`, `reportStep`, `recordWork`, `markMerged`, `archiveItem`, `unarchiveItem`, `addComment`, `askQuestion`, `listNotes`, `addNote`, `deleteNote`, `clearNotes`, `replayItem`, `replayFamily`, `listLessons`, `getLesson`, `addLesson`, `updateLesson`, `activeLessons`, `pendingLessonsOf`, `lessonCounts`, `setPull`, `itemsWithOpenPulls`, `issueNumbers`, `holdItem`, `setDigest`, `requestDigest`, `clearDigest`, `resumeItem`, `scheduleRetry`, `clearRetryTimes`, `listAttachments`, `countAttachments`, `addAttachment`, `clearScreenshots`, `getAttachment`, `deleteAttachment`, `toRun`, `listRuns`, `listEndedRuns`, `startRun`, `noteRunOutcome`, `noteRunUsage`, `itemSpend`, `spendSince`, `lastRunInSlot`, `lastEndedRuns`, `openRuns`, `finishRun`, `getRunLog`, `listSuggestions`, `getSuggestion`, `pendingSuggestionsOf`, `addSuggestion`, `decideSuggestion`, `createPlan`, `getPlan`, `listPlans`, `nextPlan`, `runningPlans`, `startPlan`, `finishPlan`, `retryPlan`, `discardPlan`, `acceptPlan`, `suggestionCounts`, `projectCounts`, `getSetting`, `setSetting`, `snapshot`, `close` |
+| `db/attachments.js` | `attachmentStore` | `listAttachments`, `countAttachments`, `addAttachment`, `clearScreenshots`, `getAttachment`, `deleteAttachment` |
+| `db/items.js` | `itemStore` | `toItem`, `insertComment`, `place`, `getItem`, `lastCommentId`, `getComments`, `getItemDetail`, `listItems`, `nextItem`, `insertItem`, `createItem`, `createItems`, `updateItem`, `deleteItem`, `moveItem`, `claimItem`, `submitReview`, `reportStep`, `recordWork`, `markMerged`, `archiveItem`, `unarchiveItem`, `addComment`, `askQuestion`, `replayItem`, `replayFamily`, `setPull`, `itemsWithOpenPulls`, `issueNumbers`, `holdItem`, `setDigest`, `requestDigest`, `clearDigest`, `resumeItem`, `scheduleRetry`, `clearRetryTimes`, `projectCounts` |
+| `db/lessons.js` | `lessonStore` | `listLessons`, `getLesson`, `addLesson`, `updateLesson`, `activeLessons`, `pendingLessonsOf`, `lessonCounts` |
+| `db/notes.js` | `noteStore` | `listNotes`, `addNote`, `deleteNote`, `clearNotes` |
+| `db/plans.js` | `planStore` | `createPlan`, `getPlan`, `listPlans`, `nextPlan`, `runningPlans`, `startPlan`, `finishPlan`, `retryPlan`, `discardPlan`, `acceptPlan` |
+| `db/runs.js` | `runStore` | `toRun`, `listRuns`, `listEndedRuns`, `startRun`, `noteRunOutcome`, `noteRunUsage`, `itemSpend`, `spendSince`, `lastRunInSlot`, `lastEndedRuns`, `openRuns`, `finishRun`, `getRunLog` |
+| `db/schema.js` | `SCHEMA_VERSION`, `onDisk`, `migrate` | `upgradeSteps`, `backupBeforeUpgrade` |
+| `db/suggestions.js` | `suggestionStore` | `listSuggestions`, `getSuggestion`, `pendingSuggestionsOf`, `addSuggestion`, `decideSuggestion`, `suggestionCounts` |
+| `db.js` | `STATUSES`, `FORMER_AUTHOR`, `openDb`, `SCHEMA_VERSION` | `q`, `now`, `tx`, `logActivity`, `getSetting`, `setSetting`, `snapshot`, `close` |
 | `harness_lib/__init__.py` | - | - |
 | `harness_lib/answers.py` | - | `token_count`, `note_aider_usage`, `report_usage`, `answers_in`, `written_answer`, `suggest_follow_ups`, `propose_lessons`, `step_verdict` |
 | `harness_lib/base.py` | - | `failure`, `log` |
@@ -412,7 +443,20 @@ browser (public/app.js refreshHarness)
 | `public/shortcuts.js` | `SHORTCUTS`, `keyLabels`, `shortcutFor`, `nextCard` | - |
 | `public/sidebar.js` | `SIDEBAR`, `projectInitials`, `nameHue`, `projectEntries`, `INSPECTOR`, `inspectorWidth`, `storedInspectorWidth`, `storedLayout`, `draggedLayout`, `keyedLayout` | - |
 | `scripts/codemap.js` | - | `walk`, `renderTree`, `flatten`, `unique`, `exportedNames`, `functionNames`, `pythonFunctionNames`, `generate`, `main` |
-| `server.js` | `NOTIFY_EVENTS`, `AGENT_TRANSITIONS`, `checkTransition`, `resolveToken`, `resolveBoardKey`, `cookieValue`, `unlockLink`, `reviewPayload`, `sniffMedia`, `parseCsv`, `importRows`, `notesText`, `planTickets`, `withoutTickets`, `TOOLS`, `DEFAULT_PIPELINE`, `DEFAULT_MAX_RETURNS`, `validateMaxReturns`, `validateGeneralPrompt`, `validateQuestions`, `validatePipeline`, `startStep`, `loadProjectSettings`, `loadPipeline`, `runStats`, `launcherClient`, `detectLlm`, `imageEnv`, `llmEnv`, `mergeHarnessConfig`, `overBudget`, `githubClient`, `postNotification`, `harnessEnv`, `createHarnessControl`, `createApp`, `sendBackTarget` | `assertTransition`, `assertNotArchived`, `assertNotWaiting`, `sha256`, `bearerOf`, `bodyOf`, `requiredText`, `optionalText`, `optionalIndex`, `itemFields`, `agentName`, `archivedFilter`, `statusFilter`, `attachmentName`, `detectDelimiter`, `endRecord`, `saveProjectSettings`, `call`, `llmBase`, `request`, `singleLine`, `pullBody`, `inTurn`, `breaker`, `focus`, `queue`, `stageSteps`, `freeSlots`, `assignments`, `loadConfig`, `configFor`, `sharedProjectSettings`, `checkLlm`, `homeless`, `cooling`, `dayBudget`, `checkTicketBudget`, `notify`, `testNotification`, `settle`, `budgetView`, `workerView`, `view`, `assertConfigured`, `refresh`, `checkFolders`, `holdStranded`, `settled`, `openRun`, `runOutcome`, `recordRuns`, `watchdog`, `launch`, `launchPlan`, `recordPlans`, `launchAll`, `tick`, `tickNow`, `start`, `startNow`, `stop`, `logs`, `setAutoStart`, `available`, `getConfig`, `projects`, `assertProject`, `setConfig`, `createRepo`, `hub`, `publish`, `publishLater`, `mergePull`, `sendBack`, `syncPull`, `syncPulls`, `importIssues`, `deliver`, `changes`, `mergeWork`, `existingItem`, `existingProject`, `assertBlockers`, `projectFor`, `sendAttachment`, `pendingSuggestion`, `existingLesson`, `assertRoomForLesson`, `existingPlan` |
+| `server/auth.js` | `resolveToken`, `resolveBoardKey`, `BOARD_COOKIE`, `COOKIE_LABEL`, `SAFE_METHODS`, `sha256`, `cookieValue`, `bearerOf`, `unlockLink` | - |
+| `server/clients.js` | `launcherClient`, `llmBase`, `detectLlm`, `githubClient`, `postNotification` | `call`, `request` |
+| `server/constants.js` | `ROOT`, `MAX_TITLE`, `MAX_TEXT`, `MAX_AGENT_NAME`, `MAX_IMPORT_ROWS`, `HARNESS_TICK_MS`, `AUTO_START_GAP_MS`, `LLM_CHECK_MS`, `LLM_PROBE_TIMEOUT_MS`, `RUN_LOG_LINES`, `RUN_LOG_CHARS`, `IMPORT_COLUMNS`, `MAX_BLOCKERS`, `MAX_SUGGESTIONS_PER_ITEM`, `MAX_SUGGESTION_TEXT`, `MAX_NOTES`, `MAX_NOTE`, `MAX_LESSON`, `MAX_DIGEST`, `MIN_PROMPT_CHARS`, `MAX_PROMPT_CHARS`, `MAX_DIFF_PARTS`, `MAX_LESSONS`, `MAX_PENDING_LESSONS_PER_ITEM`, `MAX_ATTACHMENTS`, `MAX_IMAGE_BYTES`, `MAX_VIDEO_BYTES`, `MAX_ATTACHMENT_NAME`, `MAX_SCREENSHOTS`, `MAX_SCREENSHOT_BYTES`, `MAX_JSON_BYTES`, `MAX_SHOT_URLS`, `DAY_MS`, `RETRY_DELAYS_MS`, `MAX_RETRY_LIMIT`, `TRANSIENT_EXIT`, `CONFIG_EXIT`, `BREAKER_RUNS`, `WATCHDOG_LIMITS`, `WATCHDOG_GRACE_MS`, `NOTIFY_EVENTS`, `NOTIFY_TIMEOUT_MS`, `GITHUB_POLL_MS`, `GITHUB_TIMEOUT_MS`, `DELIVERIES`, `MAX_BUDGET_USD`, `MAX_TOKENS`, `CSP`, `ATTACHMENT_CSP`, `DOCS_CSP`, `TOOLS`, `MODEL_NAME` | - |
+| `server/csv.js` | `parseCsv`, `importRows` | `detectDelimiter`, `endRecord` |
+| `server/harness-control.js` | `createHarnessControl` | `assertConfigured` |
+| `server/harness-delivery.js` | `createDelivery` | `pullBody`, `hub`, `publish`, `publishLater`, `mergePull`, `sendBack`, `syncPull`, `syncPulls`, `importIssues`, `deliver`, `changes` |
+| `server/harness-settings.js` | `imageEnv`, `llmEnv`, `mergeHarnessConfig`, `overBudget`, `harnessEnv`, `createHarnessConfig`, `createHarnessSettings` | `loadConfig`, `configFor`, `sharedProjectSettings`, `available`, `getConfig`, `projects`, `assertProject`, `setConfig`, `createRepo` |
+| `server/harness-supervisor.js` | `createSupervisor` | `inTurn`, `breaker`, `focus`, `queue`, `stageSteps`, `freeSlots`, `assignments`, `checkLlm`, `homeless`, `cooling`, `dayBudget`, `checkTicketBudget`, `notify`, `testNotification`, `settle`, `budgetView`, `workerView`, `view`, `refresh`, `checkFolders`, `holdStranded`, `settled`, `openRun`, `runOutcome`, `recordRuns`, `watchdog`, `launch`, `launchPlan`, `recordPlans`, `launchAll`, `tick`, `tickNow`, `start`, `startNow`, `stop`, `logs`, `setAutoStart` |
+| `server/pipeline-config.js` | `DEFAULT_PIPELINE`, `DEFAULT_MAX_RETURNS`, `validateMaxReturns`, `validateGeneralPrompt`, `validateQuestions`, `validatePipeline`, `startStep`, `PROJECT_FIELDS`, `loadProjectSettings`, `saveProjectSettings`, `loadPipeline`, `runStats`, `sendBackTarget` | - |
+| `server/routes-agent.js` | `agentRoutes` | - |
+| `server/routes-human.js` | `notesText`, `humanRoutes` | `mergeWork`, `existingProject`, `assertBlockers`, `projectFor`, `pendingSuggestion`, `existingLesson`, `assertRoomForLesson`, `existingPlan` |
+| `server/validation.js` | `HttpError`, `bodyOf`, `requiredText`, `optionalText`, `optionalIndex`, `singleLine`, `itemFields`, `agentName`, `archivedFilter`, `statusFilter`, `reviewPayload`, `sniffMedia`, `attachmentName`, `MAX_GOAL`, `planTickets`, `withoutTickets` | - |
+| `server/workflow.js` | `AGENT_TRANSITIONS`, `checkTransition`, `assertTransition`, `assertNotArchived`, `assertNotWaiting`, `HUMAN_ARCHIVED_HINT`, `AGENT_ARCHIVED_HINT` | - |
+| `server.js` | `createApp`, `cookieValue`, `resolveBoardKey`, `resolveToken`, `unlockLink`, `detectLlm`, `githubClient`, `launcherClient`, `postNotification`, `NOTIFY_EVENTS`, `TOOLS`, `importRows`, `parseCsv`, `createHarnessControl`, `harnessEnv`, `imageEnv`, `llmEnv`, `mergeHarnessConfig`, `overBudget`, `DEFAULT_MAX_RETURNS`, `DEFAULT_PIPELINE`, `loadPipeline`, `loadProjectSettings`, `runStats`, `sendBackTarget`, `startStep`, `validateGeneralPrompt`, `validateMaxReturns`, `validatePipeline`, `validateQuestions`, `notesText`, `planTickets`, `reviewPayload`, `sniffMedia`, `withoutTickets`, `AGENT_TRANSITIONS`, `checkTransition` | `existingItem`, `sendAttachment` |
 | `test/agent.test.js` | - | - |
 | `test/database.test.js` | - | - |
 | `test/delivery.test.js` | - | `fakeGitHub` |
