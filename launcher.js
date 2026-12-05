@@ -305,6 +305,9 @@ fi
 echo "RESULT: pushed $branch $base $commit $path"
 `;
 const HARNESS_SCRIPT = join(import.meta.dirname, 'harness.py');
+// The script's modules: the Python package in the folder of this name beside it. In the container the folder lies
+// beside the script again, which is where Python looks for what a script imports.
+const HARNESS_PACKAGE = 'harness_lib';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -603,8 +606,26 @@ function dockerMessage(response) {
   return parseJson(text)?.message ?? (text || `HTTP ${response.status}`);
 }
 
+/**
+ * The modules of the harness script, by their path beside it (`harness_lib/board.py`): the Python files of its
+ * package and nothing else that lies in that folder, such as what Python leaves there when the script is run from
+ * the repository.
+ */
+export function harnessModules(folder = join(import.meta.dirname, HARNESS_PACKAGE)) {
+  const names = readdirSync(folder).filter((name) => name.endsWith('.py')).sort();
+  return Object.fromEntries(names.map((name) => [`${HARNESS_PACKAGE}/${name}`, readFileSync(join(folder, name))]));
+}
+
 /** A tar archive holding one directory with one file, for the "put archive" API. */
 export function tarWithFile(directory, name, content) {
+  return tarWithFiles(directory, { [name]: content });
+}
+
+/**
+ * A tar archive holding one directory with these files (`files`: content by path inside the directory), for the
+ * "put archive" API. A path may lie in a folder below the directory; the folder gets an entry of its own first.
+ */
+export function tarWithFiles(directory, files) {
   function header(path, size, type, mode) {
     const block = Buffer.alloc(512);
     block.write(path, 0, 100);
@@ -620,15 +641,20 @@ export function tarWithFile(directory, name, content) {
     block.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
     return block;
   }
-  const data = Buffer.from(content);
-  const padding = Buffer.alloc((512 - (data.length % 512)) % 512);
-  return Buffer.concat([
-    header(`${directory}/`, 0, '5', '0000755'),
-    header(`${directory}/${name}`, data.length, '0', '0000644'),
-    data,
-    padding,
-    Buffer.alloc(1024), // end of archive
-  ]);
+  const blocks = [header(`${directory}/`, 0, '5', '0000755')];
+  const folders = new Set();
+  for (const [name, content] of Object.entries(files)) {
+    const steps = name.split('/');
+    for (let depth = 1; depth < steps.length; depth += 1) {
+      const folder = steps.slice(0, depth).join('/');
+      if (!folders.has(folder)) blocks.push(header(`${directory}/${folder}/`, 0, '5', '0000755'));
+      folders.add(folder);
+    }
+    const data = Buffer.from(content);
+    const padding = Buffer.alloc((512 - (data.length % 512)) % 512);
+    blocks.push(header(`${directory}/${name}`, data.length, '0', '0000644'), data, padding);
+  }
+  return Buffer.concat([...blocks, Buffer.alloc(1024)]); // the last: end of archive
 }
 
 /** Docker log streams are framed: 8-byte header (stream, 0, 0, 0, length), then the text. */
@@ -647,7 +673,7 @@ export function demuxLogs(buffer) {
 // The launcher
 // ---------------------------------------------------------------------------
 
-export function createLauncher({ docker, config, script = () => readFileSync(HARNESS_SCRIPT), selfId = hostname(), helperTimeout = (container) => HELPER_TIMEOUT_MS[container] }) {
+export function createLauncher({ docker, config, script = () => readFileSync(HARNESS_SCRIPT), modules = () => harnessModules(), selfId = hostname(), helperTimeout = (container) => HELPER_TIMEOUT_MS[container] }) {
   let projectsHostDir = config.projectsHostDir; // looked up once if not configured
   let self = null; // this launcher's own container, as Docker describes it (looked up once)
   // The one-off containers that are running, by name. Each kind has one fixed name, so there is one of a kind at
@@ -962,7 +988,8 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     }
     if (created.status !== 201) throw new Error(`Could not create the harness container: ${dockerMessage(created)}`);
 
-    const copied = await docker.request('PUT', `${path}/archive?path=/`, { body: tarWithFile('harness', 'harness.py', script()), type: 'application/x-tar' });
+    // The script and its modules, as they lie in the repository: /harness/harness.py and /harness/harness_lib/*.py.
+    const copied = await docker.request('PUT', `${path}/archive?path=/`, { body: tarWithFiles('harness', { 'harness.py': script(), ...modules() }), type: 'application/x-tar' });
     if (copied.status !== 200) throw new Error(`Could not copy the harness into the container: ${dockerMessage(copied)}`);
 
     own.phase = 'starting the harness container';

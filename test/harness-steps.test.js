@@ -14,13 +14,13 @@ import { ROOT, TOKEN, python, hasGit, MEDIA, start, fakeLauncher, SHAPED } from 
 
 /** The model harness.py would pass to Claude Code for a step that names none, with this environment; null if it passes none. */
 function claudeCommandModel(env) {
-  const code = 'import json, harness; command = harness.claude_command("code"); print(json.dumps(command[command.index("--model") + 1] if "--model" in command else None))';
+  const code = 'import json; from harness_lib import tools; command = tools.claude_command("code"); print(json.dumps(command[command.index("--model") + 1] if "--model" in command else None))';
   return JSON.parse(execFileSync(python, ['-c', code], { cwd: ROOT, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', ...env }, encoding: 'utf8' }));
 }
 
-/** Evaluates a Python expression against harness.py, with `data` as the variable of that name. Sets come back as sorted lists. */
+/** Evaluates a Python expression against the modules `diffparts` and `pipeline` of harness.py, with `data` as the variable of that name. Sets come back as sorted lists. */
 function harnessEval(expression, data = null, env = {}) {
-  const code = `import json, sys, harness\ndata = json.load(sys.stdin)\nprint(json.dumps(${expression}, default=sorted))`;
+  const code = `import json, sys\nfrom harness_lib import diffparts, pipeline\ndata = json.load(sys.stdin)\nprint(json.dumps(${expression}, default=sorted))`;
   return JSON.parse(execFileSync(python, ['-c', code], { cwd: ROOT, input: JSON.stringify(data), env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', ...env }, encoding: 'utf8' }));
 }
 
@@ -155,9 +155,9 @@ test('harness.py does the step it is started for, or the first that is waiting, 
   assert.ok(!ticket.comments.some((comment) => /Step 4\/4 · Fix/.test(comment.body)));
 
   // The Python side has the same rules as the JavaScript side.
-  const shape = harnessEval('[harness.stages_of(data), [list(harness.stage_exits(data, n)) for n in range(len(harness.stages_of(data)))], [harness.send_back_target(data, i) for i in range(len(data))]]', SHAPED);
+  const shape = harnessEval('[pipeline.stages_of(data), [list(pipeline.stage_exits(data, n)) for n in range(len(pipeline.stages_of(data)))], [pipeline.send_back_target(data, i) for i in range(len(data))]]', SHAPED);
   assert.deepEqual(shape, [stagesOf(SHAPED).map((stage) => stage.steps), stageExits(SHAPED).map((exit) => [exit.done, exit.back]), SHAPED.map((step, index) => sendBackTarget(SHAPED, index))]);
-  const line = harnessEval('[[list(harness.stage_exits(data, n)) for n in range(len(data))], [harness.send_back_target(data, i) for i in range(len(data))]]', DEFAULT_PIPELINE);
+  const line = harnessEval('[[list(pipeline.stage_exits(data, n)) for n in range(len(data))], [pipeline.send_back_target(data, i) for i in range(len(data))]]', DEFAULT_PIPELINE);
   assert.deepEqual(line, [stageExits(DEFAULT_PIPELINE).map((exit) => [exit.done, exit.back]), DEFAULT_PIPELINE.map((step, index) => sendBackTarget(DEFAULT_PIPELINE, index))]);
 });
 
@@ -198,12 +198,12 @@ test('harness.py breaks a long diff into parts that can each be read alone, and 
   const diff = fileA + fileB;
 
   // Short enough: one part. Too long for one: cut where a file ends, and nothing is lost.
-  assert.deepEqual(harnessEval('harness.split_diff(data, 100000)', diff), [diff]);
-  const parts = harnessEval('harness.split_diff(data[0], data[1])', [diff, Math.max(fileA.length, fileB.length)]);
+  assert.deepEqual(harnessEval('diffparts.split_diff(data, 100000)', diff), [diff]);
+  const parts = harnessEval('diffparts.split_diff(data[0], data[1])', [diff, Math.max(fileA.length, fileB.length)]);
   assert.deepEqual(parts, [fileA, fileB]);
 
   // The index: per part its files and lines, what it defines, where it changes, what it removes, and what it needs from elsewhere.
-  const index = harnessEval('harness.diff_index(data)', parts);
+  const index = harnessEval('diffparts.diff_index(data)', parts);
   const lines = ({ path, added, removed, first, last, new: created, deleted }) => ({ path, added, removed, first, last, new: created, deleted });
   assert.deepEqual(index[0].files.map(lines), [{ path: 'a.js', added: 6, removed: 0, first: 1, last: 6, new: true, deleted: false }]);
   assert.deepEqual([index[0].functions, index[0].variables, index[0].uses, index[0].outside], [['loadItems', 'saveItem'], ['MAX_ITEMS'], {}, ['all']]);
@@ -213,7 +213,7 @@ test('harness.py breaks a long diff into parts that can each be read alone, and 
   assert.deepEqual(index[1].elsewhere.loadItems, [1, 'a.js', 2, 'export function loadItems(db) {'], 'with the line that defines each');
   assert.deepEqual(index[1].outside, ['TooMany', 'audit'], 'and what it calls that the ticket does not touch; "if" is not a call');
   assert.equal(
-    harnessEval('harness.render_index(harness.diff_index(data), current=2)', parts),
+    harnessEval('diffparts.render_index(diffparts.diff_index(data), current=2)', parts),
     [
       `Part 1 of 2 (${fileA.length} characters)`,
       '  a.js (new file, +6 -0)',
@@ -231,7 +231,7 @@ test('harness.py breaks a long diff into parts that can each be read alone, and 
   // Other languages name things differently.
   const py = ['diff --git a/m.py b/m.py', '--- a/m.py', '+++ b/m.py', '@@ -1,0 +1,6 @@', '+LIMIT = 3', '+total = 0', '+class Store:', '+    def save(self, item):', '+        count = len(item)', '+async def fetch(url):', ''].join('\n');
   const go = ['diff --git a/m.go b/m.go', '--- a/m.go', '+++ b/m.go', '@@ -1,0 +1,2 @@', '+func (s *Store) Save(item Item) error {', '+pub fn parse(input: &str) -> Ast {', ''].join('\n');
-  const other = harnessEval('[harness.index_part(text) for text in data]', [py, go]);
+  const other = harnessEval('[diffparts.index_part(text) for text in data]', [py, go]);
   assert.deepEqual([other[0].functions, other[0].variables], [['Store', 'fetch', 'save'], ['LIMIT', 'total']], 'an indented assignment is a local, not worth the index');
   assert.deepEqual(other[1].functions, ['Save', 'parse']);
 
@@ -239,22 +239,22 @@ test('harness.py breaks a long diff into parts that can each be read alone, and 
   const hunk = (start, n) => `@@ -${start},0 +${start},${n} @@\n${Array.from({ length: n }, (_, i) => `+const value${start + i} = compute(${start + i});\n`).join('')}`;
   const header = 'diff --git a/big.js b/big.js\nindex 1..2 100644\n--- a/big.js\n+++ b/big.js\n';
   const hunks = [hunk(1, 15), hunk(101, 15), hunk(201, 15)];
-  const pieces = harnessEval('harness.split_diff(data, 1000)', header + hunks.join(''));
+  const pieces = harnessEval('diffparts.split_diff(data, 1000)', header + hunks.join(''));
   assert.deepEqual(pieces, hunks.map((text) => header + text));
   // One hunk too long for a part: cut inside it, and the next piece says at which line it goes on.
   const long = header + hunk(1, 60);
-  const cut = harnessEval('harness.split_diff(data, 1000)', long);
+  const cut = harnessEval('diffparts.split_diff(data, 1000)', long);
   assert.ok(cut.length >= 3 && cut.every((piece) => piece.length <= 1000 && piece.startsWith(header)), `${cut.length} pieces`);
   assert.equal(cut.flatMap((piece) => piece.split('\n').filter((line) => line.startsWith('+const'))).join('\n'), long.split('\n').filter((line) => line.startsWith('+const')).join('\n'), 'no line lost, none twice');
   assert.match(cut[1], /\n@@ -1 \+\d+ @@ \(the same hunk, continued\)\n\+const value/);
-  const ranges = harnessEval('[[e["files"][0]["first"], e["files"][0]["last"]] for e in harness.diff_index(data)]', cut);
+  const ranges = harnessEval('[[e["files"][0]["first"], e["files"][0]["last"]] for e in diffparts.diff_index(data)]', cut);
   assert.equal(ranges[0][0], 1);
   assert.equal(ranges.at(-1)[1], 60);
   for (let i = 1; i < ranges.length; i++) assert.equal(ranges[i][0], ranges[i - 1][1] + 1, 'the line numbers of a continued hunk go on where the piece before stopped');
 
   // Beyond the limit of parts: indexed, marked as not read, and the step is told to say so. With the limit 0, the old cut.
   const env = { HARNESS_DIFF_CHARS: '1000', HARNESS_DIFF_PARTS: '2', HARNESS_BASE_BRANCH: 'main' };
-  const section = (reading, extra = {}) => harnessEval('(setattr(harness, "full_diff", lambda: data), "\\n".join(harness.changes_section(harness.branch_changes(), True, False, ' + reading + ', ["NOTE-ONE"])))[1]', long, { ...env, ...extra });
+  const section = (reading, extra = {}) => harnessEval('(setattr(diffparts, "full_diff", lambda: data), "\\n".join(diffparts.changes_section(diffparts.branch_changes(), True, False, ' + reading + ', ["NOTE-ONE"])))[1]', long, { ...env, ...extra });
   const first = section(2);
   assert.match(first, /^\n# Changes made for this ticket so far: part 2 of \d\n/);
   assert.match(first, /\nPart 3 of \d \(\d+ characters\) {3}\(not read: beyond the limit of 2 parts\)\n/);
@@ -264,7 +264,7 @@ test('harness.py breaks a long diff into parts that can each be read alone, and 
   assert.match(whole, /^\n# Changes made for this ticket so far \(diff against the base branch\)\n/);
   assert.match(whole, /\n\[\.\.\. diff cut off after 1000 characters \.\.\.\]$/);
   // An agent reads the diff itself; it is given the index and the command.
-  const agentic = harnessEval('(setattr(harness, "full_diff", lambda: data), "\\n".join(harness.changes_section(harness.branch_changes(), True, True)))[1]', long, env);
+  const agentic = harnessEval('(setattr(diffparts, "full_diff", lambda: data), "\\n".join(diffparts.changes_section(diffparts.branch_changes(), True, True)))[1]', long, env);
   assert.match(agentic, /Read it yourself, a file at\na time: `git diff origin\/main\.\.\.HEAD -- <file>`/);
   assert.match(agentic, /\n {2}big\.js \(lines 1-60, \+60 -0\)\n {4}defines: value1, value10,/);
   assert.doesNotMatch(agentic, /\+const value1 =/);

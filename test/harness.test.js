@@ -671,12 +671,13 @@ test('harness.py stops a step with everything it started when its time is up, an
   // summary first, a long diff in parts) has one limit for all of them. Here the first call is quick, the second
   // is stopped when the limit is up, and the third is not started any more.
   const code = `
-import json, time, harness
-harness.start_clock()
+import json, time
+from harness_lib import process
+process.start_clock()
 runs = []
 for seconds in ("0.2", "30", "30"):
     began = time.monotonic()
-    code, _, stopped = harness.run_process(["sleep", seconds], "The tool", cwd=".")
+    code, _, stopped = process.run_process(["sleep", seconds], "The tool", cwd=".")
     runs.append([code, stopped, time.monotonic() - began])
 print("RUNS " + json.dumps(runs))
 `;
