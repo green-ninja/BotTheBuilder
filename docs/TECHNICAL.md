@@ -1154,6 +1154,19 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
     one commit by "BotTheBuilder". The name reaches the script as an environment
     variable, never as script text. The launcher waits for the container,
     passes on its output if it failed, and removes it. One creation at a time.
+  - One-off containers in general (`runHelper`; they create a repository,
+    merge, read a diff, push): each kind has one fixed container name, so one
+    of a kind runs at a time and a second request of that kind is refused
+    ("busy") until the first is over. Different kinds do not wait for each
+    other. Each kind has a time limit (`HELPER_TIMEOUT_MS`: one minute to
+    create a repository, two to merge and to read a diff, ten to push). A
+    container that is not done by then is removed with force, which kills
+    it, and the request is refused with a message that says so; what it had
+    printed is not passed on. So a helper that stalls, such as a push on a
+    connection that went dead, ends by itself and blocks nothing after it.
+    The push also gives up on its own when the connection carries less than
+    1000 bytes a second for a minute (`http.lowSpeedLimit`,
+    `http.lowSpeedTime`).
   - A request that breaks these rules is refused with HTTP 400 before Docker
     is contacted.
 - Start sequence: remove the previous `botthebuilder-harness` (kept until then for its

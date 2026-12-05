@@ -2678,7 +2678,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'btbd-'));
   const socketPath = join(dir, 'docker.sock');
   // containers: the harness containers that exist, by name. `container` is the first one, which is all most tests need.
-  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }), pushes: [], repoPush: () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' }) };
+  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, live: {}, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }), pushes: [], repoPush: () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' }) };
   Object.defineProperty(daemon, 'container', {
     get: () => daemon.containers['botthebuilder-harness'] ?? null,
     set: (value) => {
@@ -2686,6 +2686,8 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       else delete daemon.containers['botthebuilder-harness'];
     },
   });
+  // live: the one-off containers that exist, by name. `helper` is the newest of them, or null if there is none.
+  Object.defineProperty(daemon, 'helper', { get: () => Object.values(daemon.live).at(-1) ?? null });
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -2696,24 +2698,34 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
     const send = (status, payload) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload));
     const missing = () => send(404, { message: 'No such container: botthebuilder-harness' });
 
-    // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
+    // The one-off containers: `daemon.repoInit(spec)` and so on play what each does and say how it ends
+    // ({ exit, output }), or that it does not end at all ({ hang: true }: it runs until it is removed).
     const helperName = ['botthebuilder-repo-init', 'botthebuilder-repo-merge', 'botthebuilder-repo-diff', 'botthebuilder-repo-push'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    const helper = daemon.live[helperName];
     if (route === 'POST /containers/create' && helperName) {
-      daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
-      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs, 'botthebuilder-repo-push': daemon.pushes })[helperName].push(daemon.helper.spec);
+      if (helper) return send(409, { message: `Conflict. The container name "/${helperName}" is already in use` });
+      daemon.live[helperName] = { spec: JSON.parse(body.toString()), exit: null };
+      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs, 'botthebuilder-repo-push': daemon.pushes })[helperName].push(daemon.live[helperName].spec);
       return send(201, { Id: 'helper1' });
     }
     if (helperName && req.method === 'DELETE') {
-      daemon.helper = null;
+      // Whoever waits for a container that is removed is told that it is gone.
+      helper?.waiting?.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: `No such container: ${helperName}` }));
+      delete daemon.live[helperName];
       return send(204);
     }
+    if (helperName && !helper) return send(404, { message: `No such container: ${helperName}` });
     if (helperName && route.endsWith('/start')) {
-      Object.assign(daemon.helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff, 'botthebuilder-repo-push': daemon.repoPush })[helperName](daemon.helper.spec));
+      Object.assign(helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff, 'botthebuilder-repo-push': daemon.repoPush })[helperName](helper.spec));
       return send(204);
     }
-    if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
+    if (helperName && route.endsWith('/wait')) {
+      if (!helper.hang) return send(200, { StatusCode: helper.exit });
+      helper.waiting = res;
+      return undefined;
+    }
     if (helperName && route.endsWith('/logs')) {
-      const text = Buffer.from(daemon.helper.output ?? '');
+      const text = Buffer.from(helper.output ?? '');
       const header = Buffer.alloc(8);
       header[0] = 2;
       header.writeUInt32BE(text.length, 4);
@@ -3368,6 +3380,46 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
   const answer = await fetch(`http://127.0.0.1:${server.address().port}/merge`, { method: 'POST', body: JSON.stringify({ repo: 'alpha', ticket: 9 }) });
   assert.equal(answer.status, 400);
   assert.equal((await answer.json()).conflict, true);
+});
+
+test('a one-off container that does not finish is stopped after a time, and holds up nothing but its own kind', async (t) => {
+  const daemon = await fakeDocker(t);
+  daemon.self = { Config: { Image: 'botthebuilder:local' } };
+  // In this test a push may take a fifth of a second; the others have plenty of time.
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(LAUNCHER_ENV), selfId: 'launcher-self', helperTimeout: (container) => (container === 'botthebuilder-repo-push' ? 200 : 10_000) });
+  const waitingFor = async (name) => {
+    for (let i = 0; i < 400 && !daemon.live[name]?.waiting; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(daemon.live[name]?.waiting, `${name} is running`);
+  };
+
+  // A push whose connection has gone dead: the container never ends by itself.
+  daemon.repoPush = () => ({ hang: true });
+  const began = Date.now();
+  const stalled = launcher.pushTicket({ ticket: 7, token: 'ghp_token' });
+  const outcome = assert.rejects(stalled, (err) => err instanceof Refused && err.message === 'The push did not finish within 0.2 seconds and was stopped. Nothing is held up by it; try again.');
+  await waitingFor('botthebuilder-repo-push');
+  // While it hangs, another push has to wait its turn, but a merge and the reading of a ticket's changes go ahead.
+  await assert.rejects(() => launcher.pushTicket({ ticket: 8, token: 'ghp_token' }), (err) => err instanceof Refused && /busy with another operation of this kind/.test(err.message));
+  daemon.repoMerge = () => ({ exit: 0, output: 'RESULT: merged botthebuilder/7-add-export into main\n' });
+  assert.deepEqual(await launcher.mergeTicket({ ticket: 7 }), { merged: true, branch: 'botthebuilder/7-add-export', base: 'main' });
+  assert.equal((await launcher.diffTicket({ ticket: 7 })).found, false);
+  assert.ok(daemon.live['botthebuilder-repo-push'], 'the push was still running all the while');
+
+  // When its time is up it is stopped and removed, and the caller is told.
+  await outcome;
+  assert.ok(Date.now() - began < 5000);
+  assert.deepEqual(daemon.live, {}, 'no container is left');
+  assert.equal(daemon.requests.filter((request) => request === 'DELETE /containers/botthebuilder-repo-push?force=true').length, 2, 'removed with force, which also kills it');
+  // And the next push is carried out: nothing has to be restarted.
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: pushed botthebuilder/7-add-export main 0123abc4 octo/proj\n' });
+  assert.equal((await launcher.pushTicket({ ticket: 7, token: 'ghp_token' })).pushed, true);
+
+  // The limits that apply unless a test says otherwise: minutes, and the longest for the push.
+  const usual = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(LAUNCHER_ENV), selfId: 'launcher-self' });
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' });
+  assert.equal((await usual.pushTicket({})).remote, 'octo/proj', 'a helper that ends in time is not touched by them');
+  // The push itself gives up on a connection that carries next to nothing, long before that.
+  assert.match(PUSH_SCRIPT, /-c http\.lowSpeedLimit=1000 -c http\.lowSpeedTime=60 [^\n]*push --quiet/);
 });
 
 test('the merge script delivers a ticket branch safely in every situation', { skip: !hasGit ? 'needs git' : false }, (t) => {

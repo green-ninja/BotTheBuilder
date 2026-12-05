@@ -697,8 +697,9 @@ project in the pane "This Project", and store a **GitHub token** in the pane
   request's text. Only the ticket's own `botthebuilder/` branch is ever
   pushed, and only to the repository's own `origin`, which must be on
   GitHub.
-- If the push or the pull request fails (no remote, a token without rights),
-  the ticket says why in a comment, and "Open Pull Request" in the ticket
+- If the push or the pull request fails (no remote, a token without rights,
+  a connection that stalls: the push is given up after ten minutes at the
+  latest), the ticket says why in a comment, and "Open Pull Request" in the ticket
   (tab "Work") tries again. That button also publishes a ticket of a project that
   otherwise merges locally.
 - For a GitHub Enterprise server, set `HARNESS_GITHUB_URL` and

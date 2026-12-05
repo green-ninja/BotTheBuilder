@@ -44,6 +44,15 @@ const REPO_PUSH_CONTAINER = 'botthebuilder-repo-push';
 // The harness image that docker compose builds from Dockerfile.harness. It exists only on this machine.
 const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
+// How long each kind of one-off container may take before it is stopped, in milliseconds. They do small, local
+// things, except the push, which talks to GitHub and may have a large branch to send. Without a limit, one that
+// stalls (a push on a connection that went dead) would never end, and nothing of its kind could be done again.
+const HELPER_TIMEOUT_MS = {
+  [REPO_INIT_CONTAINER]: 60_000,
+  [REPO_MERGE_CONTAINER]: 120_000,
+  [REPO_DIFF_CONTAINER]: 120_000,
+  [REPO_PUSH_CONTAINER]: 600_000,
+};
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_MAX_SLOTS = 8; // how many harness containers may exist at a time unless the host says otherwise
 const MAX_SLOTS_LIMIT = 16;
@@ -221,6 +230,9 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/head
  *   - the token is handed to git by a credential helper that is defined on
  *     the command line and answers for the expected host only, so it is never
  *     part of a command line, a URL or a file, and no other host is given it.
+ * A connection that carries less than 1000 bytes a second for a minute is
+ * given up by git itself (http.lowSpeedLimit, http.lowSpeedTime), long before
+ * the launcher's own limit for the container.
  *
  * With TICKET_ID empty nothing is pushed: it only says which repository the
  * remote is. The last line printed is "RESULT: remote <owner>/<name>",
@@ -275,7 +287,7 @@ branch="\${found#* }"
 git init --quiet --bare "$work/push.git"
 printf '%s\\n' "$repo/.git/objects" > "$work/push.git/objects/info/alternates"
 git --git-dir="$work/push.git" update-ref "refs/heads/$branch" "$commit"
-if ! git --git-dir="$work/push.git" -c credential.helper= -c "credential.$host.helper=!f() { test \\"\\$1\\" = get && echo username=x-access-token && echo \\"password=\\$GITHUB_TOKEN\\"; }; f" \
+if ! git --git-dir="$work/push.git" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -c credential.helper= -c "credential.$host.helper=!f() { test \\"\\$1\\" = get && echo username=x-access-token && echo \\"password=\\$GITHUB_TOKEN\\"; }; f" \
      push --quiet "$host/$path.git" "refs/heads/$branch:refs/heads/$branch" 2>&1; then
   echo "The branch $branch could not be pushed to $name/$path (see above)."
   exit 5
@@ -623,10 +635,13 @@ export function demuxLogs(buffer) {
 // The launcher
 // ---------------------------------------------------------------------------
 
-export function createLauncher({ docker, config, script = () => readFileSync(HARNESS_SCRIPT), selfId = hostname() }) {
+export function createLauncher({ docker, config, script = () => readFileSync(HARNESS_SCRIPT), selfId = hostname(), helperTimeout = (container) => HELPER_TIMEOUT_MS[container] }) {
   let projectsHostDir = config.projectsHostDir; // looked up once if not configured
   let self = null; // this launcher's own container, as Docker describes it (looked up once)
-  let helperBusy = false; // one one-off container (create a repository, merge a branch) at a time
+  // The one-off containers that are running, by name. Each kind has one fixed name, so there is one of a kind at
+  // a time; different kinds do not wait for each other (a push that takes long does not keep a ticket's changes
+  // from being read).
+  const helpersBusy = new Set();
   const maxSlots = config.maxSlots ?? 1;
   // What the launcher itself knows about each slot, beyond what Docker reports.
   const slots = Array.from({ length: maxSlots }, () => ({
@@ -700,7 +715,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     const hostDir = await hostProjectsDir();
     if (!hostDir) throw new Refused('The projects folder is not available to the launcher.');
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_INIT_CONTAINER, repoInitSpec(config, { image, hostDir, name }));
+    const { exitCode, output } = await runHelper(REPO_INIT_CONTAINER, repoInitSpec(config, { image, hostDir, name }), { what: 'Creating the repository' });
     if (exitCode !== 0) {
       throw new Refused(`The repository could not be created: ${output || `exit code ${exitCode}`}. If this is a permission problem, set HARNESS_USER to the uid:gid that owns the projects folder.`);
     }
@@ -714,24 +729,41 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     return image;
   }
 
-  /** Runs one one-off container to the end and returns its exit code and output. It is removed afterwards. */
-  async function runHelper(container, spec, { tail = 40 } = {}) {
-    if (helperBusy) throw new Refused('The launcher is busy with another repository operation. Try again in a moment.');
-    helperBusy = true;
+  /**
+   * Runs one one-off container to the end and returns its exit code and
+   * output. It is removed afterwards. `what` names the operation in words,
+   * for the message when it does not finish: a container that takes longer
+   * than its kind may (helperTimeout) is stopped and removed like one that
+   * ended, so that the operation is over, refused, and can be asked for again.
+   */
+  async function runHelper(container, spec, { tail = 40, what = 'The operation' } = {}) {
+    if (helpersBusy.has(container)) throw new Refused('The launcher is busy with another operation of this kind. Try again in a moment.');
+    helpersBusy.add(container);
     const path = `/containers/${container}`;
+    let timer;
     try {
       await docker.request('DELETE', `${path}?force=true`);
       const created = await docker.request('POST', `/containers/create?name=${container}`, { body: spec });
       if (created.status !== 201) throw new Error(`Could not create the helper container: ${dockerMessage(created)}`);
       const started = await docker.request('POST', `${path}/start`);
       if (started.status !== 204) throw new Error(`Could not start the helper container: ${dockerMessage(started)}`);
-      const waited = await docker.request('POST', `${path}/wait`);
+      const limit = helperTimeout(container);
+      const ended = docker.request('POST', `${path}/wait`);
+      ended.catch(() => {}); // if the time runs out first, how this request ends (the container is removed under it) is nobody's concern
+      const late = new Promise((resolve) => {
+        timer = setTimeout(resolve, limit, null);
+      });
+      const waited = await Promise.race([ended, late]);
+      // What it printed until then is not passed on: it was cut off anywhere, and for a push it has not been looked through for credentials.
+      if (waited === null) throw new Refused(`${what} did not finish within ${limit / 1000} seconds and was stopped. Nothing is held up by it; try again.`);
       const exitCode = parseJson(waited.body.toString())?.StatusCode;
       const output = demuxLogs((await docker.request('GET', `${path}/logs?stdout=1&stderr=1&tail=${tail}`)).body).trim();
       return { exitCode, output };
     } finally {
+      clearTimeout(timer);
+      // Removing with force also kills a container that is still running.
       await docker.request('DELETE', `${path}?force=true`).catch(() => {});
-      helperBusy = false;
+      helpersBusy.delete(container);
     }
   }
 
@@ -748,7 +780,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_MERGE_CONTAINER, mergeSpec(config, { image, repoPath, ticket, base }));
+    const { exitCode, output } = await runHelper(REPO_MERGE_CONTAINER, mergeSpec(config, { image, repoPath, ticket, base }), { what: 'The merge' });
     // Exit code 6: the branch conflicts with the base branch. The caller is told, because that is something an agent can put right.
     if (exitCode !== 0) throw Object.assign(new Refused(output || `The merge failed with exit code ${exitCode}.`), { conflict: exitCode === 6 });
     const result = output.split('\n').at(-1).match(/^RESULT: merged (.+) into (.+)$/);
@@ -767,7 +799,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base }), { tail: 'all' });
+    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base }), { tail: 'all', what: 'Reading the changes' });
     if (exitCode !== 0) throw new Refused(output.slice(-2000) || `Reading the changes failed with exit code ${exitCode}.`);
     const result = output.match(/^RESULT: diff (.+) against (.+)$/m);
     if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false };
@@ -798,7 +830,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
     if (!asking && (typeof token !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(token))) throw new Refused('token is required: a GitHub token that may push to the repository');
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_PUSH_CONTAINER, pushSpec(config, { image, repoPath, ticket: asking ? null : ticket, base, token: asking ? null : token }));
+    const { exitCode, output } = await runHelper(REPO_PUSH_CONTAINER, pushSpec(config, { image, repoPath, ticket: asking ? null : ticket, base, token: asking ? null : token }), { what: 'The push' });
     // What git printed may quote the address it pushed to; the token is not in it, but nothing of a URL's credentials would be passed on either.
     const said = output.replace(/\/\/[^/@\s]+@/g, '//');
     if (exitCode !== 0) throw new Refused(said.slice(-1500) || `The push failed with exit code ${exitCode}.`);
