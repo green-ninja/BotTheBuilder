@@ -1367,7 +1367,7 @@ def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
         )
     except OSError as error:
         raise TicketFailed(
-            "%s could not be started (%s). The program has to be installed in the harness image (HARNESS_IMAGE); see the README on coding tools." % (name, error)
+            "%s could not be started (%s). The program has to be installed in the harness image (HARNESS_IMAGE); see 'Coding tools' in docs/USER_GUIDE.md." % (name, error)
         )
     stopped = []  # why the tool was stopped, if it was
 
