@@ -3,9 +3,9 @@
 
 import { $, api, el, toast } from './dom.js';
 import { BROWSER_NOTIFY_KEY, browserNotifications, refreshHarness } from './harness.js';
+import { hideFloating } from './menus.js';
 import { projectSettingsPath } from './pipeline-editor.js';
 import { state } from './state.js';
-import { hideFloating } from '../app.js';
 
 // --- Harness settings ----------------------------------------------------------
 

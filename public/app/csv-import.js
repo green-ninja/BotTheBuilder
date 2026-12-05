@@ -2,8 +2,8 @@
 
 import { matchesFilters } from '../filters.js';
 import { $, api, toast } from './dom.js';
+import { hasProjects, refresh } from './projects.js';
 import { state } from './state.js';
-import { hasProjects, refresh } from '../app.js';
 
 export const importDialog = $('#import-dialog');
 export const importForm = $('#import-form');

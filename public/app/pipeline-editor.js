@@ -6,8 +6,8 @@ import { OTHER_MODEL, modelChoices } from '../models.js';
 import { $, api, confirmAlert, el, icon, toast } from './dom.js';
 import { refreshHarness } from './harness.js';
 import { closePanel, mayLeaveTicket } from './inspector.js';
+import { hideFloating } from './menus.js';
 import { state } from './state.js';
-import { hideFloating } from '../app.js';
 
 // --- Pipeline editor -----------------------------------------------------------
 

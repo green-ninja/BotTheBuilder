@@ -7,8 +7,9 @@ import { readyProblems } from '../ready.js';
 import { $, api, confirmAlert, el, toast } from './dom.js';
 import { assigneeChip, assigneeRole, docsChecklist } from './format.js';
 import { closePanel, docsChecked, openItem } from './inspector.js';
+import { hideFloating, showCardMenu } from './menus.js';
+import { hasProjects, refresh } from './projects.js';
 import { state } from './state.js';
-import { hasProjects, hideFloating, refresh, showCardMenu } from '../app.js';
 
 export const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 export const board = $('#board');

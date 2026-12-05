@@ -6,8 +6,8 @@ import { renderBoard } from './board.js';
 import { $, api, el, toast } from './dom.js';
 import { formatCost, formatDuration, formatTokens, formatUsage } from './format.js';
 import { TOOL_LABELS } from './pipeline-editor.js';
+import { hasProjects, renderHarnessDependents } from './projects.js';
 import { state } from './state.js';
-import { hasProjects, renderHarnessDependents } from '../app.js';
 
 // ---------------------------------------------------------------------------
 // Aider harness

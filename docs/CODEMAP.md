@@ -296,8 +296,12 @@ browser (public/app.js refreshHarness)
 │   │   ├── format.js
 │   │   ├── harness.js
 │   │   ├── inspector.js
+│   │   ├── keys.js
+│   │   ├── lists.js
 │   │   ├── log.js
+│   │   ├── menus.js
 │   │   ├── pipeline-editor.js
+│   │   ├── projects.js
 │   │   ├── settings.js
 │   │   └── state.js
 │   ├── app.js
@@ -355,11 +359,15 @@ browser (public/app.js refreshHarness)
 | `public/app/format.js` | `formatTime`, `assigneeChip`, `assigneeRole`, `renderMarkdown`, `docsChecklist`, `formatDuration`, `formatTokens`, `formatCost`, `formatUsage` | `initials` |
 | `public/app/harness.js` | `describeHarness`, `dismissNotice`, `BROWSER_NOTIFY_KEY`, `browserNotifications`, `refreshHarness`, `harnessAction`, `showStats` | `harnessNotice`, `harnessTrouble`, `rememberDismissed`, `renderHarness` |
 | `public/app/inspector.js` | `panel`, `itemForm`, `commentForm`, `docsChecked`, `parseTicketNumbers`, `panelUnsaved`, `mayLeaveTicket`, `leavePanel`, `closePanel`, `panelTabs`, `showPanelTab`, `openNewItem`, `openItem`, `uploadFile`, `addFiles`, `runTitle`, `refreshPanel`, `setInspectorWidth` | `fieldValues`, `markSelected`, `showPanel`, `renderPanel`, `describeActivity`, `formatSize`, `preview`, `attachmentRow`, `renderPendingFiles`, `runBy`, `runRow` |
+| `public/app/keys.js` | `showShortcuts`, `moveToCard`, `KEY_ACTIONS` | - |
+| `public/app/lists.js` | `loadComparison`, `createReplay`, `showLessons`, `submitLesson`, `showPlans`, `submitPlan`, `showSuggestions` | `proposedTicket` |
 | `public/app/log.js` | `stopLogRefresh`, `showRunLog`, `showHarnessLog` | `selectingInLog`, `showLogText`, `startLogRefresh` |
+| `public/app/menus.js` | `hideFloating`, `floatingStops`, `floatUnder`, `toggleArchived`, `deleteTicket`, `showCardMenu` | `showFloating` |
 | `public/app/pipeline-editor.js` | `TOOL_LABELS`, `pipelineView`, `pipelineError`, `draftSteps`, `pipelineChanged`, `drawPipelineArrows`, `selectPipelineStep`, `projectSettingsPath`, `loadPipelineEditor`, `openPipeline`, `mayDropPipelineChanges`, `closePipeline`, `savePipeline` | `columnLabel`, `svg`, `modelsUsedWith`, `stepModelFields`, `formRow`, `stackRow`, `formGroup`, `blockDetail`, `renderPipelineFlow`, `renderPipelineInspector`, `renderPipelineStatus`, `renderPipeline`, `addPipelineStep`, `movePipelineStep` |
+| `public/app/projects.js` | `hasProjects`, `narrowScreen`, `renderSidebar`, `setSidebar`, `projectOptions`, `unlock`, `renderHarnessDependents`, `createProject`, `refresh` | `refreshProjects`, `switchProject` |
 | `public/app/settings.js` | `settingsDialog`, `settingsForm`, `variableForm`, `NOTIFY_EVENTS`, `settingsTabs`, `showSettingsPane`, `openSettings`, `toggleBrowserNotify`, `saveSettings`, `saveProjectSettings` | `describeLlm`, `settingsError`, `renderSettings`, `renderProjectSettings`, `renderBrowserNotify` |
 | `public/app/state.js` | `state` | - |
-| `public/app.js` | `hasProjects`, `projectOptions`, `renderHarnessDependents`, `loadComparison`, `refresh`, `hideFloating`, `showCardMenu` | `createProject`, `renderSidebar`, `setSidebar`, `unlock`, `refreshProjects`, `createReplay`, `showLessons`, `submitLesson`, `proposedTicket`, `showPlans`, `submitPlan`, `showSuggestions`, `switchProject`, `showFloating`, `floatingStops`, `floatUnder`, `toggleArchived`, `deleteTicket`, `showShortcuts`, `moveToCard` |
+| `public/app.js` | - | - |
 | `public/diff.js` | `parsePatch` | - |
 | `public/digest.js` | `digestNote` | - |
 | `public/dismiss.js` | `outsideFrame`, `dismiss`, `closeOnOutsideClick` | - |
