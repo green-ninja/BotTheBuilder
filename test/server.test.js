@@ -1124,6 +1124,8 @@ test('a failed step sets its ticket aside while the others go on; provider troub
   };
   const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
   const started = () => launcher.starts.map((payload) => Number(payload.env.HARNESS_TICKET));
+  // Exit code 3 says "this may pass": it is the model provider that had trouble, or the board that did not answer.
+  const keptFailing = (tries) => `Its step 1 (Plan) was tried ${tries} times and kept failing for a reason that usually passes: the model provider had trouble, or the board did not answer. The log of the last run says which.`;
   await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
 
   // The settings: how often to try again, and where to send a message when something needs the human.
@@ -1169,9 +1171,9 @@ test('a failed step sets its ticket aside while the others go on; provider troub
   exits(3);
   view = await next();
   ticket = await item(a);
-  assert.deepEqual([ticket.status, ticket.hold_kind, ticket.hold_reason], ['In Progress', 'failed', 'The model provider kept failing: its step 1 (Plan) was tried 3 times.']);
+  assert.deepEqual([ticket.status, ticket.hold_kind, ticket.hold_reason], ['In Progress', 'failed', keptFailing(3)]);
   assert.deepEqual([started(), view.held, view.state], [[a, a, a, b], false, 'running']);
-  assert.deepEqual([sent.at(-1).event, sent.at(-1).ticket, sent.at(-1).message], ['hold', { id: a, title: 'A', project: '' }, `Ticket #${a} is on hold. The model provider kept failing: its step 1 (Plan) was tried 3 times.`]);
+  assert.deepEqual([sent.at(-1).event, sent.at(-1).ticket, sent.at(-1).message], ['hold', { id: a, title: 'A', project: '' }, `Ticket #${a} is on hold. ${keptFailing(3)}`]);
   assert.equal(sent.at(-1).text, `BotTheBuilder: ${sent.at(-1).message}`);
 
   // A question and a ticket that is ready for review are worth a message too.
@@ -1239,7 +1241,7 @@ test('a failed step sets its ticket aside while the others go on; provider troub
   await human('POST', '/api/harness/start');
   exits(3);
   await next();
-  assert.equal((await item(e)).hold_reason, 'The model provider kept failing: its step 1 (Plan) was tried 1 times.');
+  assert.equal((await item(e)).hold_reason, keptFailing(1));
 
   // If the server is restarted, what it remembers is gone, but the records are not: a container whose failure
   // was dealt with (its ticket is on hold) is no reason to hold everything again.
@@ -2902,6 +2904,32 @@ function slowLauncher() {
   return slowed;
 }
 
+test('a harness that gave up before it had taken its ticket holds up nothing: the ticket is started again', async (t) => {
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-05T10:00:00Z');
+  const { human, itemIn, harness } = await start(t, { launcher, now: () => clock });
+  const next = (seconds = 60) => {
+    clock += seconds * 1000;
+    return harness.tick();
+  };
+  const id = await itemIn('To Do', { title: 'A' });
+  await next();
+  assert.equal(launcher.starts.length, 1);
+  // The board was being restarted: the harness could not reach it, waited, and gave up with the exit code for
+  // "this may pass", without ever having claimed the ticket.
+  launcher.state = { state: 'exited', exit_code: 3 };
+  await next();
+  const view = await next();
+  const ticket = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual([ticket.status, ticket.hold_reason, view.held], ['To Do', null, false], 'nothing is on hold, and nothing is held up');
+  assert.ok(launcher.starts.length >= 2, 'the ticket was started again');
+  assert.equal(Number(launcher.starts.at(-1).env.HARNESS_TICKET), id);
+  // Any other failure before the ticket was taken still stops everything, as before: that is not one ticket's trouble.
+  launcher.state = { state: 'exited', exit_code: 1 };
+  await next();
+  assert.equal((await next()).held, true);
+});
+
 test('the supervisor does one thing at a time: a tick that comes due during another is left out, Start and Stop wait their turn, and a run is settled once', async (t) => {
   const launcher = slowLauncher();
   const pending = Symbol('pending');
@@ -3048,9 +3076,8 @@ test('a harness container that hangs is stopped from outside after three time li
   assert.equal(view.held, false);
 });
 
-test('with several containers at work, one that hangs has its ticket put on hold at once and is stopped when the others are through', async (t) => {
+test('with several containers at work, only the one that hangs is stopped and its ticket put on hold; the others go on', async (t) => {
   const MINUTE = 60_000;
-  // The launcher stops all its containers at once, so a stop while another ticket is being worked on would end that work too.
   const launcher = parallelLauncher(2);
   let clock = 1_000_000;
   const { human, agent, itemIn, harness, db } = await start(t, { launcher, now: () => clock });
@@ -3068,21 +3095,21 @@ test('with several containers at work, one that hangs has its ticket put on hold
   assert.deepEqual(launcher.slots.map((slot) => [slot.state, slot.ticket]), [['running', hangs], ['running', works]]);
 
   let view = await after(21); // 71 minutes for the first, 21 for the second
-  assert.deepEqual(launcher.calls, [], 'nothing is stopped while a container is at work that is within its time');
+  assert.deepEqual(launcher.calls, ['stop 0'], 'the container that hangs is stopped, and only that one');
+  assert.deepEqual(launcher.slots.map((slot) => [slot.state, slot.ticket]), [['exited', hangs], ['running', works]], 'the one within its time is still at work');
   const item = (await human('GET', `/api/items/${hangs}`)).data;
-  assert.equal(item.hold_kind, 'timeout', 'but the ticket is on hold already, and says why');
-  assert.match(item.comments.at(-1).body, /Other harness containers are at work, and the launcher can only stop all of them at once, so this one is stopped as soon as they are through\./);
-  assert.deepEqual([item.runs.map((run) => run.outcome), view.workers.map((entry) => entry.id)], [[null], [works]]);
+  assert.equal(item.hold_kind, 'timeout', 'its ticket is on hold, and says why');
+  assert.match(item.comments.at(-1).body, /The container was stopped\./);
+  assert.deepEqual([item.runs.map((run) => [run.outcome, run.exit_code]), view.workers.map((entry) => entry.id)], [[['stopped', 143]], [works]]);
   await after(5);
   assert.equal((await human('GET', `/api/items/${hangs}`)).data.comments.filter((comment) => /^\*\*On hold/.test(comment.body)).length, 1, 'said once');
-  assert.deepEqual(launcher.calls, []);
+  assert.deepEqual(launcher.calls, ['stop 0'], 'and stopped once');
 
-  // The other container comes to its end: now stopping hits only the one that hangs.
+  // The other container comes to its end by itself.
   await agent('POST', `/items/${works}/step`, { step: 0, output: 'Planned.' });
   launcher.exit(1);
   view = await after(1);
-  assert.deepEqual(launcher.calls, ['stop']);
-  assert.deepEqual(db.listRuns(hangs).map((run) => [run.outcome, run.exit_code]), [['stopped', 143]]);
+  assert.deepEqual(launcher.calls, ['stop 0']);
   assert.deepEqual(db.listRuns(works).map((run) => run.outcome).slice(0, 1), ['done'], 'the run that was within its time ended by itself, as done');
   assert.equal(view.held, false, 'and the harness goes on');
   view = await after(1);
@@ -3121,9 +3148,10 @@ function parallelLauncher(count) {
     fake.slots[payload.slot] = { ...idle(payload.slot), state: 'running', ticket: Number(payload.env.HARNESS_TICKET) };
     return fake.status();
   };
-  fake.stop = async () => {
-    fake.calls.push('stop');
-    for (const entry of fake.slots) if (entry.state === 'running') Object.assign(entry, { state: 'exited', exit_code: 143, stopped: true });
+  // Without a slot it stops every container; with one, only that.
+  fake.stop = async (slot = null) => {
+    fake.calls.push(slot === null ? 'stop' : `stop ${slot}`);
+    for (const entry of fake.slots) if (entry.state === 'running' && (slot === null || entry.slot === slot)) Object.assign(entry, { state: 'exited', exit_code: 143, stopped: true });
     return fake.status();
   };
   fake.logs = async (tail, slot) => `log of slot ${slot}`;
@@ -3540,7 +3568,12 @@ test('the launcher runs several harness containers side by side, each in a numbe
   assert.equal(await (await fetch(`${base}/logs?tail=5&slot=1`)).text(), '[harness] ticket #11\nfrom botthebuilder-harness-2\n');
   assert.equal((await fetch(`${base}/start`, { method: 'POST', body: JSON.stringify({ agent_token: 'tok', slot: 7 }) })).status, 400);
 
-  // Stop ends all of them.
+  // Stop with a slot ends only that container (one that hangs, while the others are at work), as the board asks for it.
+  const one = await (await fetch(`${base}/stop`, { method: 'POST', body: JSON.stringify({ slot: 2 }) })).json();
+  assert.deepEqual(one.slots.map((slot) => [slot.state, slot.stopped]), [['running', false], ['running', false], ['exited', true]]);
+  assert.equal((await fetch(`${base}/stop`, { method: 'POST', body: JSON.stringify({ slot: 9 }) })).status, 400, 'a slot there is not');
+
+  // Stop without one ends all of them.
   daemon.containers['botthebuilder-harness-2'] = { ...daemon.containers['botthebuilder-harness-2'], Running: false, Status: 'exited', ExitCode: 0 };
   const stopped = await launcher.stop();
   assert.deepEqual(stopped.slots.map((slot) => [slot.state, slot.exit_code, slot.stopped]), [['exited', 143, true], ['exited', 0, false], ['exited', 143, true]]);

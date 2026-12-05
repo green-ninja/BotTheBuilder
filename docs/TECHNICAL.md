@@ -1096,9 +1096,8 @@ and decides whether to start a container, and for which ticket.
   A plan is failed with the reason. If the container had not taken its
   ticket yet, the ticket stays in To Do and the state becomes
   `needs_config` until Start, so that no second container is sent after
-  the first. The launcher's `POST /stop` stops all containers, so the stop
-  waits until every container that is up is one that hangs; the item is on
-  hold from the first moment. The limit is the setting as it is now, not as
+  the first. Only the container that hangs is stopped (the launcher's
+  `POST /stop` takes a slot); what the others are working on goes on. The limit is the setting as it is now, not as
   it was when the run started.
 - Hold of everything (`held`): while a harness container has `exited` with a
   non-zero code that was not settled on a ticket (a configuration problem,
@@ -1179,7 +1178,8 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
   outside the range is refused. Every container carries the label
   `botthebuilder.ticket`, and a start for a ticket that another running
   container carries is refused, so one ticket is never worked on twice at
-  once. `POST /stop` stops all of them; `GET /logs?slot=n` reads one.
+  once. `POST /stop` stops all of them, or with `{"slot": n}` only that
+  one; `GET /logs?slot=n` reads one.
   `GET /status` answers with the first slot's state at the top level, as when
   there was only one, and every slot under `slots`.
 - Download cache: with `cache: true` in a start request (the board's setting

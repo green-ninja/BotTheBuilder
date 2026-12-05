@@ -1012,9 +1012,12 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   }
 
   /** Stops every harness container that is running. */
-  async function stop() {
+  /** Stops the harness containers: all of them, or only the one in slot `only` (one that hangs, while the others are at work). */
+  async function stop(only = null) {
+    if (only !== null) assertSlot(only);
     await Promise.all(
       slots.map(async (own, slot) => {
+        if (only !== null && slot !== only) return;
         if (own.starting) await own.starting;
         const res = await docker.request('POST', `${containerPath(slot)}/stop?t=10`);
         if (res.status === 204) own.stoppedOnRequest = true;
@@ -1054,7 +1057,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       if (route === 'POST /merge') return json(200, await mergeTicket(await readBody(req)));
       if (route === 'POST /diff') return json(200, await diffTicket(await readBody(req)));
       if (route === 'POST /push') return json(200, await pushTicket(await readBody(req)));
-      if (route === 'POST /stop') return json(200, await stop());
+      if (route === 'POST /stop') return json(200, await stop((await readBody(req)).slot ?? null));
       if (route === 'GET /logs') {
         const slot = url.searchParams.has('slot') ? Number(url.searchParams.get('slot')) : 0;
         return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(await logs(url.searchParams.get('tail') ?? undefined, slot));

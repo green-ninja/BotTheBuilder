@@ -852,7 +852,8 @@ export function launcherClient(baseUrl) {
     pushTicket: ({ repo, ticket, base, token }) => call('POST', '/push', { repo, ticket, base, token }),
     diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
     start: ({ agentToken, repo, env, slot = 0, cache = false }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot, cache }),
-    stop: () => call('POST', '/stop'),
+    // slot: only that container; without it, all of them.
+    stop: (slot = null) => call('POST', '/stop', slot === null ? undefined : { slot }),
     logs: (tail, slot = 0) => call('GET', `/logs?tail=${tail}&slot=${slot}`),
   };
 }
@@ -1510,6 +1511,16 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   function settle(run, slot, outcome) {
     const item = db.getItem(run.item_id);
     const mine = item && item.status === 'In Progress' && item.claimed_by === last.agent && !item.hold_reason;
+    // A harness that could not reach the board gives up, after minutes of trying, in the way that says "this may
+    // pass". If it had not taken its ticket yet, there is nothing to retry or to put on hold: the ticket is still
+    // in To Do and is started like any other, and the container that gave up needs nobody's attention. (Its own
+    // minutes of waiting are the pause between two tries.)
+    if (!mine && item?.status === 'To Do' && slot?.state === 'exited' && slot.exit_code === TRANSIENT_EXIT) {
+      acknowledged.set(slot.slot, signature(slot));
+      // Starting it once more is not "the same work again without progress": the first try never reached the board.
+      forget(item.id);
+      return;
+    }
     if (!mine || slot?.state !== 'exited' || slot.exit_code === CONFIG_EXIT) return;
     const { steps } = loadPipeline(db, item.project);
     const step = `step ${run.step + 1}${steps[run.step] ? ` (${steps[run.step].name})` : ''}`;
@@ -1519,7 +1530,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     } else if (outcome === 'failed' || outcome === 'no_progress') {
       let reason = `Its ${step} failed. The last comment on the ticket says why.`;
       if (outcome === 'no_progress') reason = `The harness run for its ${step} ended without making progress. The log of that run may say why.`;
-      else if (slot.exit_code === TRANSIENT_EXIT) reason = `The model provider kept failing: its ${step} was tried ${item.retries + 1} times.`;
+      else if (slot.exit_code === TRANSIENT_EXIT) reason = `Its ${step} was tried ${item.retries + 1} times and kept failing for a reason that usually passes: the model provider had trouble, or the board did not answer. The log of the last run says which.`;
       done = db.holdItem(item.id, outcome === 'failed' ? 'failed' : 'stalled', reason);
       if (done) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
     }
@@ -1768,7 +1779,6 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const plans = db.runningPlans().filter(hangs);
     if (runs.length + plans.length === 0) return;
     const hung = new Set([...runs, ...plans].map((work) => work.slot));
-    const stopping = slots().filter(active).every((slot) => hung.has(slot.slot));
     for (const run of runs) {
       const item = db.getItem(run.item_id);
       const step = `step ${run.step + 1}${run.step_name ? ` (${run.step_name})` : ''}`;
@@ -1776,14 +1786,14 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       const comment =
         `**On hold: the harness container for ${step} did not come to an end**\n\n` +
         `It was still running after ${waited} minutes. The time limit of a step is ${minutes} minutes (in the harness settings), and no working step takes ${WATCHDOG_LIMITS} times that. ` +
-        `${stopping ? 'The container was stopped.' : 'Other harness containers are at work, and the launcher can only stop all of them at once, so this one is stopped as soon as they are through.'} ` +
+        'The container was stopped. ' +
         'The log of the run, under Runs, may show where it hung. Press **Resume** in the ticket to have the step run again.';
       // Only a ticket that is In Progress can be put on hold; one whose container never took it stays in To Do (see below).
       if (item && db.holdItem(item.id, 'timeout', reason, { comment })) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
     }
-    if (!stopping) return;
+    // Only the containers that hang are stopped: what the others are working on goes on.
     try {
-      last = await launcher.stop();
+      for (const slot of hung) last = await launcher.stop(slot);
     } catch {
       return; // the next tick tries again
     }
