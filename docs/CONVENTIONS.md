@@ -25,8 +25,17 @@ Documentation is part of every change. A ticket with stale docs has failed.
    `<!-- codemap:end -->` markers. Never edit between them; the script
    overwrites that part.
 4. Keep docs accurate and concise. Describe what exists, not plans.
-5. Add one entry to `docs/CHANGELOG.md` per completed ticket: date, ticket id
-   and title, what changed, files touched. Newest first.
+5. Add one entry to `docs/CHANGELOG.md` per completed ticket, newest first.
+   An entry is a heading `### <date> · <title>` (with the ticket number
+   before the title, as `#12`, if the change came through the board, and
+   nothing in its place if the owner asked for it directly), then the
+   owner's request in their own words if there is one, what changed, and the
+   files touched. Entries stand under a heading `## <version>`: the version
+   the change raised `package.json` to. An entry that does not raise the
+   version goes under `## Not yet in a version` at the top of the file, and
+   that heading is given the number when the version is next raised. Do not
+   write "(no ticket id)" or that a change was requested directly: the first
+   lines of the changelog say so once.
 6. When submitting a ticket for review, report the doc files you changed in
    `docs_files`. If none needed to change, set `docs_updated` to `false` and
    give the reason.
@@ -39,16 +48,22 @@ Which doc to update:
 | What the agent may do or how it should work | `AGENT_API.md`, `docs/TECHNICAL.md` (workflow) |
 | A workflow rule or where it is enforced | `docs/TECHNICAL.md`, `docs/CODEMAP.md` (rule table), `docs/USER_GUIDE.md` if the human notices it |
 | A table, column or constraint | `docs/TECHNICAL.md` (data model and the list of upgrade steps), `openapi.json` schemas if exposed |
-| An environment variable or default | `README.md` (configuration, or the harness settings table), `.env.example`, `docker-compose.yml`, `docs/TECHNICAL.md` |
-| The pipeline: default steps, step kinds, how steps hand over | `README.md` (The pipeline), `docs/USER_GUIDE.md` (The pipeline), `docs/TECHNICAL.md` (Pipeline, Harness), `openapi.json` |
-| The harness, the launcher or how Aider is invoked | `README.md` (The Aider harness), `docs/USER_GUIDE.md`, `docs/TECHNICAL.md` (Aider harness, security model) |
+| An environment variable or default | `README.md` (Configuration: the two tables of variables), `.env.example`, `docker-compose.yml`, `docs/TECHNICAL.md`; `docs/USER_GUIDE.md` where it explains what the variable is for |
+| A setting of the board (the Settings window) | `docs/USER_GUIDE.md` (the table under "Setting it up", and the section on its subject), `docs/TECHNICAL.md` |
+| The pipeline: default steps, step kinds, how steps hand over | `docs/USER_GUIDE.md` (The pipeline), `docs/TECHNICAL.md` (Pipeline, Harness), `openapi.json` |
+| The harness, the launcher or how Aider is invoked | `docs/USER_GUIDE.md` (Letting Aider do the work; What runs, and with which rights), `docs/TECHNICAL.md` (Aider harness, security model) |
 | The UI | `docs/USER_GUIDE.md` |
-| Dockerfile or Compose setup | `README.md`, `docs/TECHNICAL.md` (deployment) |
+| Installing, upgrading, backup and restore, Dockerfile or Compose setup | `README.md` (Quick start, Keeping a copy of your data), `docs/USER_GUIDE.md` (Upgrading; What runs, and with which rights), `docs/TECHNICAL.md` (deployment) |
+| What the product can do, seen as a whole (a new feature) | `README.md` (Features, How it works): a line at most. How it works and how to use it goes in `docs/USER_GUIDE.md` |
 | Files or exported functions | `docs/CODEMAP.md` (prose and `npm run codemap`) |
 | Anything | `docs/CHANGELOG.md` |
 
-Audiences: `docs/USER_GUIDE.md` is for the human and contains no
-implementation details. `AGENT_API.md` is addressed to the agent.
+Audiences: `README.md` is the front page: what the product is, how to
+install and configure it, and where the other documents are. It does not
+describe how to use a feature; that is written once, in the user guide.
+`docs/USER_GUIDE.md` is for the human who uses the board and looks after
+its installation: it says what the tool does and how to use it, not how the
+code does it. `AGENT_API.md` is addressed to the agent.
 `docs/TECHNICAL.md` and `docs/CODEMAP.md` are for whoever changes the code.
 
 Two tests guard the docs: one fails if `openapi.json` and the server's routes

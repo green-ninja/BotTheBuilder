@@ -1,13 +1,19 @@
 # Changelog
 
-One entry per completed ticket, newest first. Each entry has the date, the
-ticket id and title, what changed, and the files touched.
+One entry per completed ticket, newest first. Entries stand under the
+version that carried them; an entry that names no version stands under the
+next version after it. Each entry has the date, the title, what changed and
+the files touched. An entry without a ticket number was asked for by the
+owner directly, not through the board; the request is quoted where it was
+recorded.
 
-## 2026-12-05 · (no ticket id) Fixes from a review of the whole project (1.39.0)
+## 1.39.0
 
-Requested directly by the human, so there is no ticket id: "review the
-project holistically and see what can be made to improve", and then, of the
-findings: "Fix them all one by one." Each fix is a commit of its own.
+### 2026-12-05 · Fixes from a review of the whole project
+
+The request: "review the project holistically and see what can be made to
+improve", and then, of the findings: "Fix them all one by one." Each fix is a
+commit of its own.
 
 Safety:
 
@@ -105,14 +111,14 @@ the certificates with `git ls-remote` against GitHub in the old and the new
 image. Not run: a real push to GitHub with a token, the restore commands in
 the README, and anything against a real model.
 
-## 2026-12-05 · (no ticket id) More ways into Settings
+### 2026-12-05 · More ways into Settings
 
-Requested directly by the human, so there is no ticket id. They wrote: "I
-think general settings for harness that would be used as a default were
-lost along the way?" Nothing was lost (the stored settings were read and
-were all there), but Settings had moved from a button beside the harness to
-a gear at the foot of the left panel, which is easy to miss. Offered two
-more ways in where it used to be, the human said: "yes, add those".
+The human wrote: "I think general settings for harness that would be used as a
+default were lost along the way?" Nothing was lost (the stored settings were
+read and were all there), but Settings had moved from a button beside the
+harness to a gear at the foot of the left panel, which is easy to miss.
+Offered two more ways in where it used to be, the human said: "yes, add
+those".
 
 What changed:
 
@@ -126,10 +132,9 @@ Files: `public/index.html`, `public/app.js`, `scripts/ui-smoke.mjs`,
 `test/server.test.js`, `README.md`, `docs/USER_GUIDE.md`,
 `docs/CODEMAP.md`, `docs/CHANGELOG.md`.
 
-## 2026-12-05 · (no ticket id) The harness log refreshes by itself
+### 2026-12-05 · The harness log refreshes by itself
 
-Requested directly by the human, so there is no ticket id: "I want Harness
-Log to refresh automatically every 1.5 seconds".
+The request: "I want Harness Log to refresh automatically every 1.5 seconds".
 
 What changed:
 
@@ -158,19 +163,20 @@ Files: `public/app.js`, `scripts/ui-smoke.mjs`, `test/server.test.js`,
 `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
 `docs/CHANGELOG.md`.
 
-## 2026-12-05 · (no ticket id) The look and behaviour of a macOS app: toolbar, inspector, sheets, menus and shortcuts (1.38.0)
+## 1.38.0
 
-Requested directly by the human, so there is no ticket id: "Now I want us to
-think big and do a proper overhaul of design. I want you to apply Apple
-Design Guidelines so the solution we're building gets the Apple macOS native
-feel to it." Asked before work began, the human chose: the look of macOS 26
-(Liquid Glass); the look and the behaviour, not the look alone; all four
-patterns offered (toolbar and sidebar, sheets and tabbed Settings, the ticket
-as an inspector, menus and shortcuts); a mock-up to approve first; the accent
-colour of their Mac; single keys as shortcuts; and everything delivered at
-once. The mock-up was approved with one remark ("it seems the drag and drop
-of tickets between lane got lost?": the mock-up had none, the board never
-lost it), and the page was then rebuilt in its style.
+### 2026-12-05 · The look and behaviour of a macOS app: toolbar, inspector, sheets, menus and shortcuts
+
+The request: "Now I want us to think big and do a proper overhaul of design. I
+want you to apply Apple Design Guidelines so the solution we're building gets
+the Apple macOS native feel to it." Asked before work began, the human chose:
+the look of macOS 26 (Liquid Glass); the look and the behaviour, not the look
+alone; all four patterns offered (toolbar and sidebar, sheets and tabbed
+Settings, the ticket as an inspector, menus and shortcuts); a mock-up to
+approve first; the accent colour of their Mac; single keys as shortcuts; and
+everything delivered at once. The mock-up was approved with one remark ("it
+seems the drag and drop of tickets between lane got lost?": the mock-up had
+none, the board never lost it), and the page was then rebuilt in its style.
 
 What changed:
 
@@ -274,18 +280,20 @@ Files: `public/index.html`, `public/style.css`, `public/app.js`,
 `docs/CONVENTIONS.md`, `docs/CODEMAP.md`, `package.json`,
 `package-lock.json`, `openapi.json`.
 
-## 2026-12-04 · (no ticket id) A visual Pipeline editor, steps side by side, and paths that depend on the outcome (1.37.0)
+## 1.37.0
 
-Requested directly by the human, so there is no ticket id: "The Pipeline
-steps editor I want to be visual. So user can visually order steps, each step
-is like a little block, when they click each step they can fine tune settings
-for that step such as instructions, which AI to use, etc. The same things
-they can do today in the "primitive" UI." Asked before work began, the human
-chose: blocks from left to right; a page of its own rather than a pop-up; the
-settings of the chosen block in a panel beside the blocks; a Save button; and,
-beyond the editor, three kinds of branching (checks side by side, a send-back
-target of one's own choice, paths by outcome), with steps side by side all
-left to finish before the ticket moves, and everything delivered at once.
+### 2026-12-04 · A visual Pipeline editor, steps side by side, and paths that depend on the outcome
+
+The request: "The Pipeline steps editor I want to be visual. So user can
+visually order steps, each step is like a little block, when they click each
+step they can fine tune settings for that step such as instructions, which AI
+to use, etc. The same things they can do today in the "primitive" UI." Asked
+before work began, the human chose: blocks from left to right; a page of its
+own rather than a pop-up; the settings of the chosen block in a panel beside
+the blocks; a Save button; and, beyond the editor, three kinds of branching
+(checks side by side, a send-back target of one's own choice, paths by
+outcome), with steps side by side all left to finish before the ticket moves,
+and everything delivered at once.
 
 What changed:
 
@@ -356,11 +364,10 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-04 · (no ticket id) The name BotTheBuilder heads the panel at the left
+### 2026-12-04 · The name BotTheBuilder heads the panel at the left
 
-Requested directly by the human, so there is no ticket id: "botthebuilder
-banner that's in top left should be a part of the resizable left-side
-banner/panel you just made instead of the "project view"".
+The request: "botthebuilder banner that's in top left should be a part of the
+resizable left-side banner/panel you just made instead of the "project view"".
 
 What changed:
 
@@ -378,12 +385,11 @@ Files touched:
 - `test/server.test.js`
 - `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-12-04 · (no ticket id) Projects are listed in a panel at the left
+### 2026-12-04 · Projects are listed in a panel at the left
 
-Requested directly by the human, so there is no ticket id: "Instead of a
-project dropdown at the top page, I want projects to be listed in a new left
-side panel that is resizable and can be "minimized" showing only initials of
-the project".
+The request: "Instead of a project dropdown at the top page, I want projects
+to be listed in a new left side panel that is resizable and can be "minimized"
+showing only initials of the project".
 
 What changed:
 
@@ -411,13 +417,12 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-04 · (no ticket id) A click outside a pop-up closes it
+### 2026-12-04 · A click outside a pop-up closes it
 
-Requested directly by the human, so there is no ticket id: "I want every
-modal/pop-up to be closable by clicking outside it's frame. So when in center
-of the screen I get to see a modal such as harness settings or pipeline
-settings i want to be able to close that modal/pop-up by clicking outside of
-it."
+The request: "I want every modal/pop-up to be closable by clicking outside
+it's frame. So when in center of the screen I get to see a modal such as
+harness settings or pipeline settings i want to be able to close that
+modal/pop-up by clicking outside of it."
 
 What changed:
 
@@ -438,18 +443,19 @@ Files touched:
 - `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CONVENTIONS.md`,
   `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Long tickets: a summary of the conversation, and long diffs read in parts with an index (1.36.0)
+## 1.36.0
 
-Requested directly by the human, so there is no ticket id: "I need a way to
-handle the Limits you highlighted to me. Can you implement 2 systems for me.
-1st system is for summarisation like "compress" feature. 2nd is intelligent
-breakdown that allows agents to work with diffs beyond 20.000 characters by
-breaking it into chunks. When chunks are being broken, agent should keep
-track of variables and function calls so they know what appears in each
-chunks. Sort of like indexing?" The limits were: nothing of a ticket's
-conversation was ever summarised, so it could outgrow a model's context; a
-report step saw only the first 20,000 characters of a diff; and a code step
-was told nothing of what had been changed.
+### 2026-12-03 · Long tickets: a summary of the conversation, and long diffs read in parts with an index
+
+The request: "I need a way to handle the Limits you highlighted to me. Can you
+implement 2 systems for me. 1st system is for summarisation like "compress"
+feature. 2nd is intelligent breakdown that allows agents to work with diffs
+beyond 20.000 characters by breaking it into chunks. When chunks are being
+broken, agent should keep track of variables and function calls so they know
+what appears in each chunks. Sort of like indexing?" The limits were: nothing
+of a ticket's conversation was ever summarised, so it could outgrow a model's
+context; a report step saw only the first 20,000 characters of a diff; and a
+code step was told nothing of what had been changed.
 
 What changed:
 
@@ -510,7 +516,7 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) The harness no longer takes the image's empty /cache folder for a download cache
+### 2026-12-03 · The harness no longer takes the image's empty /cache folder for a download cache
 
 Found while checking, at the human's request, that every pipeline step is
 handed the results of the steps before it (it is; see `docs/TECHNICAL.md`,
@@ -531,12 +537,11 @@ Files touched:
 - `launcher.js` (`harnessSpec`), `harness.py` (`CACHE_DIR`, `use_cache`),
   `test/server.test.js`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) The pipeline editor offers a choice of models for a step
+### 2026-12-03 · The pipeline editor offers a choice of models for a step
 
-Requested directly by the human, so there is no ticket id: "I would like to
-have better UI/UX for setting up a model that's specific to a step in the
-pipeline. Currently it's like a text form and it's not clear what user should
-even put in there".
+The request: "I would like to have better UI/UX for setting up a model that's
+specific to a step in the pipeline. Currently it's like a text form and it's
+not clear what user should even put in there".
 
 What changed:
 
@@ -569,11 +574,10 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) A features section at the top of the README
+### 2026-12-03 · A features section at the top of the README
 
-Requested directly by the human, so there is no ticket id: "add a features
-section near the top that highlights marketing-style what this product allows
-you to do".
+The request: "add a features section near the top that highlights
+marketing-style what this product allows you to do".
 
 What changed:
 
@@ -592,11 +596,13 @@ Files touched:
 
 - `README.md`, `docs/CHANGELOG.md`, `test/server.test.js`
 
-## 2026-12-03 · (no ticket id) A download cache per project
+## 1.35.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Second of the two fixes named with the
-suggestions: fresh containers reinstalled every dependency in every step.
+### 2026-12-03 · A download cache per project
+
+The request: "Implement all of the suggestions one by one". Second of the two
+fixes named with the suggestions: fresh containers reinstalled every
+dependency in every step.
 
 What changed:
 
@@ -625,12 +631,14 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) The board is locked with a key, so that an agent cannot approve its own work
+## 1.34.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. First of the two fixes named with the
-suggestions: the human endpoints had no auth and were reachable from the
-agent's network, so a container there could move a ticket to Done.
+### 2026-12-03 · The board is locked with a key, so that an agent cannot approve its own work
+
+The request: "Implement all of the suggestions one by one". First of the two
+fixes named with the suggestions: the human endpoints had no auth and were
+reachable from the agent's network, so a container there could move a ticket
+to Done.
 
 What changed:
 
@@ -663,10 +671,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Notes on single lines of a ticket's changes
+## 1.33.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Ninth of the suggestions.
+### 2026-12-03 · Notes on single lines of a ticket's changes
+
+The request: "Implement all of the suggestions one by one". Ninth of the
+suggestions.
 
 What changed:
 
@@ -695,10 +705,12 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Lessons from rejections, and replays
+## 1.32.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Eighth of the suggestions.
+### 2026-12-03 · Lessons from rejections, and replays
+
+The request: "Implement all of the suggestions one by one". Eighth of the
+suggestions.
 
 What changed:
 
@@ -739,10 +751,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Screenshot steps: seeing what a change looks like
+## 1.31.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Seventh of the suggestions.
+### 2026-12-03 · Screenshot steps: seeing what a change looks like
+
+The request: "Implement all of the suggestions one by one". Seventh of the
+suggestions.
 
 What changed:
 
@@ -781,10 +795,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Delivery by pull request on GitHub, and issues as tickets
+## 1.30.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Sixth of the suggestions.
+### 2026-12-03 · Delivery by pull request on GitHub, and issues as tickets
+
+The request: "Implement all of the suggestions one by one". Sixth of the
+suggestions.
 
 What changed:
 
@@ -835,10 +851,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) From a goal to tickets, and tickets that say too little
+## 1.29.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Fifth of the suggestions.
+### 2026-12-03 · From a goal to tickets, and tickets that say too little
+
+The request: "Implement all of the suggestions one by one". Fifth of the
+suggestions.
 
 What changed:
 
@@ -889,10 +907,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Running unattended: holds, retries and notifications
+## 1.28.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Fourth of the suggestions.
+### 2026-12-03 · Running unattended: holds, retries and notifications
+
+The request: "Implement all of the suggestions one by one". Fourth of the
+suggestions.
 
 What changed:
 
@@ -944,10 +964,12 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Cost tracking and budgets
+## 1.27.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Third of the suggestions.
+### 2026-12-03 · Cost tracking and budgets
+
+The request: "Implement all of the suggestions one by one". Third of the
+suggestions.
 
 What changed:
 
@@ -995,11 +1017,12 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) A coding tool and a model per pipeline step
+## 1.26.0
 
-Requested directly by the human ("Implement all of the suggestions one by
-one"), so there is no ticket id. Second of the suggestions: pluggable agents
-and a model per step.
+### 2026-12-03 · A coding tool and a model per pipeline step
+
+The request: "Implement all of the suggestions one by one". Second of the
+suggestions: pluggable agents and a model per step.
 
 What changed:
 
@@ -1049,12 +1072,13 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-12-03 · (no ticket id) Several tickets can be worked on at the same time
+## 1.25.0
 
-Requested directly by the human, so there is no ticket id: "Implement all of
-the suggestions one by one. Regarding number 1 parallel tickets - make sure
-that this is a controlable setting. So default is one, but user can adjust
-it". First of the suggestions.
+### 2026-12-03 · Several tickets can be worked on at the same time
+
+The request: "Implement all of the suggestions one by one. Regarding number 1
+parallel tickets - make sure that this is a controlable setting. So default is
+one, but user can adjust it". First of the suggestions.
 
 What changed:
 
@@ -1099,12 +1123,14 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-30 · (no ticket id) Tickets have an assignee
+## 1.24.0
 
-Requested directly by the human, so there is no ticket id: "I want to
-introduce the concept of assignees. When AI model takes a ticket to work on, I
-want to see it visually as assignee in the kanban board as well as in the
-ticket itself ... so we can trace which agent did what".
+### 2026-11-30 · Tickets have an assignee
+
+The request: "I want to introduce the concept of assignees. When AI model
+takes a ticket to work on, I want to see it visually as assignee in the kanban
+board as well as in the ticket itself ... so we can trace which agent did
+what".
 
 What changed:
 
@@ -1137,11 +1163,10 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The warning line can be closed
+### 2026-11-29 · The warning line can be closed
 
-Requested directly by the human, so there is no ticket id: "warning messages
-... cannot be removed once they appear. Add a little X that can be clicked to
-remove such messages".
+The request: "warning messages ... cannot be removed once they appear. Add a
+little X that can be clicked to remove such messages".
 
 What changed:
 
@@ -1161,10 +1186,10 @@ Files touched:
   `public/style.css`, `test/server.test.js`
 - `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The search and filter bar can be hidden
+### 2026-11-29 · The search and filter bar can be hidden
 
-Requested directly by the human, so there is no ticket id: "I want search and
-filter section to be hideable like a toggle / dropdown".
+The request: "I want search and filter section to be hideable like a toggle /
+dropdown".
 
 What changed:
 
@@ -1181,11 +1206,12 @@ Files touched:
   `renderFiltersToggle`), `public/style.css`, `test/server.test.js`
 - `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) General instructions for the whole pipeline
+## 1.23.0
 
-Requested directly by the human, so there is no ticket id: "I want to have, on
-top of it, a general system prompt section that will be combined with pipeline
-step specific system prompt".
+### 2026-11-29 · General instructions for the whole pipeline
+
+The request: "I want to have, on top of it, a general system prompt section
+that will be combined with pipeline step specific system prompt".
 
 What changed:
 
@@ -1210,11 +1236,13 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Images and videos can be attached to tickets
+## 1.22.0
 
-Requested directly by the human, so there is no ticket id: "I want to add
-support for file attachments to the UI. So when I create tickets, I can also
-add images to it" (the model in use accepts images and video).
+### 2026-11-29 · Images and videos can be attached to tickets
+
+The request: "I want to add support for file attachments to the UI. So when I
+create tickets, I can also add images to it" (the model in use accepts images
+and video).
 
 What changed:
 
@@ -1251,11 +1279,13 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The product is called BotTheBuilder
+## 1.21.0
 
-Requested directly by the human, so there is no ticket id: "the project
-solution we're making here is called BotTheBuilder. Make sure that name is
-reflected everywhere, including in the product UI itself".
+### 2026-11-29 · The product is called BotTheBuilder
+
+The request: "the project solution we're making here is called BotTheBuilder.
+Make sure that name is reflected everywhere, including in the product UI
+itself".
 
 What changed:
 
@@ -1300,10 +1330,9 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The harness image comes with pytest
+### 2026-11-29 · The harness image comes with pytest
 
-Requested directly by the human, so there is no ticket id: "There is still no
-pytest ... well fix it then, add it".
+The request: "There is still no pytest ... well fix it then, add it".
 
 What changed:
 
@@ -1320,10 +1349,10 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The harness image comes with Node.js as well as Python
+### 2026-11-29 · The harness image comes with Node.js as well as Python
 
-Requested directly by the human, so there is no ticket id: "is it possible to
-make harness image to come with nodejs installed together with python?"
+The request: "is it possible to make harness image to come with nodejs
+installed together with python?"
 
 What changed:
 
@@ -1347,10 +1376,11 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Timings per pipeline step
+## 1.20.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Tenth of ten.
+### 2026-11-29 · Timings per pipeline step
+
+The request: "implement all of the suggestions". Tenth of ten.
 
 What changed:
 
@@ -1372,10 +1402,11 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The agent can suggest follow-up tickets
+## 1.19.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Ninth of ten.
+### 2026-11-29 · The agent can suggest follow-up tickets
+
+The request: "implement all of the suggestions". Ninth of ten.
 
 What changed:
 
@@ -1404,10 +1435,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Merge conflicts can be handed back to the agent
+## 1.18.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Eighth of ten.
+### 2026-11-29 · Merge conflicts can be handed back to the agent
+
+The request: "implement all of the suggestions". Eighth of ten.
 
 What changed:
 
@@ -1435,10 +1467,11 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) A rejection can name the pipeline step to start again from
+## 1.17.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Seventh of ten.
+### 2026-11-29 · A rejection can name the pipeline step to start again from
+
+The request: "implement all of the suggestions". Seventh of ten.
 
 What changed:
 
@@ -1460,10 +1493,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The log of every harness run is kept with its ticket
+## 1.16.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Sixth of ten.
+### 2026-11-29 · The log of every harness run is kept with its ticket
+
+The request: "implement all of the suggestions". Sixth of ten.
 
 What changed:
 
@@ -1494,10 +1528,11 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The agent can ask a question; the ticket waits for the answer
+## 1.15.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Fifth of ten.
+### 2026-11-29 · The agent can ask a question; the ticket waits for the answer
+
+The request: "implement all of the suggestions". Fifth of ten.
 
 What changed:
 
@@ -1529,10 +1564,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Tickets can be blocked by other tickets
+## 1.14.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Fourth of ten.
+### 2026-11-29 · Tickets can be blocked by other tickets
+
+The request: "implement all of the suggestions". Fourth of ten.
 
 What changed:
 
@@ -1558,10 +1594,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Settings and pipeline per project
+## 1.13.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Third of ten.
+### 2026-11-29 · Settings and pipeline per project
+
+The request: "implement all of the suggestions". Third of ten.
 
 What changed:
 
@@ -1588,10 +1625,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Pipeline steps can run a command (kind "test")
+## 1.12.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. Second of ten.
+### 2026-11-29 · Pipeline steps can run a command (kind "test")
+
+The request: "implement all of the suggestions". Second of ten.
 
 What changed:
 
@@ -1623,10 +1661,11 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) The changes of a ticket are shown on the board
+## 1.11.0
 
-Requested directly by the human ("implement all of the suggestions"), so there
-is no ticket id. First of ten.
+### 2026-11-29 · The changes of a ticket are shown on the board
+
+The request: "implement all of the suggestions". First of ten.
 
 What changed:
 
@@ -1647,11 +1686,12 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Tickets belong to a project
+## 1.10.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id: "when I change directory, I should see tickets that are relevant for that
-specific directory only".
+### 2026-11-29 · Tickets belong to a project
+
+The request: "when I change directory, I should see tickets that are relevant
+for that specific directory only".
 
 What changed:
 
@@ -1694,7 +1734,9 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Done delivers: the ticket's branch is merged
+## 1.9.0
+
+### 2026-11-29 · Done delivers: the ticket's branch is merged
 
 Reported by the human: a ticket was Done, but the project folder still showed
 only the README, because the work was on the ticket's branch.
@@ -1731,7 +1773,7 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Stop looping models; leave sampling to a local server
+### 2026-11-29 · Stop looping models; leave sampling to a local server
 
 Reported by the human: a review step looked like it was in a loop. The model
 was repeating the same fifteen lines inside its reasoning, about 131,000
@@ -1760,7 +1802,7 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Creating a repository selects it
+### 2026-11-29 · Creating a repository selects it
 
 Reported by the human: they created a repository and a ticket from the board
 and nothing happened, because the new repository was only picked in the
@@ -1780,10 +1822,9 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Create repositories from the board
+## 1.8.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Create repositories from the board
 
 What changed:
 
@@ -1815,10 +1856,9 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Steps can send a ticket back a step
+## 1.7.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Steps can send a ticket back a step
 
 What changed:
 
@@ -1861,10 +1901,9 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Pipeline of harness steps per ticket
+## 1.6.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Pipeline of harness steps per ticket
 
 What changed:
 
@@ -1909,10 +1948,9 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Detect and use a local LLM server
+## 1.5.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Detect and use a local LLM server
 
 What changed:
 
@@ -1945,10 +1983,9 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Harness settings in the board
+## 1.4.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Harness settings in the board
 
 What changed:
 
@@ -1989,7 +2026,7 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Say why waiting tickets are not picked up
+### 2026-11-29 · Say why waiting tickets are not picked up
 
 Reported by the human: a ticket sat in To Do and nothing happened, because the
 harness was not set up, and the board only said so in small print.
@@ -2009,10 +2046,7 @@ Files touched:
 - `launcher.js` (message text)
 - `docs/USER_GUIDE.md`, `docs/CODEMAP.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) A fresh harness container for every ticket
-
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · A fresh harness container for every ticket
 
 What changed:
 
@@ -2038,10 +2072,9 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Aider harness started from the web app
+## 1.3.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Aider harness started from the web app
 
 What changed:
 
@@ -2087,10 +2120,7 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Board filters
-
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Board filters
 
 What changed:
 
@@ -2118,10 +2148,9 @@ Files touched:
 - `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Archiving tickets
+## 1.2.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Archiving tickets
 
 What changed:
 
@@ -2154,10 +2183,9 @@ Files touched:
 - `README.md`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
   `docs/CODEMAP.md`, `docs/CONVENTIONS.md`, `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Bulk import of items from CSV
+## 1.1.0
 
-Requested directly by the human, not through the board, so there is no ticket
-id.
+### 2026-11-29 · Bulk import of items from CSV
 
 What changed:
 
@@ -2183,9 +2211,11 @@ Files touched:
 - `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
   `docs/CHANGELOG.md`
 
-## 2026-11-29 · (no ticket id) Initial build
+## The first version
 
-The project predates its own board, so this entry has no ticket id.
+### 2026-11-29 · Initial build
+
+The project predates its own board.
 
 What changed:
 
