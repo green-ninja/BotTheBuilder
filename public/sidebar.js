@@ -53,6 +53,25 @@ export function projectEntries(projects) {
   });
 }
 
+/** Widths in pixels of the inspector at the right (the open ticket): the limits when resizing, the width to start with, and the step of an arrow key. */
+export const INSPECTOR = { min: 320, max: 760, initial: 400, step: 16 };
+
+/**
+ * The width the inspector gets when `width` is asked for in a window
+ * `viewport` pixels wide: within its limits, and leaving at least a strip of
+ * the board to be seen where the window allows it.
+ */
+export function inspectorWidth(width, viewport = Infinity) {
+  const most = Math.max(INSPECTOR.min, Math.min(INSPECTOR.max, viewport - 160));
+  return Math.round(Math.min(most, Math.max(INSPECTOR.min, Number(width) || INSPECTOR.initial)));
+}
+
+/** The width as it was last left in this browser (what storage holds: a string, or null). */
+export function storedInspectorWidth(stored) {
+  const width = Number.parseInt(stored ?? '', 10);
+  return Number.isNaN(width) ? INSPECTOR.initial : inspectorWidth(width);
+}
+
 const clamp = (width) => Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, Math.round(width)));
 
 /** The layout as it was last left in this browser: `stored.width` and `stored.minimised` are what storage holds (strings, or null). */

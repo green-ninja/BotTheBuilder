@@ -65,9 +65,11 @@ contrast or less motion, the board follows.
   goal"), **Suggestions** with their number, when the agent has proposed
   follow-up tickets for the project on screen (see "Follow-up tickets the
   agent suggests"), **Lessons** (see "Teaching the agent with a lesson"),
-  **Import CSV…** to create many tickets at once, **API Documentation**,
-  **Settings…** and **Keyboard Shortcuts**. A dot on the button means that suggestions or
-  lessons the agent proposed are waiting for you.
+  **Archive Done Tickets…** while Done has tickets (it archives all of them
+  at once, after asking), **Import CSV…** to create many tickets at once,
+  **API Documentation**, **Settings…** and **Keyboard Shortcuts**. A dot on
+  the button means that suggestions or lessons the agent proposed are waiting
+  for you.
 - **Lines under the toolbar:** a yellow line when tickets are waiting for you
   or are not being picked up (see "The controls"), and a line that names the
   filters in force when the board does not show every ticket.
@@ -111,7 +113,10 @@ field of its own, and four tabs:
   **Replay**. Until an agent has worked on the ticket, the tab says that
   there is nothing yet.
 - **Comments:** the conversation on the ticket, and the field to add to it.
-  The tab shows how many comments there are.
+  The tab shows how many comments there are. Comments are shown as the
+  Markdown they are written in: headings, lists, `code`, code blocks, quotes,
+  **bold**, *italic* and links (a link opens in a new tab). Nothing in a
+  comment is ever run or taken as HTML.
 - **Activity:** which agents took the ticket and when, and everything that
   happened to it.
 
@@ -119,6 +124,18 @@ At the foot of the inspector are **Delete…**, **Archive** and **Save**. A
 ticket in Review also has **Reject…** and **Approve** there. A ticket on which
 the agent waits for your answer, or that is on hold, opens on its Comments
 tab; every other ticket opens on Details.
+
+What you typed in a ticket is not thrown away without a word. If you changed
+a field without saving, began a new ticket, or wrote a comment without
+sending it, and then close the inspector, open another ticket, switch
+project or open the pipeline editor, the board asks first; **Discard
+Changes** throws it away, **Cancel** (also the Return key) takes you back to
+it. The browser asks the same when you close or reload the page.
+
+The inspector can be made wider or narrower: drag its left edge, or choose
+the edge with the Tab key and use the left and right arrow keys. A double
+click on the edge gives it its first width back. This browser remembers the
+width.
 
 ### Menus, sheets and alerts
 

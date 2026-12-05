@@ -19,7 +19,8 @@ import { harnessEvents, reconcileNotice } from '../public/notice.js';
 import { addStep, arrowPath, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, stepGaps, storedStep, reachableStages, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, toColumns, updateStep } from '../public/pipeline.js';
 import { readyProblems } from '../public/ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from '../public/shortcuts.js';
-import { SIDEBAR, draggedLayout, keyedLayout, nameHue, projectEntries, projectInitials, storedLayout } from '../public/sidebar.js';
+import { INSPECTOR, SIDEBAR, draggedLayout, inspectorWidth, keyedLayout, nameHue, projectEntries, projectInitials, storedInspectorWidth, storedLayout } from '../public/sidebar.js';
+import { parseInline, parseMarkdown } from '../public/markdown.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
@@ -2130,6 +2131,57 @@ test('the live log of the harness refreshes by itself every 1.5 seconds while it
   assert.match(script, /if \(!marked\) showLogText\(/);
 });
 
+test('comments are read as Markdown into a structure, and nothing in them becomes HTML', () => {
+  const kinds = (text) => parseMarkdown(text).map((block) => block.type);
+  // What agents write: a bold line, headings, lists, code, a quote, a rule.
+  const blocks = parseMarkdown('**Step 1/6 · Plan**\n\n## Findings\nThe file `src/a_b.js` has *two* bugs.\nSee [the docs](https://example.com/x).\n\n- one\n  - nested **bold**\n- two\n\n1. first\n2) second\n\n```js\nconst a = 1;\n**not bold**\n```\n> quoted\n> more\n\n---\nlast');
+  assert.deepEqual(blocks.map((block) => block.type), ['paragraph', 'heading', 'paragraph', 'list', 'list', 'code', 'quote', 'rule', 'paragraph']);
+  assert.deepEqual(blocks[0].spans, [{ bold: true, text: 'Step 1/6 · Plan' }]);
+  assert.deepEqual([blocks[1].level, blocks[1].spans], [2, [{ text: 'Findings' }]]);
+  // Line ends inside a paragraph are kept: agents write one thought per line.
+  assert.deepEqual(blocks[2].spans, [{ text: 'The file ' }, { text: 'src/a_b.js', code: true }, { text: ' has ' }, { italic: true, text: 'two' }, { text: ' bugs.\nSee ' }, { href: 'https://example.com/x', text: 'the docs' }, { text: '.' }]);
+  assert.deepEqual([blocks[3].ordered, blocks[3].items.map((item) => [item.level, item.spans.map((span) => span.text).join('')])], [false, [[0, 'one'], [1, 'nested bold'], [0, 'two']]]);
+  assert.deepEqual([blocks[4].ordered, blocks[4].items.length], [true, 2]);
+  assert.deepEqual(blocks[5], { type: 'code', text: 'const a = 1;\n**not bold**', language: 'js' }, 'nothing inside a code block is read');
+  assert.deepEqual(blocks[6].spans, [{ text: 'quoted\nmore' }]);
+  // Names with underscores are not italic, a bare address is a link, and what a sentence ends with is not part of it.
+  assert.deepEqual(parseInline('call snake_case_name and __init__ here'), [{ text: 'call snake_case_name and ' }, { bold: true, text: 'init' }, { text: ' here' }]);
+  assert.deepEqual(parseInline('see https://example.org/a_b?c=1, then'), [{ text: 'see ' }, { text: 'https://example.org/a_b?c=1', href: 'https://example.org/a_b?c=1' }, { text: ', then' }]);
+  assert.deepEqual(parseInline('**bold with `code` and _more_**'), [{ bold: true, text: 'bold with ' }, { bold: true, text: 'code', code: true }, { bold: true, text: ' and ' }, { bold: true, italic: true, text: 'more' }]);
+  // A link may only lead to the web: anything else stays the text that was written. No span ever carries markup.
+  for (const text of ['[x](javascript:alert(1))', '[x](data:text/html,hi)', '[x](/api/items/1)', '<img src=x onerror=alert(1)>', '<script>alert(1)</script>']) {
+    const spans = parseMarkdown(text).flatMap((block) => block.spans ?? []);
+    assert.ok(spans.every((span) => span.href === undefined), text);
+    assert.equal(spans.map((span) => span.text).join(''), text, 'kept word for word');
+  }
+  // Forgiving: an open fence runs to the end, an empty text is nothing, other line ends are understood.
+  assert.deepEqual(parseMarkdown('```\nopen'), [{ type: 'code', text: 'open', language: '' }]);
+  assert.deepEqual([parseMarkdown(''), parseMarkdown(null), kinds('a\r\n\r\nb')], [[], [], ['paragraph', 'paragraph']]);
+  assert.deepEqual(kinds('* a\n* b\n\ntext\n# H\n- - -'), ['list', 'paragraph', 'heading', 'rule']);
+  assert.equal(parseMarkdown('1. a\n   goes on\n2. b')[0].items[0].spans[0].text, 'a\ngoes on');
+
+  // The page builds elements from the structure with textContent only.
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(script, /el\('div', \{ className: 'text markdown' \}, \.\.\.renderMarkdown\(comment\.body\)\)/);
+  assert.doesNotMatch(script, /\.(innerHTML|outerHTML)\s*=|insertAdjacentHTML\(/);
+});
+
+test('the inspector can be made wider or narrower within limits, and asks before typed text is lost', () => {
+  assert.deepEqual([INSPECTOR.min, INSPECTOR.initial], [320, 400]);
+  assert.deepEqual([inspectorWidth(500, 1440), inspectorWidth(100, 1440), inspectorWidth(5000, 1440), inspectorWidth(431.6, 1440)], [500, 320, 760, 432]);
+  assert.equal(inspectorWidth(700, 800), 640, 'a strip of the board stays to be seen');
+  assert.equal(inspectorWidth(700, 300), 320, 'but never narrower than its least');
+  assert.deepEqual([inspectorWidth('x', 1440), inspectorWidth(undefined)], [400, 400]);
+  assert.deepEqual([storedInspectorWidth(null), storedInspectorWidth('520'), storedInspectorWidth('9999'), storedInspectorWidth('junk')], [400, 520, 760, 400]);
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  const page = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(page, /<div id="panel-resize" class="panel-resize" role="separator" aria-orientation="vertical"/);
+  assert.match(script, /document\.documentElement\.style\.setProperty\('--inspector-width', `\$\{inspectorSize\}px`\);/);
+  // Every way out of a ticket the human can take asks first: closing it, another ticket, a new one, another project, the pipeline editor, leaving the page.
+  for (const way of ["$('#panel-close').addEventListener('click', leavePanel);", '} else leavePanel();', 'if (open.id === id || !(await mayLeaveTicket())) return;', 'if (pipelineChanged() || panelUnsaved()) event.preventDefault();']) assert.ok(script.includes(way), way);
+  assert.equal(script.match(/await mayLeaveTicket\(\)/g).length, 5);
+});
+
 test('menus and popovers open where there is room for them', () => {
   const viewport = { width: 1000, height: 700 };
   const menu = { width: 200, height: 300 };
@@ -2238,11 +2290,11 @@ test('the page asks in its own alerts and sheets, shows a ticket in an inspector
   for (const title of ['`Delete ticket #${id}?`', "'Reset to the default steps?'", '`Remove the pipeline of ${pipelineProject}?`', '`Remove “${attachment.name}”?`']) {
     assert.ok(script.includes(`confirmAlert({ title: ${title}`), title);
   }
-  assert.equal(script.match(/danger: true/g).length, 5, 'deleting a ticket or an attachment, resetting or removing a pipeline, and dropping changes');
+  assert.equal(script.match(/danger: true/g).length, 6, 'deleting a ticket or an attachment, resetting or removing a pipeline, and dropping changes to a pipeline or to a ticket');
 
   // The inspector: a pane over the right of the board, the title above four tabs, and the actions at its foot.
   assert.match(page, /<aside id="panel" class="panel" aria-label="Ticket" hidden>/);
-  assert.match(style, /\n\.panel \{\n {2}position: fixed;\n {2}z-index: 6;\n {2}top: 0;\n {2}right: 0;\n {2}bottom: 0;\n {2}width: min\(var\(--panel-width\), 100vw\);/, 'over the board and the end of the toolbar');
+  assert.match(style, /\n\.panel \{\n {2}position: fixed;\n {2}z-index: 6;\n {2}top: 0;\n {2}right: 0;\n {2}bottom: 0;\n/, 'over the board and the end of the toolbar');
   assert.doesNotMatch(script + style, /panel-open/, 'nothing under it moves when it comes and goes');
   assert.deepEqual([...page.match(/<div id="panel-tabs"[\s\S]*?<\/div>\s*<\/div>/)[0].matchAll(/data-pane="(\w+)"/g)].map((match) => match[1]), ['details', 'work', 'comments', 'activity']);
   assert.deepEqual([...page.match(/<div class="panel-body">[\s\S]*?<footer/)[0].matchAll(/\n {6}<div data-pane="(\w+)"( hidden)?>/g)].map((match) => [match[1], match[2] === undefined]), [['details', true], ['work', false], ['comments', false], ['activity', false]]);
@@ -5408,7 +5460,7 @@ test('the pipeline editor is a page of its own: blocks from left to right, arrow
   assert.match(script, /return !pipelineChanged\(\) \|\| confirmAlert\(\{ title, message: 'The pipeline has changes that are not saved\. They will be lost\.', confirm: 'Discard Changes', danger: true \}\);/);
   assert.match(script, /if \(!\(await mayDropPipelineChanges\('Leave the pipeline without saving\?'\)\)\) return false;/);
   assert.match(script, /if \(!\(await closePipeline\(\)\)\) return refresh\(\);/, 'also when another project is chosen');
-  assert.match(script, /window\.addEventListener\('beforeunload', \(event\) => \{\n {2}if \(pipelineChanged\(\)\) event\.preventDefault\(\);/);
+  assert.match(script, /window\.addEventListener\('beforeunload', \(event\) => \{\n {2}if \(pipelineChanged\(\) \|\| panelUnsaved\(\)\) event\.preventDefault\(\);/);
   // The click-through of the page without a browser covers the rest (scripts/ui-smoke.mjs).
   assert.ok(existsSync(join(ROOT, 'scripts', 'ui-smoke.mjs')));
 });

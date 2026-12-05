@@ -167,6 +167,7 @@
 
   <!-- The inspector: the ticket you chose. It lies over the right of the board; nothing under it moves. -->
   <aside id="panel" class="panel" aria-label="Ticket" hidden>
+    <div id="panel-resize" class="panel-resize" role="separator" aria-orientation="vertical" aria-label="Width of the ticket" tabindex="0" title="Drag to make the ticket wider or narrower. Double-click for its first width."></div>
     <header class="panel-head">
       <h2 id="panel-heading">Ticket</h2>
       <button type="button" id="panel-close" class="icon" title="Close the ticket (Esc)" aria-label="Close the ticket"><svg class="icon"><use href="#i-close"/></svg></button>
@@ -336,6 +337,7 @@
     <li><button type="button" role="menuitem" id="suggestions-open" title="Follow-up tickets the agent proposes" hidden><svg class="icon"><use href="#i-sparkle"/></svg>Suggestions<span id="suggestions-count" class="menu-count"></span></button></li>
     <li><button type="button" role="menuitem" id="lessons-open" title="What this project has learned from rejected work: rules the model is given at every step"><svg class="icon"><use href="#i-bulb"/></svg>Lessons<span id="lessons-count" class="menu-count"></span></button></li>
     <li><hr></li>
+    <li><button type="button" role="menuitem" id="archive-done" title="Archive every ticket in Done: they leave the board and can be shown again with Filters" hidden><svg class="icon"><use href="#i-archive"/></svg>Archive Done Tickets…</button></li>
     <li><button type="button" role="menuitem" id="import-items"><svg class="icon"><use href="#i-import"/></svg>Import CSV…</button></li>
     <li><a role="menuitem" href="/docs"><svg class="icon"><use href="#i-book"/></svg>API Documentation</a></li>
     <li><hr></li>

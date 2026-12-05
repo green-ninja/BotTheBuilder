@@ -920,6 +920,22 @@ step. Its look follows Apple's Human Interface Guidelines for macOS 26.
   fails the browser's validation on a pane that is not shown has that pane
   shown first (`invalid`, listened for in the capture phase), and the same
   goes for the tabs of the inspector.
+- **Markdown.** Comments are shown as Markdown. `public/markdown.js` reads
+  the text into blocks and spans (`parseMarkdown`, `parseInline`; tested),
+  and `renderMarkdown` in `app.js` builds elements from that structure with
+  `textContent`, so nothing in a comment is ever parsed as HTML. A link is
+  only made for an `http` or `https` address and opens in a new tab with
+  `rel="noopener noreferrer"`.
+- **Unsaved text.** `panelUnsaved` compares the fields of the inspector with
+  what was loaded (`open.loaded`), and counts a new ticket that was begun or
+  a comment that was not sent. Every way out the human can take
+  (`leavePanel`, `openItem` for another ticket, `openNewItem`,
+  `switchProject`, `openPipeline`) asks through `mayLeaveTicket` first, and
+  `beforeunload` covers closing the page. `closePanel` itself does not ask:
+  it is also what runs after a ticket was deleted or archived.
+- **The inspector's width** is a preference of the browser
+  (`botthebuilder.inspector-width`), set on the root element as
+  `--inspector-width` and kept within `INSPECTOR` in `public/sidebar.js`.
 - **Keys.** `public/shortcuts.js` decides what a key press means
   (`shortcutFor`) from what `app.js` tells it about the page, and which
   ticket an arrow key leads to (`nextCard`); both are tested. The list under

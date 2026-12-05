@@ -289,6 +289,29 @@ await wait(400);
 same('Save at the foot of the inspector saves the title above the tabs', (await (await fetch(`/api/items/${created.id}`)).json()).title, 'Shaped again');
 same('and the card follows', $('.card .card-title').textContent, 'Shaped again');
 
+// --- what was typed in a ticket is not thrown away without a word
+check('the comment is shown as Markdown would have it', $$('#comments .comment .text.markdown p').length > 0 && $$('#comments .comment .text strong').some((b) => /^Step \d/.test(b.textContent)), $('#comments').innerHTML.slice(0, 200));
+await click($('#panel-tabs [data-pane=details]'));
+$('#item-form [name=description]').value = 'Typed and not saved.';
+$('#panel-close').focus();
+await press('Escape');
+same('Escape with unsaved text asks first', [$('#alert-dialog').hasAttribute('open'), $('#alert-title').textContent, $('#alert-confirm').textContent], [true, `Discard your changes to ticket #${created.id}?`, 'Discard Changes']);
+await click($('#alert-cancel'));
+check('Cancel keeps the ticket open and the text in it', !$('#panel').hidden && $('#item-form [name=description]').value === 'Typed and not saved.');
+await click($('.card'));
+await wait(200);
+check('a click on its own card leaves the text alone', !$('#alert-dialog').hasAttribute('open') && $('#item-form [name=description]').value === 'Typed and not saved.');
+await click($('#panel-close'));
+await click($('#alert-confirm'));
+check('Discard Changes closes it', $('#panel').hidden);
+await click($('.card'));
+await wait(200);
+check('and the text is gone', $('#item-form [name=description]').value !== 'Typed and not saved.');
+fire($('#panel-resize'), 'keydown', { key: 'ArrowLeft' });
+same('the left arrow on the edge of the inspector makes it wider', document.documentElement.style.getPropertyValue('--inspector-width'), '416px');
+fire($('#panel-resize'), 'dblclick');
+same('a double click gives it its first width back', document.documentElement.style.getPropertyValue('--inspector-width'), '400px');
+
 // --- keys
 $('#panel-close').focus();
 await press('Escape');

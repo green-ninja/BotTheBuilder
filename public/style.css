@@ -1321,6 +1321,8 @@ p.docs span {
   top: 0;
   right: 0;
   bottom: 0;
+  /* As wide as the human left it (app.js sets --inspector-width); the pipeline editor's pane keeps the first width. */
+  --panel-width: var(--inspector-width, 400px);
   width: min(var(--panel-width), 100vw);
   display: flex;
   flex-direction: column;
@@ -2715,6 +2717,100 @@ dialog .group-note {
 /* A ticket that is still being written has no tabs: its fields start a little under the title. */
 .panel-tabs[hidden] + .panel-body {
   padding-top: 8px;
+}
+
+/* The left edge of the inspector, which is dragged to make it wider or narrower. */
+.panel-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.panel-resize:hover,
+.panel-resize:focus-visible,
+body.resizing-sidebar .panel-resize {
+  outline: none;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* Text written in Markdown: a comment. Line ends inside a paragraph are kept, as agents write one thought per line. */
+.comment .text.markdown {
+  white-space: normal;
+}
+
+.markdown > * {
+  margin: 0 0 6px;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown li,
+.markdown blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown .md-heading {
+  font-weight: 600;
+}
+
+.markdown .md-h1,
+.markdown .md-h2 {
+  font-size: 14px;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 20px;
+}
+
+.markdown li.md-level-1 { margin-left: 16px; }
+.markdown li.md-level-2 { margin-left: 32px; }
+.markdown li.md-level-3 { margin-left: 48px; }
+
+.markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--fill);
+  font: 11.5px var(--mono);
+}
+
+.markdown .md-code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--fill);
+  overflow-x: auto;
+  user-select: text;
+}
+
+.markdown .md-code code {
+  padding: 0;
+  background: none;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.markdown blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--separator);
+  color: var(--label-2);
+}
+
+.markdown hr {
+  height: 1px;
+  border: 0;
+  background: var(--separator);
+}
+
+.markdown a {
+  overflow-wrap: anywhere;
 }
 
 /* The ticket a menu is open for. */

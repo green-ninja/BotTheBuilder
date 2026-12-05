@@ -6,12 +6,13 @@ import { parsePatch } from './diff.js';
 import { placeAt, placeUnder } from './floating.js';
 import { addStep, arrowPath, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, stepGaps, storedStep, toColumns, updateStep } from './pipeline.js';
 import { digestNote } from './digest.js';
+import { parseMarkdown } from './markdown.js';
 import { closeOnOutsideClick } from './dismiss.js';
 import { OTHER_MODEL, modelChoices } from './models.js';
 import { harnessEvents, reconcileNotice } from './notice.js';
 import { readyProblems } from './ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from './shortcuts.js';
-import { SIDEBAR, draggedLayout, keyedLayout, projectEntries, storedLayout } from './sidebar.js';
+import { INSPECTOR, SIDEBAR, draggedLayout, inspectorWidth, keyedLayout, projectEntries, storedInspectorWidth, storedLayout } from './sidebar.js';
 
 const STATUSES = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 const POLL_MS = 3000;
@@ -155,6 +156,30 @@ function assigneeRole(item) {
   if (item.status === 'Review') return 'did the work and handed it over for your review';
   if (item.status === 'Done') return 'did the work';
   return 'is assigned';
+}
+
+/**
+ * The elements for a text written in Markdown (a comment). The text is read
+ * into a structure by markdown.js and built here piece by piece with
+ * textContent, so nothing in it is ever taken as HTML.
+ */
+function renderMarkdown(text) {
+  const inline = (spans) =>
+    spans.map((span) => {
+      let node = span.code ? el('code', { textContent: span.text }) : document.createTextNode(span.text);
+      if (span.italic) node = el('em', {}, node);
+      if (span.bold) node = el('strong', {}, node);
+      if (span.href) node = el('a', { href: span.href, target: '_blank', rel: 'noopener noreferrer' }, node);
+      return node;
+    });
+  return parseMarkdown(text).map((block) => {
+    if (block.type === 'heading') return el('p', { className: `md-heading md-h${block.level}` }, ...inline(block.spans));
+    if (block.type === 'code') return el('pre', { className: 'md-code' }, el('code', { textContent: block.text }));
+    if (block.type === 'quote') return el('blockquote', {}, ...inline(block.spans));
+    if (block.type === 'rule') return el('hr');
+    if (block.type === 'list') return el(block.ordered ? 'ol' : 'ul', {}, ...block.items.map((item) => el('li', { className: `md-level-${item.level}` }, ...inline(item.spans))));
+    return el('p', {}, ...inline(block.spans));
+  });
 }
 
 /** The docs checklist the agent submitted with its last review request. */
@@ -312,6 +337,33 @@ function renderBoard() {
   }
   renderBoardTitle();
   renderScope(shown.length);
+  // "Archive Done Tickets" in the More menu is there while Done has tickets to archive.
+  $('#archive-done').hidden = doneTickets().length === 0;
+}
+
+/** The tickets of the board that are Done and not archived yet. */
+function doneTickets() {
+  return items.filter((item) => item.status === 'Done' && item.archived_at === null);
+}
+
+/** Archives every ticket in Done, after asking. They leave the board, and nothing else about them changes. */
+async function archiveDone() {
+  const done = doneTickets();
+  if (done.length === 0) return;
+  const many = done.length === 1 ? 'the ticket' : `the ${done.length} tickets`;
+  if (!(await confirmAlert({ title: `Archive ${many} in Done?`, message: 'They leave the board. Set "Show" in Filters to "Archived Tickets" to see them again; an archived ticket can be unarchived.', confirm: 'Archive' }))) return;
+  let archived = 0;
+  for (const item of done) {
+    try {
+      await api('POST', `/api/items/${item.id}/archive`);
+      archived += 1;
+    } catch (err) {
+      toast(`#${item.id}: ${err.message}`, 'error');
+    }
+  }
+  if (open && done.some((item) => item.id === open.id) && filters.archived === 'active') closePanel();
+  if (archived > 0) toast(`Archived ${archived} ticket${archived === 1 ? '' : 's'} from Done.`);
+  refresh();
 }
 
 /** The toolbar says whose tickets the board shows, and how many there are. */
@@ -517,6 +569,36 @@ function markSelected() {
   }
 }
 
+/**
+ * Whether the inspector holds something the human typed and has not saved or
+ * sent: changes to the fields of a ticket, a new ticket that was begun, or a
+ * comment.
+ */
+function panelUnsaved() {
+  if (!open || panel.hidden) return false;
+  if (commentForm.elements.body.value.trim() !== '') return true;
+  const typed = (name) => itemForm.elements[name].value;
+  if (open.id === null) return ['title', 'description', 'acceptance_criteria', 'blocked_by'].some((name) => typed(name).trim() !== '') || pendingFiles.length > 0;
+  // A field shows line ends the way the browser writes them, whatever was stored.
+  return Boolean(open.loaded) && FIELDS.some((name) => typed(name) !== open.loaded[name].replace(/\r\n?/g, '\n'));
+}
+
+/** Asks before what was typed in the inspector is thrown away. Resolves to true if nothing was, or the human says so. */
+async function mayLeaveTicket() {
+  if (!panelUnsaved()) return true;
+  return confirmAlert({
+    title: open.id === null ? 'Discard the new ticket?' : `Discard your changes to ticket #${open.id}?`,
+    message: 'What you typed and have not saved or sent will be lost.',
+    confirm: 'Discard Changes',
+    danger: true,
+  });
+}
+
+/** Closes the inspector because the human wants to: it asks first if something would be lost. */
+async function leavePanel() {
+  if (await mayLeaveTicket()) closePanel();
+}
+
 function closePanel() {
   open = null;
   // The cursor does not stay behind in a field that is no longer there: the next key is a shortcut again.
@@ -540,7 +622,8 @@ function showPanelTab(name) {
   $('#panel .panel-body').scrollTop = 0;
 }
 
-function openNewItem() {
+async function openNewItem() {
+  if (!(await mayLeaveTicket())) return;
   open = { id: null };
   pendingFiles = [];
   renderPendingFiles();
@@ -560,7 +643,12 @@ function openNewItem() {
   itemForm.elements.title.focus();
 }
 
-async function openItem(id) {
+/** Shows a ticket in the inspector. `force`: without asking about what was typed there (it has just been saved). */
+async function openItem(id, { force = false } = {}) {
+  if (!force && panelUnsaved()) {
+    // A click on the ticket that is open leaves what was typed alone; another ticket takes its place only if the human agrees.
+    if (open.id === id || !(await mayLeaveTicket())) return;
+  }
   try {
     const detail = await api('GET', `/api/items/${id}`);
     const another = open?.id !== id;
@@ -712,7 +800,7 @@ function renderPanel(detail) {
               ? el('span', { className: 'badge', textContent: comment.author === 'human' ? 'in the summary, and word for word' : 'in the summary', title: 'The model is not given this comment in full any more, but the summary of it.' })
               : '',
           ),
-          el('div', { className: 'text', textContent: comment.body }),
+          el('div', { className: 'text markdown' }, ...renderMarkdown(comment.body)),
         ),
       ),
     );
@@ -1806,6 +1894,7 @@ async function loadPipelineEditor(scope) {
 async function openPipeline() {
   if (!pipelineView.hidden) return;
   pipelineError(null);
+  if (!(await mayLeaveTicket())) return;
   try {
     pipelineProject = projects.current;
     // The list of models a step can choose from comes from the settings. Without them the editor still works, with less to offer.
@@ -2615,6 +2704,8 @@ async function showSuggestions() {
 async function switchProject(name) {
   // The pipeline editor shows the pipeline of the project it was opened for: it is left first, and asks if there are changes.
   if (!(await closePipeline())) return refresh();
+  // So is the ticket that is open: it belongs to the project being left.
+  if (!(await mayLeaveTicket())) return refresh();
   try {
     await api('PATCH', '/api/harness/config', { repo: name });
     if (open) closePanel(); // the open ticket belongs to the project being left
@@ -2810,7 +2901,7 @@ const KEY_ACTIONS = {
     if (floating) {
       hideFloating();
       opener?.focus();
-    } else closePanel();
+    } else leavePanel();
   },
 };
 
@@ -2849,7 +2940,7 @@ $('#new-item').addEventListener('click', openNewItem);
 $('#import-items').addEventListener('click', openImport);
 $('#import-cancel').addEventListener('click', () => importDialog.close());
 importForm.addEventListener('submit', submitImport);
-$('#panel-close').addEventListener('click', closePanel);
+$('#panel-close').addEventListener('click', leavePanel);
 for (const tab of panelTabs) tab.addEventListener('click', () => showPanelTab(tab.dataset.pane));
 // A field that keeps the ticket from being saved may be on a tab that is not shown: show it, so the browser can point at it.
 itemForm.addEventListener('invalid', () => showPanelTab('details'), true);
@@ -2878,7 +2969,7 @@ itemForm.addEventListener('submit', async (event) => {
         }
       }
       await refresh();
-      await openItem(created.id);
+      await openItem(created.id, { force: true });
       toast(matchesFilters(created, filters) ? `Created #${created.id} in Backlog` : `Created #${created.id} in Backlog (hidden by the current filters)`);
     } else {
       await api('PATCH', `/api/items/${open.id}`, fields);
@@ -2942,7 +3033,7 @@ $('#pipeline-canvas').addEventListener('click', (event) => {
 window.addEventListener('resize', drawPipelineArrows);
 // Leaving the page with changes that are not saved: the browser asks.
 window.addEventListener('beforeunload', (event) => {
-  if (pipelineChanged()) event.preventDefault();
+  if (pipelineChanged() || panelUnsaved()) event.preventDefault();
 });
 $('#pipeline-unset').addEventListener('click', async () => {
   const remove = await confirmAlert({ title: `Remove the pipeline of ${pipelineProject}?`, message: 'Its tickets then go through the pipeline shared by all projects.', confirm: 'Remove', danger: true });
@@ -3001,6 +3092,55 @@ $('#sidebar-resize').addEventListener('keydown', (event) => {
 $('#sidebar-resize').addEventListener('dblclick', () => setSidebar({ ...sidebarLayout, minimised: !sidebarLayout.minimised }));
 narrowScreen.addEventListener('change', renderSidebar);
 renderSidebar();
+
+// The inspector is as wide as the human left it: a preference of this browser, like the width of the panel at the left.
+// Its left edge is dragged, or moved with the arrow keys; a double click gives it its first width back.
+const INSPECTOR_WIDTH_KEY = 'botthebuilder.inspector-width';
+let inspectorSize = INSPECTOR.initial;
+try {
+  inspectorSize = storedInspectorWidth(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+} catch {
+  // Private mode, or storage switched off: it starts as it comes.
+}
+
+function setInspectorWidth(width, { remember = true } = {}) {
+  inspectorSize = inspectorWidth(width, window.innerWidth);
+  document.documentElement.style.setProperty('--inspector-width', `${inspectorSize}px`);
+  const edge = $('#panel-resize');
+  edge.ariaValueMin = String(INSPECTOR.min);
+  edge.ariaValueMax = String(INSPECTOR.max);
+  edge.ariaValueNow = String(inspectorSize);
+  if (!remember) return;
+  try {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(inspectorSize));
+  } catch {
+    // Not remembered, then.
+  }
+}
+setInspectorWidth(inspectorSize, { remember: false });
+$('#panel-resize').addEventListener('pointerdown', (event) => {
+  const edge = event.currentTarget;
+  edge.setPointerCapture(event.pointerId);
+  document.body.classList.add('resizing-sidebar');
+  const follow = (move) => setInspectorWidth(window.innerWidth - move.clientX, { remember: false });
+  const done = () => {
+    edge.removeEventListener('pointermove', follow);
+    document.body.classList.remove('resizing-sidebar');
+    setInspectorWidth(inspectorSize);
+  };
+  edge.addEventListener('pointermove', follow);
+  edge.addEventListener('pointerup', done, { once: true });
+  edge.addEventListener('pointercancel', done, { once: true });
+  event.preventDefault();
+});
+$('#panel-resize').addEventListener('keydown', (event) => {
+  // The edge is the left one: the left arrow makes the inspector wider.
+  const step = { ArrowLeft: INSPECTOR.step, ArrowRight: -INSPECTOR.step }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  setInspectorWidth(inspectorSize + step);
+});
+$('#panel-resize').addEventListener('dblclick', () => setInspectorWidth(INSPECTOR.initial));
 $('#new-project').addEventListener('click', () => {
   $('#project-form').reset();
   $('#project-error').hidden = true;
@@ -3206,6 +3346,7 @@ $('#text-form').addEventListener('submit', (event) => {
   $('#text-dialog').close('ok');
 });
 $('#shortcuts-open').addEventListener('click', showShortcuts);
+$('#archive-done').addEventListener('click', archiveDone);
 $('#shortcuts-close').addEventListener('click', () => $('#shortcuts-dialog').close());
 floatUnder($('#more-open'), $('#more-menu'));
 floatUnder($('#harness-state'), $('#harness-popover'));
