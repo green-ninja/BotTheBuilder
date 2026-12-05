@@ -1415,6 +1415,28 @@ If the agent is stuck or working on the wrong thing, drag the card out of In
 Progress (for example back to To Do or Backlog). The agent's claim is removed.
 Add a comment that explains why.
 
+## Keeping a copy of your data
+
+Everything the board knows is in one file: your tickets with their comments
+and attachments, what the agent's runs printed, and all settings. You can
+download a copy of it at any time, also while the agent is working. In a
+browser in which the board is unlocked, open
+<http://127.0.0.1:8000/api/backup>; the browser saves a file named
+`botthebuilder-<date>-<time>.db`. Or, in a terminal, with your board key:
+
+```sh
+curl -fsS -H "X-Board-Key: YOUR-BOARD-KEY" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup
+```
+
+Treat the file like a password. It contains the API keys and the GitHub
+token you entered in Settings, your board key and the agent's token, readable
+by anyone who has the file.
+
+When you install a new version that changes how the data is stored, the tool
+first puts a copy of the data aside by itself, and keeps the last three such
+copies. The README says where they are and how to go back to a copy
+("Upgrading" and "Backing up").
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -1432,6 +1454,8 @@ Add a comment that explains why.
 | I switched project and my tickets are gone | They are not gone: the board shows one project at a time. Switch back by clicking the project in the panel at the left. The number next to each project says how many open tickets it has. |
 | A ticket is in the wrong project | Open it, choose the right **Project** and save. |
 | The yellow line says tickets "do not belong to a project" | Those tickets were created while no project was chosen, so there is no folder to work on them in. Click "(no project)" in the panel at the left, open each one and choose its project. |
+| A ticket in To Do is never taken, although others are | Its project's folder may be gone from the projects folder (deleted, renamed or moved). The harness passes such a ticket over and goes on with the others. Put the folder back under its old name, or open the ticket and choose another project; it is then taken by itself. If no other ticket can be worked on, the yellow line says which tickets have no folder. |
+| A card says "on hold" because its project "has no folder" | The folder of the ticket's project disappeared while the ticket was part-way through the pipeline, so its next step could not be run. Put the folder back, open the ticket and press Resume. |
 | A ticket's last comment says a command "could not be run (exit code 127)" | A Test step's command calls a program that is not in the harness image. Change the command in **Pipeline**, or use a harness image that has the program (see the README), then press **Start**. |
 | A ticket sits in To Do and the harness button says "Idle" | Look at the card: if it says "blocked by #n", it waits for that ticket to be Done. Approve that ticket, or empty the "Blocked by" field. |
 | A ticket stays In Progress and nothing happens | Look for the "needs your answer" badge: the agent asked a question and waits. Open the ticket and reply in a comment. |
@@ -1451,6 +1475,7 @@ Add a comment that explains why.
 | A card in Review says "not all steps satisfied" | The send-back limit was used up before every step was satisfied. Open the card and read the comment marked "NOT SATISFIED". Reject the ticket with guidance, or raise the limit in **Pipeline** if more rounds would help. |
 | A step never sends anything back although it should | Say in that step's instructions exactly what must be true and that the ticket is to be sent back otherwise. Also check that "Send-backs per ticket" in **Pipeline** (under **Start**) is not 0. |
 | A step was stopped because the model "got stuck repeating the same lines" | The model went round in circles and was cut off. Press **Start** to try the step again; a second attempt usually goes differently. If it keeps happening, make that step's instructions in **Pipeline** shorter and more specific, or check the sampling settings (temperature, repetition penalty) of your model server. |
+| A card says "on hold" because the harness container "hung" | The program that runs a step ended neither by itself nor at the time limit, so it was stopped after three times the time limit plus ten minutes. Open the ticket, look at the log of that run under Runs, and press Resume to run the step again. If your model is simply slow, raise "Time limit per step" in Settings first. |
 | A step takes very long | Probably a slow model that thinks at length; with a model on your own computer, several minutes per step is normal. Press **Log** to watch it write. If the log shows the same lines again and again, the harness stops the step by itself. Lower "Time limit per step" in **Settings** to cut slow steps off sooner, or press **Stop**. |
 | A step seems to have forgotten what was agreed earlier | On a long ticket the model is given a summary of the older comments. Open the ticket and, on its Comments tab, press **Read the summary the model is given**. If the point is missing, say it again in a comment (your comments are always passed on word for word), or press **Discard the summary**. See "Long tickets". |
 | A review says it does not cover some files | The change needed more parts than "Read longer changes in up to" allows. Raise that number in Settings (pane "Long Tickets") and send the ticket through the review again, or split the work. |

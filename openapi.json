@@ -3,7 +3,7 @@
   "info": {
     "title": "BotTheBuilder API",
     "version": "1.38.0",
-    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
+    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints and the other routes outside /api/agent, which need the board key unless the lock is switched off) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token or board key, 403 = a request that changes something was sent by a page other than the board's own (see POST /api/unlock), 404 = unknown item or route, 409 = the workflow does not allow this move, 413 = the request body is too large (JSON: 1 MB; the message names the limit), 422 = a field is missing or invalid."
   },
   "servers": [
     { "url": "http://127.0.0.1:8000", "description": "From the host (the UI and API are published on loopback only)" },
@@ -11,8 +11,8 @@
   ],
   "tags": [
     { "name": "System", "description": "Health check and API documentation. No auth." },
-    { "name": "Items (human)", "description": "Used by the board UI. The human is the admin of the board. These routes need the board key (see POST /api/unlock), unless the lock is switched off." },
-    { "name": "Harness", "description": "Used by the board UI to watch and control the Aider harness: one container at a time by default, several side by side if the setting `max_parallel` allows it. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
+    { "name": "Items (human)", "description": "Used by the board UI. The human is the admin of the board. These routes need the board key (see POST /api/unlock), unless the lock is switched off. Those that change something answer 403 to a request that a browser sends from another page than the board's own." },
+    { "name": "Harness", "description": "Used by the board UI to watch and control the Aider harness: one container at a time by default, several side by side if the setting `max_parallel` allows it. Like the other routes for the human, these need the board key (see POST /api/unlock), unless the lock is switched off. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
     { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
   ],
   "paths": {
@@ -20,7 +20,7 @@
       "get": {
         "tags": ["System"],
         "summary": "The board",
-        "description": "The board's page. With `?key=<board key>` (the link the server prints when it starts) the answer is a redirect to `/` that sets the board key as a cookie, which unlocks the browser; with a wrong key, or none, the page is served as it is and asks for the key itself if the board is locked.",
+        "description": "The board's page. With `?key=<board key>` (the link the server prints when it starts) the answer is a redirect to `/` that sets the cookie which unlocks the browser (a value made from the key, not the key); with a wrong key, or none, the page is served as it is and asks for the key itself if the board is locked.",
         "parameters": [{ "name": "key", "in": "query", "required": false, "description": "The board key", "schema": { "type": "string" } }],
         "responses": { "200": { "description": "The page", "content": { "text/html": {} } }, "302": { "description": "The key was right: the cookie is set, and the browser is sent to the page without the key in the address" } }
       }
@@ -29,11 +29,27 @@
       "post": {
         "tags": ["System"],
         "summary": "Unlock a browser with the board key",
-        "description": "Every route under /api that is not the agent's (`/api/agent/...`) needs the board key, unless the lock is switched off (BOARD_KEY=off): agent containers can reach the server too, and without the key they cannot act as the human, for example approve their own work. The key is generated on first run, kept in the database and printed in the server's log on every start (or set with BOARD_KEY). It is accepted as the cookie `btb_key`, which this route sets, in the header `X-Board-Key`, or as `Authorization: Bearer <key>`. A request without it is answered with 401 and `\"locked\": true`. The agent token is not a board key, and the board key does not open the agent's routes.",
+        "description": "Every route under /api that is not the agent's (`/api/agent/...`) needs the board key, unless the lock is switched off (BOARD_KEY=off): agent containers can reach the server too, and without the key they cannot act as the human, for example approve their own work. The key is generated on first run, kept in the database and printed in the server's log on every start (or set with BOARD_KEY). It is accepted in the header `X-Board-Key` or as `Authorization: Bearer <key>`; a browser is unlocked with the cookie `btb_key`, which this route sets and which holds a value made from the key, not the key. A request without any of them is answered with 401 and `\"locked\": true`. The agent token is not a board key, and the board key does not open the agent's routes.\n\nWhere a request comes from: whether or not the lock is on, a request to a human route that changes something (any method but GET, HEAD and OPTIONS) is answered with 403 when a browser says that another page sent it: the header `Sec-Fetch-Site` is present and neither `same-origin` nor `none`, or the header `Origin` is present and its host and port are not those of the request's `Host`. So a page served from another port of the same computer cannot act as the human. A request with neither header (curl, a script) is not affected, and neither are the agent's routes.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }, "example": { "key": "3f1c..." } } } },
         "responses": {
           "200": { "description": "Unlocked: the cookie is set (or the lock is off)", "content": { "application/json": { "schema": { "type": "object", "properties": { "locked": { "type": "boolean" } } }, "example": { "locked": false } } } },
-          "401": { "description": "Not the board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "That is not the board key. It is printed when the server starts: see \"docker compose logs botthebuilder\".", "locked": true } } } }
+          "401": { "description": "Not the board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "That is not the board key. It is printed when the server starts: see \"docker compose logs botthebuilder\".", "locked": true } } } },
+          "403": { "$ref": "#/components/responses/OtherPage" }
+        }
+      }
+    },
+    "/api/backup": {
+      "get": {
+        "tags": ["Items (human)"],
+        "summary": "Download a copy of the database",
+        "description": "Answers with a consistent copy of the whole SQLite database as it is at this moment, also while the board is in use: items, comments, attachments, harness runs with their output, and all settings. The copy is written to a temporary file beside the database, sent, and removed.\n\nThe file holds the stored credentials in plain text (the API keys and the GitHub token of the harness settings, the notification address, the agent token and the board key): keep it like a password. To go back to it, stop the server and put the file in the place of the database file (see the README, \"Backing up\").\n\nExample: `curl -fsS -H \"X-Board-Key: $BOARD_KEY\" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup`",
+        "responses": {
+          "200": {
+            "description": "The database file. `Content-Disposition` proposes the name `botthebuilder-<date>-<time>.db`",
+            "content": { "application/vnd.sqlite3": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "401": { "description": "The board is locked and the request carries no board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "500": { "description": "The copy could not be written, for example because the disk is full", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "The copy of the database could not be written: database or disk is full" } } } }
         }
       }
     },
@@ -340,7 +356,7 @@
           "400": { "$ref": "#/components/responses/BadRequest" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": {
-            "description": "The move is not allowed: a rejection without a comment, the item is archived, or its branch could not be merged on the way to Done",
+            "description": "The move is not allowed: a rejection without a comment, the item is archived, or its branch could not be merged on the way to Done. Also: the item was moved by someone else (GitHub sent it back, an agent took it) while its branch was being merged for this request; it is then left where it is, and the message says where that is",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
@@ -561,7 +577,7 @@
       "post": {
         "tags": ["Items (human)"],
         "summary": "Take an item off hold",
-        "description": "An In Progress item is put on hold by BotTheBuilder itself when it has used up its budget (`hold_kind` budget, `hold_reason` says how much of how much). The harness sets such an item aside and works on others. This takes it off hold, so that the harness goes on with it at the step it is on, and allows it the budget per ticket once more (`budget_grants` goes up by one). Moving the item also ends a hold. No request body.",
+        "description": "An In Progress item is put on hold by BotTheBuilder itself when it has used up its budget (`hold_kind` budget, `hold_reason` says how much of how much), when its step failed or got nowhere, or when its project folder is gone (`hold_kind` folder). The harness sets such an item aside and works on others. This takes it off hold, so that the harness goes on with it at the step it is on, and allows it the budget per ticket once more (`budget_grants` goes up by one). Moving the item also ends a hold. No request body.",
         "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
         "responses": {
           "200": { "description": "The item, no longer on hold", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
@@ -1333,7 +1349,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "maxLength": 200, "description": "Title of the proposed ticket, one line" }, "description": { "type": "string", "maxLength": 5000, "description": "What should be done and why" }, "agent": { "type": "string", "description": "Who suggests it; default: the name that claimed the item" } } },
+              "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "maxLength": 200, "description": "Title of the proposed ticket, one line" }, "description": { "type": "string", "maxLength": 5000, "description": "What should be done and why" }, "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Who suggests it; default: the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" } } },
               "example": { "title": "The export has no tests", "description": "reports.js is not covered by any test.", "agent": "claude-1" }
             }
           }
@@ -1360,7 +1376,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "description": "Author of the comment; default: the name that claimed the item" }, "step": { "type": "integer", "description": "Which step asks, where the item is on several steps that run side by side. Left out: the step the item is on" } } },
+              "schema": { "type": "object", "required": ["question"], "properties": { "question": { "type": "string", "description": "The question, with the options you see, so that it can be answered briefly" }, "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Author of the comment; default: the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }, "step": { "type": "integer", "description": "Which step asks, where the item is on several steps that run side by side. Left out: the step the item is on" } } },
               "example": { "question": "Should the export be CSV or JSON? The ticket does not say. CSV is simpler to open in a spreadsheet.", "agent": "claude-1" }
             }
           }
@@ -1440,7 +1456,7 @@
                 "properties": {
                   "summary": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "The summary" },
                   "upto": { "type": "integer", "minimum": 1, "description": "The id of the last comment the summary covers. A comment of this item, and not one before what the summary there is covers" },
-                  "agent": { "type": "string", "description": "The agent's name, for the activity log. Defaults to the agent that claimed the item" }
+                  "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "The agent's name, for the activity log. Defaults to the agent that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
                 }
               },
               "example": { "summary": "Plan in force: add an export button to the list view...", "upto": 41, "agent": "aider" }
@@ -1752,7 +1768,7 @@
           "digest_wanted": { "type": "boolean", "description": "Whether the human asked for a summary (POST /api/items/{id}/digest) that has not been written yet" },
           "run_model": { "type": "string", "description": "The model every report and code step of this item is done with, whatever the pipeline and the settings say; empty for none. Editable" },
           "run_tool": { "type": "string", "enum": ["", "aider", "claude", "custom"], "description": "The same for the coding tool. Editable" },
-          "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", null], "description": "Why the item is on hold; null if it is not. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
+          "hold_kind": { "type": ["string", "null"], "enum": ["budget", "failed", "stalled", "folder", "timeout", null], "description": "Why the item is on hold; null if it is not. timeout: the harness container for its step was still running after three times the time limit per step plus ten minutes, was taken to hang and stopped. budget: it has used up the budget per ticket. failed: the harness run for its step failed (the last comment says why), or kept failing because of the model provider. stalled: the run ended cleanly without completing the step. folder: its project has no folder in the projects folder any more (or it has no project and no repository is pinned), so its next step cannot be run. An item on hold stays In Progress but is set aside by the harness until POST /api/items/{id}/resume, or until it is moved" },
           "hold_reason": { "type": ["string", "null"], "description": "The reason in words, for example how much of the budget was used" },
           "retries": { "type": "integer", "description": "How often the step the item is on has been tried again by itself after a failure that may pass. Reset when the step is done" },
           "retry_at": { "type": ["string", "null"], "format": "date-time", "description": "When the next such try is due; nothing is started before then" },
@@ -1843,7 +1859,7 @@
           "held_reason": { "type": ["string", "null"], "description": "Set when everything is held because the last three harness runs all failed" },
           "retrying": { "type": "array", "description": "The In Progress items whose step failed because the model provider had trouble and will be tried again by itself: id, title, project, retry_at (when) and retries (how often it has been tried again so far)", "items": { "type": "object" } },
           "notify_error": { "type": ["string", "null"], "description": "Why the last notification could not be sent; null if it was, or none was due" },
-          "todo": { "type": "integer", "description": "Tickets in To Do that could be taken now: not archived and not blocked by a ticket that is not Done" },
+          "todo": { "type": "integer", "description": "Tickets in To Do that could be taken now: not archived, not blocked by a ticket that is not Done, not left alone for saying too little (`unready`) and with a folder to be worked on in (see `no_folder`)" },
           "exit_code": { "type": ["integer", "null"], "description": "For state exited. 0: its pipeline step was completed, or there was nothing to do. 1: the step failed (the ticket stays In Progress at that step, with a comment, and is put on hold). 2: configuration problem. 3: the step failed because the model provider had trouble; it is tried again after a pause. 137 or 143: stopped" },
           "stopped": { "type": "boolean", "description": "true if the harness was stopped with POST /api/harness/stop" },
           "detail": { "type": ["string", "null"], "description": "More about the state: what a start is doing, why it failed, or what is missing" },
@@ -1858,6 +1874,7 @@
           "max_parallel": { "type": "integer", "description": "How many tickets the harness works on at the same time (the setting; default 1)" },
           "planning": { "type": "array", "description": "The plans that are waiting for, or being written by, a harness container: id, project and status", "items": { "type": "object" } },
           "unready": { "type": "array", "description": "With the setting require_ready: the To Do items the harness does not take because they say too little (id, title, project)", "items": { "type": "object" } },
+          "no_folder": { "type": "array", "description": "The To Do items the harness passes over because there is no folder to work on them in, in all projects: the item's project is not among the repositories in the projects folder (the folder was deleted, renamed or moved), or the item has no project and no repository is pinned on the host. The harness goes on with the other items; these are taken by themselves once their folder is there. If no other item can be worked on, `state` is needs_config and `detail` names them. An item that is already In Progress when its folder goes is put on hold instead (`hold_kind` folder, listed in `holds`)", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string", "description": "Empty for an item without a project" }, "reason": { "type": "string", "description": "Why it is not worked on and what to do, in a sentence for the human" } } } },
           "reviews": { "type": "array", "description": "The items in Review, in all projects (id, title, project)", "items": { "type": "object" } },
           "holds": { "type": "array", "description": "The In Progress items that are on hold, in all projects: id, title, project, kind and reason. They are not worked on until resumed", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string" }, "reason": { "type": "string" } } } },
           "budget": { "type": "object", "description": "The budgets of the settings (0 = no limit) and what the harness runs of the last 24 hours have used", "properties": { "ticket_usd": { "type": "number" }, "ticket_tokens": { "type": "integer" }, "day_usd": { "type": "number" }, "day_tokens": { "type": "integer" }, "day_spent": { "type": "object", "properties": { "tokens_sent": { "type": "integer" }, "tokens_received": { "type": "integer" }, "cost_usd": { "type": "number" } } } } },
@@ -1916,7 +1933,7 @@
           "step": { "type": "integer", "minimum": 0, "description": "Index (0 = first) of the step that was run. Must equal the item's pipeline_step" },
           "result": { "type": "string", "enum": ["done", "send_back"], "default": "done", "description": "done: the step's requirements are met and the item moves on. send_back: they are not met and the previous step has to be redone" },
           "output": { "type": "string", "description": "The result of the step: the written answer of an analyse step, or a note on what a code step changed. Stored as a comment" },
-          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional author name. Defaults to the name that claimed the item. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "HarnessConfig": {
@@ -1933,7 +1950,7 @@
           "read_files": { "type": "string", "description": "Comma-separated files given to Aider as read-only context, if they exist in the repository" },
           "aider_args": { "type": "string", "description": "Extra command-line arguments for Aider" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "The coding tool for pipeline steps that name none (see PipelineStep.tool). Default aider" },
-          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step: the harness ends a call of the coding tool, or a command, that takes longer. A harness container that is still running after three times this plus ten minutes is taken to hang: its item is put on hold (`hold_kind` timeout) and the container is stopped" },
           "budget_ticket_usd": { "type": "number", "minimum": 0, "description": "Budget per ticket in US dollars: what the harness runs of one ticket may cost from the moment it is taken until it is handed over. When a run ends and the ticket has reached it, the ticket is put on hold. 0 (default): no limit" },
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
@@ -2200,7 +2217,7 @@
           "read_files": { "type": "string", "maxLength": 1000, "description": "Comma-separated paths" },
           "aider_args": { "type": "string", "maxLength": 2000, "description": "One line of extra arguments" },
           "tool": { "type": "string", "enum": ["aider", "claude", "custom"], "description": "The coding tool for pipeline steps that name none (see PipelineStep.tool). Default aider" },
-          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step" },
+          "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Time limit per pipeline step: the harness ends a call of the coding tool, or a command, that takes longer. A harness container that is still running after three times this plus ten minutes is taken to hang: its item is put on hold (`hold_kind` timeout) and the container is stopped" },
           "budget_ticket_usd": { "type": "number", "minimum": 0, "description": "Budget per ticket in US dollars: what the harness runs of one ticket may cost from the moment it is taken until it is handed over. When a run ends and the ticket has reached it, the ticket is put on hold. 0 (default): no limit" },
           "budget_ticket_tokens": { "type": "integer", "minimum": 0, "description": "The same as a number of tokens (sent and received together), for models without a price. 0: no limit" },
           "budget_day_usd": { "type": "number", "minimum": 0, "description": "Budget for any 24 hours in US dollars: once the harness runs started in the last 24 hours have cost this much, nothing more is started until enough of them are older than that. 0: no limit" },
@@ -2292,7 +2309,7 @@
         "description": "Body of POST /api/agent/items/{id}/claim.",
         "required": ["agent"],
         "properties": {
-          "agent": { "type": "string", "maxLength": 64, "description": "The agent's name. Shown on the card and used as comment author. Must not be \"human\"" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "The agent's name. Shown on the card and used as comment author. Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "AgentCommentRequest": {
@@ -2301,7 +2318,7 @@
         "required": ["body"],
         "properties": {
           "body": { "type": "string", "description": "Comment text (markdown), not empty" },
-          "agent": { "type": "string", "maxLength": 64, "description": "Optional author name. Defaults to the name that claimed the item, else \"agent\"" }
+          "agent": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional author name. Defaults to the name that claimed the item, else \"agent\". Letters A-Z and a-z, digits, dots, underscores and hyphens only, and none of the names the board itself writes under (human, github, BotTheBuilder and the name the board had before it was renamed, in any case): otherwise 422" }
         }
       },
       "ReviewRequest": {
@@ -2343,6 +2360,10 @@
             "example": { "error": "Missing or invalid agent token. Send \"Authorization: Bearer <AGENT_TOKEN>\"." }
           }
         }
+      },
+      "OtherPage": {
+        "description": "The request changes something and a browser says that a page other than the board's own sent it (see POST /api/unlock). Every route for the human that is not a GET can answer this",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "This request was sent by a page of http://localhost:3000, not by the board's own page, so it was refused. Only the board itself (http://127.0.0.1:8000) may change anything through this API from a browser." } } }
       },
       "NotFound": {
         "description": "No item with this id",

@@ -42,8 +42,38 @@ SQLite, created on startup with `CREATE TABLE IF NOT EXISTS`. Foreign keys are
 enabled; journal mode is WAL. Timestamps are ISO 8601 UTC strings.
 
 A database created by an earlier version is upgraded on startup by `migrate`
-in `db.js`. Each step inspects the actual schema and does nothing if the
-database is already current. The steps so far: add `items.archived_at` and
+in `db.js`:
+
+- `upgradeSteps` works out what there is to do by looking at the actual
+  schema: every column of `ADDED_COLUMNS` that its table lacks, one by one
+  (a step that added several columns used to look at the first only, so a
+  database left between two of its statements was never repaired), the
+  rows written under the product's former name, and the `activity` table
+  with its old CHECK. A current database gives an empty list.
+- If there is something to do and the database is a file with data in it,
+  `backupBeforeUpgrade` first writes a copy beside it with `VACUUM INTO`,
+  named `<file>.before-upgrade-<time>`, and deletes all but the three newest
+  such copies. If the copy cannot be written, `openDb` throws and nothing is
+  changed. A database in memory, a new file, and a current database get no
+  copy.
+- `SCHEMA` (for the tables and indexes that are new), the steps and
+  `PRAGMA user_version = SCHEMA_VERSION` then run in one `BEGIN IMMEDIATE`
+  transaction: SQLite rolls back `CREATE`, `ALTER TABLE`, `DROP TABLE` and
+  the version number alike, so after an error or a kill the file is exactly
+  as it was and the next start tries again. (`journal_mode` cannot be set in
+  a transaction and is set before it.)
+- `user_version` records which schema the file was brought to. The steps do
+  not rely on it; raise `SCHEMA_VERSION` with every step that is added. A
+  file with a higher number (written by a newer version) keeps it.
+
+`GET /api/backup` gives the human a copy on demand: `snapshot` in `db.js`
+writes one with `VACUUM INTO` beside the database file (not in `/tmp`, which
+is memory in the container), the route streams it as a download and removes
+it, also when the download is broken off; a copy left by a server that was
+stopped meanwhile is removed at the next start. The copy holds the stored
+credentials in plain text, like the database itself.
+
+The steps so far: add `items.archived_at` and
 rebuild `activity` (keeping all rows and ids) so its CHECK constraint accepts
 the `archived` and `unarchived` actions (1.2), add `items.pipeline_step`
 (1.6), add `items.pipeline_returns` and `items.pipeline_unresolved` (1.7), and
@@ -90,7 +120,7 @@ new database.
 | `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
-| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
+| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`, `failed`, `stalled`, `folder` or `timeout`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
 | `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
 | `pull` | TEXT | nullable | The pull request the item's work was published as: a JSON object `{number, url, repo, state, ci, note, commit, review, rejected}`; see "Pull requests and issues on GitHub" |
 | `github_issue` | INTEGER | nullable | The number of the GitHub issue the item was imported from |
@@ -113,7 +143,7 @@ array.
 | --- | --- | --- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
-| `author` | TEXT | NOT NULL: `human` or an agent name |
+| `author` | TEXT | NOT NULL: `human`, `github` (what a reviewer or a check said on GitHub), `BotTheBuilder` (the board itself) or an agent name, which can be none of these (see "Agent names" in the security model) |
 | `body` | TEXT | NOT NULL |
 | `created_at` | TEXT | NOT NULL |
 
@@ -123,7 +153,7 @@ array.
 | --- | --- | --- |
 | `id` | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | `item_id` | INTEGER | NOT NULL, REFERENCES `items(id)` ON DELETE CASCADE |
-| `actor` | TEXT | NOT NULL: `human` or an agent name |
+| `actor` | TEXT | NOT NULL: `human`, `github`, `BotTheBuilder` or an agent name |
 | `action` | TEXT | NOT NULL, CHECK one of `created`, `edited`, `status`, `comment`, `archived`, `unarchived` |
 | `from_status`, `to_status` | TEXT | set for `status`; `to_status` also for `created` |
 | `detail` | TEXT | edited field names, comment excerpt, claiming agent, or docs checklist |
@@ -251,8 +281,10 @@ Full reference: `openapi.json`, rendered at `/docs`.
 
 - JSON in and out. Errors are always `{"error": "message"}`.
 - Status codes: 400 malformed request (bad id, invalid JSON), 401 missing or
-  wrong agent token, 404 unknown item or route, 409 the workflow does not
-  allow the move, 422 a field is missing or invalid.
+  wrong agent token or board key, 403 a request that changes something and
+  was sent by a page other than the board's own (see the security model),
+  404 unknown item or route, 409 the workflow does not allow the move, 413 a
+  request body over its limit, 422 a field is missing or invalid.
 - Two surfaces with different rights:
   - `/api/items` for the human and the UI: CRUD, `import`, `move`, `reorder`,
     `merge`, `archive`, `unarchive`, `comments`. Behind the board key (see the security model). Comments and moves are attributed to `human`.
@@ -976,6 +1008,16 @@ pipeline step of a ticket, one ticket at a time unless the setting
 `createHarnessControl` asks the launcher for the harness state every 3 seconds
 and decides whether to start a container, and for which ticket.
 
+- One thing at a time (`inTurn`): a tick, `POST /api/harness/start`, `POST
+  /api/harness/stop` and the look at GitHub after a pull request was opened
+  all ask the launcher, record the runs that ended and start containers,
+  and wait for the launcher or GitHub in between. They never run
+  interleaved: each begins when the one before it is through, whether that
+  one succeeded or not. Otherwise two of them would see the same ended run
+  and settle it twice (a retry counted twice), and overwrite each other's
+  picture of the containers. A tick that comes due while any of them is
+  under way is left out and answers with the status as it is known, so slow
+  answers from the launcher cannot pile ticks up.
 - Slots: the launcher has a fixed number of harness containers it can run
   (`max_slots`, from `HARNESS_MAX_PARALLEL`), each in a numbered slot, and
   reports them under `slots`. A slot is free when its container is not
@@ -1016,6 +1058,22 @@ and decides whether to start a container, and for which ticket.
   ended): see "Failures, retries and notifications". In short, a failure of a
   ticket the harness holds puts that ticket on hold or schedules a retry, and
   its container is then no reason to hold anything (`acknowledged`).
+- Watchdog (`watchdog`, each tick): the time limit of a step is kept by
+  `harness.py` inside the container, which ends a call of the coding tool
+  or a command that takes too long. If the script itself hangs, nothing in
+  there ends it. So a run or a planning run whose container is still up
+  after `WATCHDOG_LIMITS` (3) times `timeout_minutes` plus 10 minutes (a
+  step can take several calls) is dealt with from outside: the item is put
+  on hold (`hold_kind` `timeout`) with a comment and a notification, the
+  container is stopped through the launcher, the run is recorded as
+  `stopped` with its output, and its slot holds up nothing (`acknowledged`).
+  A plan is failed with the reason. If the container had not taken its
+  ticket yet, the ticket stays in To Do and the state becomes
+  `needs_config` until Start, so that no second container is sent after
+  the first. The launcher's `POST /stop` stops all containers, so the stop
+  waits until every container that is up is one that hangs; the item is on
+  hold from the first moment. The limit is the setting as it is now, not as
+  it was when the run started.
 - Hold of everything (`held`): while a harness container has `exited` with a
   non-zero code that was not settled on a ticket (a configuration problem,
   exit code 2; a manual stop; a failure before the ticket was claimed), or
@@ -1030,9 +1088,23 @@ and decides whether to start a container, and for which ticket.
   said about one container (`focus`): one that is running, else one that is
   starting, else one that holds, else the one that finished last. `workers`
   lists every ticket under way with its slot.
-- Readiness: if tickets wait in To Do but none of them has a folder (no
-  project, and nothing pinned in `.env`), or after the launcher refused a
-  start, the state is `needs_config` with the reason and nothing is started.
+- Tickets without a folder (`runnable`): a ticket is worked on in its
+  project's folder, so each tick asks the launcher which repositories there
+  are (`checkFolders`). A To Do ticket whose project is not among them, or
+  that has no project while nothing is pinned in `.env`, is left out of the
+  queue and of `todo` and listed in the status under `no_folder` with the
+  reason; the others go on, and it is taken by itself once its folder is
+  there. A ticket the harness is in the middle of when its folder goes is
+  put on hold (`holdStranded`, `hold_kind` `folder`), which frees its place
+  under `max_parallel`. If the launcher refuses a start and the look at the
+  folders right after shows that the ticket's folder has just gone, that
+  refusal holds up nothing. Before this check, such a start was refused by
+  the launcher, which stopped everything, and the same ticket was tried
+  again after every Start. An empty list rules nothing out: then the
+  projects folder itself is missing, and the launcher's refusal says so.
+- Readiness: if tickets wait in To Do but none of them has a folder
+  (`homeless`), or after the launcher refused a start for another reason,
+  the state is `needs_config` with the reason and nothing is started.
   Saving settings or pressing Start clears a refusal.
 - New projects: `POST /api/harness/repos {name}` validates the name, asks the
   launcher to create the repository and makes it the current project.
@@ -1687,6 +1759,21 @@ process were to share the database file. Multi-statement changes run inside
 The handlers also check the current status first, only to produce a precise
 error message.
 
+A handler is only uninterrupted until its first `await`. Two places read an
+item, wait for the launcher or for GitHub, and then move the item: the move
+route on the way to Done (it merges first), and `syncPull`, which moves an
+item in Review to Done when its pull request was merged and back to To Do
+when changes were requested or its checks failed. Both pass the status they
+saw to `db.moveItem` as `from`, which makes the move a conditional `UPDATE`
+(`WHERE id = ? AND status = ?`) and answers `false` if the item has been
+moved since. The route then answers 409 and says where the item is, unless it
+is where it was to go anyway (the look at GitHub saw the merge first), which
+counts as done. `syncPull` leaves the item where the human put it; what a
+reviewer said is added as a comment by `github` for whoever works on it next.
+
+The supervisor's own work (`tick`, Start, Stop) is kept from overlapping
+with itself by `inTurn`: see "Supervisor".
+
 ## Security model
 
 This is a single-user tool for a trusted machine. The protections are:
@@ -1701,16 +1788,46 @@ This is a single-user tool for a trusted machine. The protections are:
   stored token is printed in the startup log on every start, because the log
   is the documented place to find it and container logs do not survive
   `docker compose down`.
+- **Agent names.** An agent says who it is (`agent` in a claim, and
+  optionally in a comment, a question, a suggestion, a summary and a step
+  report), and that name becomes the author of what it posts. `harness.py`
+  hands comments by `human` and `github` to every later step as
+  instructions, and `BotTheBuilder` is the board's own voice, so `agentName`
+  in `server.js` accepts only letters `A-Z` and `a-z`, digits, dots,
+  underscores and hyphens (no letter of another alphabet that merely looks
+  the same) and refuses the names the server itself writes under, in any
+  case: `human`, `github`, `botthebuilder` and the board's former name
+  (`FORMER_AUTHOR` in `db.js`: the upgrade step of 1.21 renames what was
+  written under it to `BotTheBuilder` at every start, so a comment signed
+  with it would become the board's own). Code in an agent container can
+  therefore not plant a comment under a trusted name.
 - **Escaping.** Ticket text can come from an agent, so the UI inserts all text
   with `textContent` and never with `innerHTML`. Markdown is shown as plain
   text, not rendered. A Content-Security-Policy (`default-src 'self'`, no
   inline script) backs this up. `/docs` has its own policy that allows its
   inline script and style, and it only renders `openapi.json`.
-- **Input limits.** JSON bodies up to 1 MB; titles up to 200 characters; text
+- **Input limits.** JSON bodies up to 1 MB (a larger one is answered with 413
+  and a message that names this limit, as an attachment and a screenshot
+  that are too large are answered with theirs); titles up to 200 characters; text
   fields up to 100,000 characters; 1000 rows per CSV import.
-- **Cross-site requests.** Write requests need a JSON body with
-  `Content-Type: application/json` or a non-simple method, and the server sends
-  no CORS headers, so another website cannot make them from the browser.
+- **Requests from other pages.** Only the board's own page may change
+  anything through the human's side of the API. A middleware in `createApp`,
+  in front of the board key, refuses every request to `/api` (other than
+  `/api/agent/...`) whose method is not `GET`, `HEAD` or `OPTIONS` with 403
+  when the browser says another page sent it: `Sec-Fetch-Site` is present
+  and neither `same-origin` nor `none`, or `Origin` is present and its host
+  and port differ from the request's `Host`. The cookie alone would not do:
+  `SameSite` looks at the site, which ignores the port, so a page served
+  from another port of the same computer (an app an agent built, previewed
+  in the same browser) sends its requests with the cookie, and several
+  routes that change something need no JSON body (merge, archive, resume,
+  replay, harness start and stop, the upload of an attachment), so no
+  preflight stands in the way either. The check does not depend on the board
+  key and holds with `BOARD_KEY=off` too. A request with neither header is
+  not a browser's (curl, a script, the tests) and is let through to the key
+  check. Reading is not refused here: the server sends no CORS headers, so
+  another page cannot read an answer. A reverse proxy in front of the board
+  has to pass `Host` on unchanged.
 - **Container.** Non-root user, read-only root filesystem, all capabilities
   dropped, `no-new-privileges`, no Docker socket, not privileged.
 
@@ -1738,9 +1855,17 @@ Aider harness:
   `createApp`; `resolveBoardKey`): `BOARD_KEY`, else a 192-bit random value
   generated on first run and stored in `settings` (`board_key`), printed in
   the startup log on every start together with a link `/?key=...`. It is
-  accepted as the cookie `btb_key` (set by `POST /api/unlock` and by the
-  link; `HttpOnly`, `SameSite=Strict`, one year), in the header
-  `X-Board-Key`, or as a bearer token, and compared in constant time. A
+  accepted in the header `X-Board-Key` or as a bearer token, and a browser
+  shows it has been given the key with the cookie `btb_key` (set by `POST
+  /api/unlock` and by the link; `HttpOnly`, `SameSite=Strict`, one year).
+  The cookie does not hold the key but an HMAC-SHA-256 of a fixed label
+  under the key, so that reading the cookie gives away no key that works in
+  a header; a cookie that still holds the key itself, as earlier
+  versions set it, is accepted and replaced by the new one in the same answer.
+  All of them are compared in constant time. A key may contain any
+  characters: a cookie is split at its first `=` only (`cookieValue`),
+  a bearer token is everything after `Bearer `, and the link in the log
+  carries the key percent-encoded (`unlockLink`). A
   request without it gets 401 with `locked: true`, which makes the board ask
   for the key. Static files, `/healthz`, `/docs` and `/openapi.json` need no
   key; they hold nothing secret. The key is never sent to the launcher or
@@ -1766,10 +1891,11 @@ Aider harness:
   host path or run a different image.
 - **Approval now changes code.** Moving a ticket to Done merges its branch
   into the base branch and, if that branch is checked out, into the working
-  folder. The move is a human endpoint without authentication, so the known
-  limit below carries more weight than before: an agent that ignored its
-  instructions and called the human API could approve its own ticket and
-  thereby put its work on the base branch without review. The merge stays
+  folder. The move is a human route, behind the board key. With the lock
+  switched off (`BOARD_KEY=off`) the known limit below carries this weight:
+  an agent that ignored its instructions and called the human API could
+  approve its own ticket and thereby put its work on the base branch
+  without review. The merge stays
   local (nothing is pushed), is refused when it would overwrite uncommitted
   changes, and can be switched off with `merge_on_done`; with it off, Done is
   only a label again and merging is a deliberate act.
@@ -1778,8 +1904,8 @@ Aider harness:
   that holds the projects you want Aider to work on; do not point it at your
   home directory.
 - **Probing the LLM address.** BotTheBuilder itself sends requests to the
-  configured `llm_url`, and that address can be set through the
-  unauthenticated API. The probe is limited to two fixed `GET` paths
+  configured `llm_url`, and that address can be set through the human's
+  routes (by anyone, if the lock is switched off). The probe is limited to two fixed `GET` paths
   (`/api/tags`, `/v1/models`), a 4-second timeout, and returns only model
   names (single-line strings, at most 100) or a short error, so it cannot be
   used to read arbitrary content from another service. The address must be
@@ -1818,9 +1944,13 @@ Known limits, accepted for a local tool:
 - **With `BOARD_KEY=off`** the human endpoints have no auth: anything that
   can reach port 8000 can use them, including a container on `agent-net`,
   and the usual DNS-rebinding caveat for unauthenticated localhost services
-  applies. The agent-side workflow rules are then a guarantee only for
+  applies (a page that is made to resolve to this server is, to the browser,
+  the server's own page; the check of where a request comes from cannot
+  tell, only the key does). The agent-side workflow rules are then a guarantee only for
   requests made through `/api/agent`.
-- The token is static and shared by all agents; agent names are self-declared.
+- The token is static and shared by all agents; agent names are self-declared,
+  so one agent can sign as another. It cannot sign as the human or the board:
+  see "Agent names" above.
 
 ## Deployment and network model
 
@@ -1899,7 +2029,7 @@ README.
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
 | Docs checklist stored on the item | The card in Review shows the latest submission without reading comments. Earlier submissions remain visible in the activity log. |
 | Stored token printed on every start | Otherwise it would be unrecoverable once the first-run log is gone. |
-| CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. A JSON body also keeps the cross-site protection described above. |
+| CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. It is also a body that no HTML form of another page can send. |
 | CSV import is all or nothing | A partial import would leave the human guessing which rows to paste again; fixing the reported lines and re-importing can never create duplicates. |
 | A launcher sidecar holds the Docker socket, not BotTheBuilder | Starting containers needs the socket, and the socket is root on the host. BotTheBuilder has an unauthenticated API that agent containers can reach, so it must not hold it. The launcher offers only start, stop, status and log of one fixed container. |
 | The repository is chosen by name from one projects folder | The board has no login and agents can reach it, so a free path field would let an agent have any host directory mounted read-write. A name checked against a directory listing inside the launcher cannot express a path, and skipping symbolic links closes the indirect route. |

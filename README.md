@@ -167,6 +167,45 @@ Pull the new code and restart: `docker compose up -d --build` (Docker) or
 `npm ci && npm start`. A database created by an older version is upgraded in
 place on startup; no data is lost and no manual step is needed.
 
+The upgrade happens whole or not at all: if it is interrupted, the database
+is as it was and the next start tries again. Before it changes anything, the
+server writes a copy of the database beside it, named after the moment
+(`data.db.before-upgrade-2026-12-05T10-15-00-000Z`), and keeps the three
+newest of these copies. With Docker they are in the data volume, next to
+`/data/data.db`. If the copy cannot be written, the server does not start
+and says so, with the database untouched.
+
+## Backing up
+
+Everything is in one SQLite file: tickets, comments, attachments, the logs of
+harness runs and all settings. The board hands you a consistent copy of it,
+also while it is in use:
+
+```sh
+curl -fsS -H "X-Board-Key: $BOARD_KEY" -o botthebuilder-backup.db http://127.0.0.1:8000/api/backup
+```
+
+(Without `-o`, add `-OJ` to have curl use the name the server proposes,
+`botthebuilder-<date>-<time>.db`. With the lock switched off, leave the header
+out. In a browser that is unlocked, opening
+<http://127.0.0.1:8000/api/backup> downloads the file.)
+
+Keep that file like a password: it holds the API keys and the GitHub token
+you stored in the settings, the notification address, the agent token and
+the board key, all in plain text.
+
+To go back to a copy, stop the server, put the copy in the place of the
+database file, and start again. Without Docker: replace `./data.db` (or what
+`DB_PATH` names) and delete `data.db-wal` and `data.db-shm` if they are
+there. With Docker, from the folder that holds the copy:
+
+```sh
+docker compose stop botthebuilder
+docker compose run --rm --no-deps -v "$PWD":/backup:ro botthebuilder \
+  sh -c 'rm -f /data/data.db-wal /data/data.db-shm && cp /backup/botthebuilder-backup.db /data/data.db'
+docker compose start botthebuilder
+```
+
 ## Configuration
 
 All configuration is through environment variables.
@@ -194,7 +233,9 @@ answer to the board key. The reason is that you are not the only one who can
 reach the server: the agent's containers can too, and an agent that could
 call those routes could approve its own work.
 
-- If `BOARD_KEY` is set, that value is the key.
+- If `BOARD_KEY` is set, that value is the key. It may contain any
+  characters (a base64 value that ends in `=`, for example); the link in the
+  log carries it encoded.
 - If it is not set, the app generates a key on first run, stores it in the
   database and prints it in the startup log on every start, with a link:
 
@@ -203,9 +244,14 @@ call those routes could approve its own work.
   Open the board with this link once per browser: http://127.0.0.1:8000/?key=5d0e...
   ```
 
-- Opening the link stores the key in that browser as a cookie (for a year,
-  not readable by scripts, not sent from other sites) and removes it from the
-  address. A browser without it is shown a sheet that asks for the key.
+- Opening the link unlocks that browser with a cookie (for a year, not
+  readable by scripts, not sent from other sites; it holds a value made from
+  the key, not the key) and removes the key from the address. A browser
+  without it is shown a sheet that asks for the key.
+- Only the board's own page may change anything from a browser. A request
+  that another page sends, also one served from another port of this
+  computer such as an app you are previewing, is refused with 403, with the
+  lock on or off.
 - Scripts send it in a header: `curl -H "X-Board-Key: $BOARD_KEY" ...`
   (`Authorization: Bearer <key>` works too).
 - `BOARD_KEY=off` switches the lock off. Then anything that can reach the
@@ -747,6 +793,7 @@ when something goes wrong:
 | --- | --- |
 | A step failed for the ticket's own reasons | Comments on the ticket, puts it on hold, goes on with other tickets. **Resume** in the ticket tries the step again |
 | A run ended without an error but did not complete its step | The same: the ticket is on hold, the others go on |
+| A harness container hangs: it is still running after three times the time limit per step plus ten minutes | Stops the container and puts the ticket on hold, with the reason; the others go on. With several containers at work, the ticket is put on hold at once and the container is stopped when the others are through |
 | The model provider had trouble (too many requests, overloaded, no connection, a 5xx answer) | Waits and tries the step again by itself: after 1 minute, then 5, 15, 30 and 60, as often as **Settings** (pane "Notifications") allows (default 2). Nothing else is started during the wait, since the provider is the same for every ticket. **Start** tries at once. When the tries are used up, the ticket is put on hold |
 | A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
 | The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
@@ -953,7 +1000,7 @@ database and apply to work that starts from then on.
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
-| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60 |
+| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60. A container that is still running after three times this plus ten minutes is stopped from outside, and its ticket put on hold |
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send failed checks back to the agent | With pull requests: failing checks reject the ticket by themselves. Off by default |
@@ -990,7 +1037,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_CLAUDE_CMD` | `claude` | The command run for a step done with Claude Code |
 | `HARNESS_AGENT_CMD` | not set | The command behind the coding tool "the agent command of this machine" |
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
-| `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
+| `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed. Letters, digits, dots, underscores and hyphens only; not `human`, `github` or `BotTheBuilder`, which the board keeps for itself |
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |

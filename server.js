@@ -1,10 +1,11 @@
 // HTTP layer: routes, validation, agent auth and the workflow rules.
 // Storage and the atomic state changes live in db.js.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream';
 import express from 'express';
-import { STATUSES, openDb } from './db.js';
+import { FORMER_AUTHOR, STATUSES, openDb } from './db.js';
 import { CHECK_KINDS, sendBackTarget, shapeProblems, stageExits, stageOf, stagesOf } from './public/pipeline.js';
 import { readyProblems } from './public/ready.js';
 
@@ -39,6 +40,7 @@ const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME = 120;
 const MAX_SCREENSHOTS = 8; // pictures the harness may attach to one item
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024; // a request body that is JSON: every route but the two that take a file
 const MAX_SHOT_URLS = 5; // pages one screenshot step may take a picture of
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How long the harness waits before it tries a step again that failed because the model provider had trouble:
@@ -48,6 +50,11 @@ const MAX_RETRY_LIMIT = RETRY_DELAYS_MS.length;
 const TRANSIENT_EXIT = 3; // the exit code with which harness.py says "this may pass"
 const CONFIG_EXIT = 2; // and "the setup is wrong", which no other ticket would survive either
 const BREAKER_RUNS = 3; // this many failed runs in a row stop everything: something is wrong beyond one ticket
+// A harness container that is still up after this many time limits, and this much more, is taken to hang.
+// harness.py ends each call of a coding tool or a command after one time limit, and a step may need a few calls
+// (a long diff is read in parts, a summary is written first), so no working step comes near it.
+const WATCHDOG_LIMITS = 3;
+const WATCHDOG_GRACE_MS = 10 * 60_000;
 // What the human can be told about through the notification address.
 export const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
 const NOTIFY_TIMEOUT_MS = 5000;
@@ -149,9 +156,41 @@ export function resolveBoardKey(db, envKey) {
 }
 
 const BOARD_COOKIE = 'btb_key';
+// What the cookie holds is made from the board key and this label, not the key itself: a cookie that is read
+// somewhere (a browser profile, a proxy log) then gives away no key that also works in a header.
+const COOKIE_LABEL = 'botthebuilder board cookie v1';
+// Requests with these methods change nothing, so it does not matter which page sent them.
+const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
 function sha256(text) {
   return createHash('sha256').update(text).digest();
+}
+
+/**
+ * The value of the cookie `name` in a Cookie header, or undefined. Only the
+ * first "=" of a pair separates name and value: a value may contain more of
+ * them (base64 ends in "=").
+ */
+export function cookieValue(header, name) {
+  for (const pair of String(header ?? '').split(';')) {
+    const at = pair.indexOf('=');
+    if (at > 0 && pair.slice(0, at).trim() === name) return pair.slice(at + 1).trim();
+  }
+  return undefined;
+}
+
+/** What follows "Bearer " in an Authorization header, whole (a key may contain a space), or undefined. */
+function bearerOf(req) {
+  return /^bearer (.+)$/i.exec(req.get('authorization') ?? '')?.[1];
+}
+
+/**
+ * The link that unlocks a browser, as printed when the server starts. The key
+ * is encoded: in an address "+" would be read as a space, and "&", "#" or
+ * "=" would cut the key short.
+ */
+export function unlockLink(port, key) {
+  return `http://127.0.0.1:${port}/?key=${encodeURIComponent(key)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,9 +250,19 @@ function itemFields(body, { partial }) {
   return fields;
 }
 
+// The names the server itself writes comments and moves under. A comment by "human" or "github" is an instruction
+// to every later step, and one by "BotTheBuilder" is the board's own word, so no agent may sign with them.
+// The board's former name belongs to them: an upgrade step in db.js renames whatever was written under it to
+// "BotTheBuilder" at every start, so a comment signed with it would turn into one of the board's own.
+const RESERVED_NAMES = ['human', 'github', 'botthebuilder', FORMER_AUTHOR];
+// Plain ASCII only, so that no name can merely look like a reserved one ("humаn" with a Cyrillic letter).
+const AGENT_NAME = /^[A-Za-z0-9._-]+$/;
+
+/** The name an agent gives for itself: checked wherever it becomes the author of something. */
 function agentName(value) {
   const name = requiredText(value, 'agent', MAX_AGENT_NAME);
-  if (name.toLowerCase() === 'human') throw new HttpError(422, 'agent must not be "human"');
+  if (!AGENT_NAME.test(name)) throw new HttpError(422, 'agent must consist of letters (A-Z, a-z), digits, dots, underscores and hyphens only, for example "claude-1"');
+  if (RESERVED_NAMES.includes(name.toLowerCase())) throw new HttpError(422, `agent must not be "${name}": that name is reserved for the human and for the board itself`);
   return name;
 }
 
@@ -587,8 +636,8 @@ export function validatePipeline(steps) {
   }
   const checked = steps.map((step, i) => {
     const where = `step ${i + 1}`;
-    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step)`);
-    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
+    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step; or url, for a screenshot step)`);
+    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code), "test" (runs a command) or "screenshot" (takes pictures of the running app)`);
     const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
     // The shape: whether the step runs side by side with the one before it, and where the ticket goes from its stage.
     const shape = {};
@@ -1172,6 +1221,24 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   let notifyError = null; // why the last notification could not be sent
   let saidStopped = false; // whether the human has been told that the harness is held
   let primed = false; // whether the containers left over from before this process started have been looked at
+  let folders = null; // the names of the project folders the launcher lists, as last heard; null while nothing is known
+
+  // --- One thing at a time ----------------------------------------------------
+
+  // A tick, a Start and a Stop all ask the launcher, record the runs that ended and start containers, and wait
+  // for the launcher (and for GitHub) in between. Two of them under way at once would both see the same ended
+  // run and both settle it (a retry counted twice, a comment posted twice), and would overwrite each other's
+  // picture of the containers. So each waits until the one before it is through.
+  let turn = Promise.resolve(); // settles when everything that was asked for so far is done
+  let inFlight = 0; // how many pieces of work are under way or waiting for their turn
+  function inTurn(work) {
+    inFlight += 1;
+    const done = turn.then(work).finally(() => {
+      inFlight -= 1;
+    });
+    turn = done.catch(() => {}); // an error is for whoever asked; the next in line runs all the same
+    return done;
+  }
 
   // --- The harness containers ("slots") ---------------------------------------
 
@@ -1217,7 +1284,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const thin = (item) => loadConfig().require_ready && readyProblems(item).length > 0;
   const ready = (item) => item.blockers_open.length === 0 && !thin(item);
   // How many To Do tickets could be taken now.
-  const waiting = () => db.listItems({ status: 'To Do' }).filter(ready).length;
+  const waiting = () => db.listItems({ status: 'To Do' }).filter((item) => ready(item) && runnable(item)).length;
   // The tickets the harness is in the middle of: In Progress and claimed by the
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
@@ -1228,10 +1295,18 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const holds = () => db.listItems({ status: 'In Progress' }).filter((item) => item.hold_reason).map((item) => ({ id: item.id, title: item.title, project: item.project, kind: item.hold_kind, reason: item.hold_reason }));
   // The tickets on which an agent is waiting for the human's answer.
   const questions = () => db.listItems({ status: 'In Progress' }).filter((item) => item.question_at).map((item) => ({ id: item.id, title: item.title, project: item.project }));
-  // A ticket is worked on in its own project's folder. It can be worked on if
-  // it has a project, or if a repository is pinned on the host for tickets
-  // that have none.
-  const runnable = (item) => item.project !== '' || Boolean(last.default_repo);
+  // A ticket is worked on in its own project's folder, so that folder has to be there: among the repositories
+  // the launcher lists. A ticket without a project can be worked on if a repository is pinned on the host for such
+  // tickets. A ticket that has no folder is left out, and the others go on; without this check its start would be
+  // refused by the launcher, which stops everything, and the same ticket would be tried again after every Start.
+  // Nothing is ruled out while the launcher has not been heard, nor when it lists no folder at all: then the
+  // projects folder itself is missing, which is not one ticket's trouble, and the launcher's refusal says so.
+  const runnable = (item) => (item.project === '' ? !reachable() || Boolean(last.default_repo) : !folders || folders.length === 0 || folders.includes(item.project));
+  // Why such a ticket is not worked on, in a sentence for the human.
+  const noFolder = (item) => (item.project === '' ? 'It belongs to no project, so there is no folder to work on it in.' : `Its project "${item.project}" has no folder in the projects folder (any more).`);
+  // The To Do tickets that would be taken if they had a folder, in all projects.
+  const stranded = () => db.listItems({ status: 'To Do' }).filter((item) => ready(item) && !runnable(item));
+  const strandedView = () => stranded().map((item) => ({ id: item.id, title: item.title, project: item.project, reason: `${noFolder(item)} ${item.project === '' ? 'Open it and choose its project.' : 'Put the folder back, or open the ticket and choose another project.'}` }));
   // The tickets a harness container is at work on right now (or is being started for).
   const busy = () => new Set([...db.openRuns().map((run) => run.item_id), ...slots().filter(active).map((slot) => slot.ticket).filter(Boolean)]);
   /**
@@ -1338,10 +1413,13 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The project the board shows and new tickets go to: a repository name, or '' for none.
   const currentProject = () => loadConfig().repo;
   // Tickets are waiting, but none of them has a folder to be worked on in.
-  const homeless = () =>
-    waiting() > 0 && workers().length === 0 && !db.listItems({ status: 'To Do' }).some((item) => ready(item) && runnable(item))
-      ? 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.'
-      : null;
+  function homeless() {
+    const left = stranded();
+    if (left.length === 0 || waiting() > 0 || workers().length > 0) return null;
+    if (left.every((item) => item.project === '')) return 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.';
+    const names = left.map((item) => `#${item.id} (${item.project === '' ? 'no project' : `project "${item.project}"`})`).join(', ');
+    return `The tickets in To Do cannot be worked on, because there is no folder for them in the projects folder (any more): ${names}. Put the folder back, or open each ticket and choose its project.`;
+  }
   // What keeps a free harness from being started: a start the launcher refused,
   // a run that got nowhere, tickets without a project, or a local LLM server
   // that cannot be used right now.
@@ -1472,7 +1550,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, vision: llm.vision, error: llm.problem } : null);
 
   function view() {
-    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions(), holds: holds() };
+    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions(), holds: holds(), no_folder: [] };
     // What is said about "the" harness is said about one of its containers; the launcher's list is not passed on.
     const { slots: all, max_slots: maxSlots, ...shared } = last;
     const { slot: shown, ticket, ...state } = focus() ?? {};
@@ -1506,6 +1584,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
         .listItems({ status: 'To Do' })
         .filter(thin)
         .map((item) => ({ id: item.id, title: item.title, project: item.project })),
+      // The To Do tickets the harness leaves alone because there is no folder to work on them in, each with the reason.
+      no_folder: strandedView(),
       // The goals that are waiting to be, or are being, broken down into tickets.
       planning: db
         .listPlans()
@@ -1538,6 +1618,32 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (reachable() && !primed) {
       primed = true;
       settled();
+    }
+  }
+
+  /** Asks the launcher which project folders there are. If it cannot say, what was heard before stands. */
+  async function checkFolders() {
+    if (!reachable()) return;
+    try {
+      const { repos } = await launcher.repos();
+      if (Array.isArray(repos)) folders = repos;
+    } catch {
+      // The next tick asks again.
+    }
+  }
+
+  /**
+   * A ticket the harness is in the middle of whose folder is gone cannot go
+   * on, and would keep its place among the tickets under way for ever. It is
+   * put on hold, with the reason, so that the others go on; the human
+   * resumes it when the folder is back.
+   */
+  function holdStranded() {
+    const atWork = busy();
+    for (const item of workers()) {
+      if (runnable(item) || atWork.has(item.id)) continue;
+      const reason = `${noFolder(item)} ${item.project === '' ? 'Choose a project for it' : 'Put the folder back'}, then press Resume.`;
+      if (db.holdItem(item.id, 'folder', reason)) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
     }
   }
 
@@ -1637,6 +1743,61 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   }
 
   /**
+   * The time limit of a step is kept by harness.py, inside the container. If
+   * that script itself hangs (or the container does before the script gets
+   * anywhere), nothing in there ends it: the slot would stay "running" and
+   * the ticket In Progress for ever, with no word to the human. So a
+   * container that has been up far longer than a step can take (see
+   * WATCHDOG_LIMITS) is dealt with from outside: its ticket is put on hold
+   * with the reason, and the container is stopped.
+   *
+   * The launcher can only stop all containers at once. So the stop waits
+   * until every container that is up is one that hangs; until then the hung
+   * one keeps its slot, and its ticket is on hold already.
+   */
+  async function watchdog() {
+    if (!reachable()) return;
+    const minutes = loadConfig().timeout_minutes;
+    const allowed = minutes * 60_000 * WATCHDOG_LIMITS + WATCHDOG_GRACE_MS;
+    const waited = Math.round(allowed / 60_000);
+    const hangs = (work) => {
+      const slot = slots().find((entry) => entry.slot === work.slot);
+      return Boolean(slot) && active(slot) && now() - Date.parse(work.started_at) > allowed;
+    };
+    const runs = db.openRuns().filter(hangs);
+    const plans = db.runningPlans().filter(hangs);
+    if (runs.length + plans.length === 0) return;
+    const hung = new Set([...runs, ...plans].map((work) => work.slot));
+    const stopping = slots().filter(active).every((slot) => hung.has(slot.slot));
+    for (const run of runs) {
+      const item = db.getItem(run.item_id);
+      const step = `step ${run.step + 1}${run.step_name ? ` (${run.step_name})` : ''}`;
+      const reason = `The harness container for its ${step} was still running after ${waited} minutes, although a step has ${minutes}: it hung.`;
+      const comment =
+        `**On hold: the harness container for ${step} did not come to an end**\n\n` +
+        `It was still running after ${waited} minutes. The time limit of a step is ${minutes} minutes (in the harness settings), and no working step takes ${WATCHDOG_LIMITS} times that. ` +
+        `${stopping ? 'The container was stopped.' : 'Other harness containers are at work, and the launcher can only stop all of them at once, so this one is stopped as soon as they are through.'} ` +
+        'The log of the run, under Runs, may show where it hung. Press **Resume** in the ticket to have the step run again.';
+      // Only a ticket that is In Progress can be put on hold; one whose container never took it stays in To Do (see below).
+      if (item && db.holdItem(item.id, 'timeout', reason, { comment })) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
+    }
+    if (!stopping) return;
+    try {
+      last = await launcher.stop();
+    } catch {
+      return; // the next tick tries again
+    }
+    for (const plan of plans) db.finishPlan(plan.id, { error: `The planning run was still going after ${waited} minutes, although the time limit is ${minutes} minutes: it hung, and was stopped. Press "Try Again" to have the tickets written again.` });
+    await recordRuns(); // as stopped, with what the containers printed
+    // These containers were stopped by the harness itself, for a reason that has been dealt with: they hold up nothing.
+    for (const slot of slots()) if (hung.has(slot.slot) && failed(slot)) acknowledged.set(slot.slot, signature(slot));
+    // A container that hung before it had taken its ticket leaves that ticket in To Do. Starting another one for
+    // it would most likely hang in the same place, so that is for the human to decide.
+    const untaken = runs.map((run) => db.getItem(run.item_id)).find((item) => item?.status === 'To Do');
+    if (untaken) stalled = `The harness container for ticket #${untaken.id} was still running after ${waited} minutes without having taken the ticket, and was stopped. Check the Log, then press Start to try again.`;
+  }
+
+  /**
    * Starts a harness container for one ticket, in that ticket's project folder, in the slot given. `step` names the
    * step it is to do where the ticket is on several at once (HARNESS_STEP); otherwise the harness finds it itself.
    */
@@ -1652,8 +1813,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       refusal = null;
       openRun(item, slot, step);
     } catch (err) {
-      if (err.refused) refusal = err.message;
-      else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+      if (!err.refused) {
+        last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+        return;
+      }
+      // If the ticket's folder went away between the look at the folders and this start, that is why: the ticket
+      // is left out from now on, and nothing is held up for the others.
+      await checkFolders();
+      if (runnable(item)) refusal = err.message;
+      else launched.delete(unit(item, step)); // nothing was started for it: when its folder is back, taking it is not "the same work again"
     }
   }
 
@@ -1715,10 +1883,21 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     }
   }
 
+  /**
+   * The regular look at the harness. If the last one is still under way (the launcher or GitHub is slow), or a
+   * Start or Stop is, this one is left out instead of queueing up behind it: the next is due in a moment anyway.
+   */
   async function tick() {
-    if (!launcher) return view();
+    if (!launcher || inFlight > 0) return view();
+    return inTurn(tickNow);
+  }
+
+  async function tickNow() {
     await refresh();
+    await checkFolders();
     await recordRuns();
+    holdStranded();
+    await watchdog();
     await recordPlans();
     await syncPulls();
     await checkLlm();
@@ -1761,11 +1940,17 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   async function start() {
     assertConfigured();
+    return inTurn(startNow);
+  }
+
+  async function startNow() {
     refusal = null;
     stalled = null;
     launched.clear();
     await refresh();
+    await checkFolders();
     await recordRuns();
+    holdStranded();
     if (reachable()) {
       await checkLlm({ force: true });
       if (llm?.problem) throw new HttpError(409, llm.problem);
@@ -1794,13 +1979,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   async function stop() {
     assertConfigured();
-    try {
-      last = await launcher.stop();
-    } catch (err) {
-      throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
-    }
-    await recordRuns();
-    return view();
+    return inTurn(async () => {
+      try {
+        last = await launcher.stop();
+      } catch (err) {
+        throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
+      }
+      await recordRuns();
+      return view();
+    });
   }
 
   /** What a harness container printed: the one in `slot`, or the one the status line is about. */
@@ -1926,7 +2113,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       throw new HttpError(422, 'name is required: 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit');
     }
     try {
-      await launcher.createRepo(name);
+      const made = await launcher.createRepo(name);
+      if (Array.isArray(made?.repos)) folders = made.repos; // the new folder is known at once, not at the next tick
     } catch (err) {
       if (err.refused) throw new HttpError(409, err.message);
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);
@@ -1999,12 +2187,20 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     return db.setPull(item.id, { state: 'merged' });
   }
 
-  /** Sends an item in Review back to the agent because of what happened on GitHub; the next round starts at the first code step. */
+  /**
+   * Sends an item in Review back to the agent because of what happened on
+   * GitHub; the next round starts at the first code step. The item was in
+   * Review when GitHub was asked, which took a while: if the human has moved
+   * it since, their move stands. What GitHub said is then added as a comment
+   * for whoever works on the item next, unless the item is Done.
+   */
   function sendBack(item, text, noted) {
     const { steps } = loadPipeline(db, item.project);
     const code = steps.findIndex((step) => step.kind === 'code');
+    // Seen is seen, moved or not: the same review or commit does not send the item back at a later time.
     db.setPull(item.id, noted);
-    db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null });
+    const moved = db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null, from: 'Review' });
+    if (moved === false && db.getItem(item.id).status !== 'Done') db.addComment(item.id, 'github', text);
   }
 
   /** Brings one item up to date with its pull request: merged or closed, how the checks stand, and whether changes were requested. */
@@ -2014,8 +2210,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     const pull = await api.call('GET', `/repos/${repo}/pulls/${number}`);
     if (pull.merged) {
       db.setPull(item.id, { state: 'merged', note: null });
-      db.markMerged(item.id, 'BotTheBuilder', `Pull request #${number} was merged on GitHub, so this ticket is done. Pull \`${pull.base?.ref ?? 'the base branch'}\` to have the work in your folder.`);
-      db.moveItem(item.id, 'Done', { actor: 'BotTheBuilder' });
+      // Only an item that is still in Review is done by this. One the human has moved since GitHub was asked stays
+      // where they put it (if that is Done, their own move has said so already).
+      if (db.moveItem(item.id, 'Done', { actor: 'BotTheBuilder', from: 'Review' })) {
+        db.markMerged(item.id, 'BotTheBuilder', `Pull request #${number} was merged on GitHub, so this ticket is done. Pull \`${pull.base?.ref ?? 'the base branch'}\` to have the work in your folder.`);
+      }
       return;
     }
     if (pull.state === 'closed') {
@@ -2130,7 +2329,11 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The human has resumed an item: whatever its last run did, the next one is wanted and is not "the same work again".
   const forget = (itemId) => [...launched.keys()].filter((key) => key.startsWith(`${itemId}:`)).forEach((key) => launched.delete(key));
 
-  return { publish, publishLater, mergePull, syncPulls, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
+  // Asked for from outside (after a pull request was opened), the look at GitHub takes its turn like a tick: both
+  // act on what they find.
+  const syncPullsInTurn = (options) => inTurn(() => syncPulls(options));
+
+  return { publish, publishLater, mergePull, syncPulls: syncPullsInTurn, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
 }
 
 // ---------------------------------------------------------------------------
@@ -2141,9 +2344,15 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   const app = express();
   const expectedToken = sha256(token);
   const expectedKey = boardKey ? sha256(boardKey) : null;
-  const isKey = (value) => typeof value === 'string' && value !== '' && expectedKey !== null && timingSafeEqual(sha256(value), expectedKey);
+  // Compared as hashes, so that the comparison takes the same time whatever was presented.
+  const matches = (value, expected) => typeof value === 'string' && value !== '' && expected !== null && timingSafeEqual(sha256(value), expected);
+  const isKey = (value) => matches(value, expectedKey);
+  const unlocked = boardKey ? createHmac('sha256', boardKey).update(COOKIE_LABEL).digest('hex') : null;
+  const expectedCookie = unlocked ? sha256(unlocked) : null;
+  const isCookie = (value) => matches(value, expectedCookie);
   // A year: the human unlocks a browser once.
-  const keyCookie = () => `${BOARD_COOKIE}=${boardKey}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+  const keyCookie = () => `${BOARD_COOKIE}=${unlocked}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+  const forAgent = (req) => req.path.startsWith('/agent/') || req.path === '/agent'; // paths as seen under /api
   app.disable('x-powered-by');
 
   /** Merges a ticket's branch and records it on the ticket. `consequence` completes the error message if it fails. */
@@ -2173,7 +2382,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.set({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
     next();
   });
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: MAX_JSON_BYTES }));
 
   // --- System -------------------------------------------------------------
 
@@ -2191,6 +2400,26 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   // --- The lock on the human's side ---------------------------------------------
 
+  // Only the board's own page may change anything through the human's side of the API. The cookie alone does not
+  // say that: it is SameSite, and a "site" ignores the port, so a page served from another port of this computer
+  // (an app an agent built, opened in the same browser) would send its requests with the cookie. And with the
+  // lock off there is no cookie to begin with. So a request that changes something is refused when the browser
+  // says that another page sent it. A request that carries neither header is no browser's (curl, a script): it
+  // is let through here and has to show the key like any other.
+  app.use('/api', (req, res, next) => {
+    if (SAFE_METHODS.includes(req.method) || forAgent(req)) return next();
+    // Sec-Fetch-Site is the browser's own word on it ("none": the human typed the address or used a bookmark).
+    // Origin names the page; it has to be this server as the browser addressed it, port included.
+    const site = req.get('sec-fetch-site');
+    const origin = req.get('origin');
+    const host = String(req.get('host') ?? '').toLowerCase();
+    const otherSite = site !== undefined && !['same-origin', 'none'].includes(site.toLowerCase());
+    const otherOrigin = origin !== undefined && URL.parse(origin)?.host.toLowerCase() !== host;
+    if (!otherSite && !otherOrigin) return next();
+    const from = origin && origin !== 'null' ? `a page of ${origin.slice(0, 200)}` : 'another page';
+    throw new HttpError(403, `This request was sent by ${from}, not by the board's own page, so it was refused. Only the board itself (${req.protocol}://${req.get('host') ?? 'this server'}) may change anything through this API from a browser.`);
+  });
+
   // The link from the server's log unlocks the browser it is opened in: the key becomes a cookie and leaves the address.
   app.get('/', (req, res, next) => {
     if (!isKey(req.query.key)) return next();
@@ -2206,13 +2435,11 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   // Everything under /api that is not the agent's needs the key: as the cookie the board has, or in a header for scripts.
   app.use('/api', (req, res, next) => {
-    if (expectedKey === null || req.path.startsWith('/agent/') || req.path === '/agent') return next();
-    const cookie = (req.get('cookie') ?? '')
-      .split(';')
-      .map((part) => part.trim().split('='))
-      .find(([name]) => name === BOARD_COOKIE)?.[1];
-    const [scheme, bearer] = (req.get('authorization') ?? '').split(' ');
-    if (isKey(cookie) || isKey(req.get('x-board-key')) || (scheme?.toLowerCase() === 'bearer' && isKey(bearer))) return next();
+    if (expectedKey === null || forAgent(req)) return next();
+    const cookie = cookieValue(req.get('cookie'), BOARD_COOKIE);
+    // Earlier versions put the key itself into the cookie. A browser that was unlocked then stays unlocked, and is given the new cookie.
+    if (!isCookie(cookie) && isKey(cookie)) res.set('Set-Cookie', keyCookie());
+    if (isCookie(cookie) || isKey(cookie) || isKey(req.get('x-board-key')) || isKey(bearerOf(req))) return next();
     throw Object.assign(new HttpError(401, 'This board is locked. Open the link that the server printed when it started (see "docker compose logs botthebuilder"), or send the board key in the header X-Board-Key.'), { locked: true });
   });
 
@@ -2340,6 +2567,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     // lesson: with a rejection, the rule behind it, to be kept for every later ticket of the project.
     const lesson = body.lesson === undefined || body.lesson === null || body.lesson === '' ? null : requiredText(body.lesson, 'lesson', MAX_LESSON).replace(/\s+/g, ' ');
     if (lesson && !(item.status === 'Review' && body.status === 'To Do')) throw new HttpError(422, 'lesson can only be given with a rejection ("Review" -> "To Do")');
+    // Checked before anything is moved: a rejection whose lesson cannot be kept is not made half.
+    if (lesson) assertRoomForLesson(item.project);
     assertNotArchived(item, HUMAN_ARCHIVED_HINT);
     assertTransition('human', item.status, body.status, { comment });
     // Done means delivered: the work the harness did on the ticket's branch is
@@ -2356,7 +2585,18 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
         await mergeWork(item, 'so the ticket was not moved to Done');
       }
     }
-    const moved = db.moveItem(item.id, body.status, { index, comment, resumeStep });
+    // The merge above took a while. If the item was moved meanwhile (GitHub sent it back, an agent took it), this
+    // move would undo that on the strength of what was true before: it is not made. Unless the item is where it
+    // was to go anyway, which is what happens when the look at GitHub saw the merge first.
+    let moved = db.moveItem(item.id, body.status, { index, comment, resumeStep, from: item.status });
+    if (moved === false) {
+      const current = db.getItem(item.id);
+      if (current.status !== body.status) {
+        throw new HttpError(409, `Item #${item.id} was moved to "${current.status}" while this request was being worked on, so it was not moved to "${body.status}".${current.merged_at ? ' Its branch has been merged, though.' : ''} Look at the ticket again, and move it if that is still right.`);
+      }
+      moved = current;
+      if (comment) db.addComment(item.id, 'human', comment); // what the human said with the move is kept all the same
+    }
     // The review of this round is over, whichever way: its notes were sent, or are no longer needed.
     if (item.status === 'Review' && body.status !== 'Review') db.clearNotes(item.id);
     if (lesson) db.addLesson({ project: item.project, text: lesson, source: 'human', item_id: item.id });
@@ -2506,7 +2746,30 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(201).json(db.addComment(item.id, 'human', requiredText(bodyOf(req).body, 'body'), { answers: Boolean(item.question_at) }));
   });
 
-  // --- Suggestions for follow-up tickets (human, no auth) -----------------------
+  // --- Backup -------------------------------------------------------------------
+
+  // The whole database as one file to keep somewhere else: tickets, comments, attachments, runs and settings. It is
+  // a copy made at this moment (not the live file, which may be in the middle of a write), sent and then removed.
+  // The settings hold the stored credentials in plain text, which is why this is the human's and behind the key.
+  app.get('/api/backup', (req, res) => {
+    let file;
+    try {
+      file = db.snapshot();
+    } catch (err) {
+      throw new HttpError(500, `The copy of the database could not be written: ${err.message}`);
+    }
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+    res.set({
+      'Content-Type': 'application/vnd.sqlite3',
+      'Content-Disposition': `attachment; filename="botthebuilder-${stamp}.db"`,
+      'Content-Length': String(statSync(file).size),
+      'Cache-Control': 'no-store',
+    });
+    // Sent or broken off, the copy has served its purpose.
+    pipeline(createReadStream(file), res, () => rmSync(file, { force: true }));
+  });
+
+  // --- Suggestions for follow-up tickets (human: the board key) -----------------
 
   function pendingSuggestion(req) {
     const suggestion = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getSuggestion(Number(req.params.id)) : undefined;
@@ -2529,7 +2792,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(204).end();
   });
 
-  // --- Lessons: what a project has learned from rejected work (human, no auth) ----
+  // --- Lessons: what a project has learned from rejected work (human: the board key) ----
 
   const lessonText = (value) => requiredText(value, 'text', MAX_LESSON).replace(/\s+/g, ' ');
   function existingLesson(req) {
@@ -2564,7 +2827,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(db.updateLesson(lesson.id, { text: body.text === undefined ? undefined : lessonText(body.text), status: body.status }));
   });
 
-  // --- Replays: the same ticket done again another way (human, no auth) ----------
+  // --- Replays: the same ticket done again another way (human: the board key) ----
 
   app.post('/api/items/:id/replay', (req, res) => {
     const item = existingItem(req);
@@ -2598,7 +2861,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     );
   });
 
-  // --- Plans: a goal broken down into tickets (human, no auth) ------------------
+  // --- Plans: a goal broken down into tickets (human: the board key) ------------
 
   function existingPlan(req) {
     const plan = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getPlan(Number(req.params.id)) : undefined;
@@ -2650,7 +2913,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(204).end();
   });
 
-  // --- Harness control (human, no auth) ---------------------------------------
+  // --- Harness control (human: the board key) ---------------------------------
 
   app.get('/api/harness', (req, res) => {
     res.json(harness.view());
@@ -2713,8 +2976,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   // --- Agent endpoints (bearer token) -----------------------------------------
 
   app.use('/api/agent', (req, res, next) => {
-    const [scheme, presented] = (req.get('authorization') ?? '').split(' ');
-    if (scheme?.toLowerCase() !== 'bearer' || !presented || !timingSafeEqual(sha256(presented), expectedToken)) {
+    const presented = bearerOf(req);
+    if (!presented || !timingSafeEqual(sha256(presented), expectedToken)) {
       res.set('WWW-Authenticate', 'Bearer');
       throw new HttpError(401, 'Missing or invalid agent token. Send "Authorization: Bearer <AGENT_TOKEN>".');
     }
@@ -3029,7 +3292,12 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     let message = err.message;
     if (unexpected) message = 'Internal server error';
     else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
-    else if (err.type === 'entity.too.large') message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
+    else if (err.type === 'entity.too.large') {
+      // Three parsers have a limit, and the error says whose it was: an attachment, a screenshot, or a JSON body.
+      if (err.limit === MAX_VIDEO_BYTES) message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
+      else if (err.limit === MAX_SCREENSHOT_BYTES) message = `The screenshot is too large: at most ${MAX_SCREENSHOT_BYTES / 1024 / 1024} MB.`;
+      else message = `The request body is too large: at most ${MAX_JSON_BYTES / 1024 / 1024} MB of JSON.`;
+    }
     // conflict: true marks a merge refused because of conflicts, which the board offers to hand back to the agent.
     // locked: true marks an answer that only the board key changes, so that the board can ask for it.
     res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}), ...(err.locked === true ? { locked: true } : {}) });
@@ -3073,7 +3341,7 @@ if (import.meta.main) {
     else {
       // Printed on every start, like the agent token: the log is where the human finds it again.
       console.log(`Board key (${board.source === 'env' ? 'from BOARD_KEY' : 'stored in the database'}): ${board.key}`);
-      console.log(`Open the board with this link once per browser: http://127.0.0.1:${port}/?key=${board.key}`);
+      console.log(`Open the board with this link once per browser: ${unlockLink(port, board.key)}`);
     }
   });
 
