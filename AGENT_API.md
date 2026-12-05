@@ -403,7 +403,12 @@ If you want to work step by step, the item tells you where it stands:
 
 - `GET /api/agent/pipeline?project=<the item's project>` returns the steps
   for that item, in order (a project can have its own pipeline; without
-  `project` you get the shared one). It also returns `general_prompt`: the
+  `project` you get the shared one). With them comes `shape`, which says
+  what the steps add up to, so that you need not work it out: `stages`
+  (for each stage the indexes of its steps; steps of one stage run side by
+  side) and `exits` (for each stage `done`, the number of the stage a ticket
+  goes on to when the stage is satisfied, or `"end"`; and `back`, the stage
+  it goes to when a step is not satisfied, or `-1`). It also returns `general_prompt`: the
   human's general instructions, which apply to every `analyse` and `code`
   step. Follow them in each step, together with that step's own `prompt`;
   where the two differ, the step's `prompt` is the more specific one.

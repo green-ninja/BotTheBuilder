@@ -2,7 +2,7 @@
 // when a step is satisfied and when it is not, and what is wrong with a
 // pipeline that cannot work. No DOM here: the server uses it to check and to
 // route (server.js imports this file), the Pipeline editor to draw and to
-// edit, and node:test tests it. harness.py has the same rules in Python
+// edit, and node:test tests it. The harness (Python) does not have these rules: the board sends it what follows from them, see pipelineShape
 // (`stages_of`, `stage_exits`).
 //
 // A pipeline is stored as a flat list of steps, in order. Three optional
@@ -89,6 +89,17 @@ export function stageExits(steps) {
       backChosen,
     };
   });
+}
+
+/**
+ * The shape of a pipeline in numbers, for a program that should not have to
+ * know these rules (the harness, which is Python): `stages`, for each stage
+ * the indexes of its steps, and `exits`, for each stage where a ticket goes
+ * from it (`done`: a stage number or "end"; `back`: a stage number, or -1).
+ * The board sends it with the pipeline (GET /api/agent/pipeline).
+ */
+export function pipelineShape(steps) {
+  return { stages: stagesOf(steps).map((stage) => stage.steps), exits: stageExits(steps).map((exit) => ({ done: exit.done, back: exit.back })) };
 }
 
 /**

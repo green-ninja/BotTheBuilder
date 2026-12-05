@@ -1,4 +1,5 @@
 // What the human sets: the harness settings, projects and their own settings, the local LLM server, long tickets.
+import { pipelineShape } from '../public/pipeline.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -468,8 +469,8 @@ test('a project can have its own base branch, context files, Aider arguments and
   // Each ticket goes through the pipeline of its own project.
   const a = (await human('POST', '/api/items', { title: 'In alpha', project: 'alpha' })).data.id;
   const b = (await human('POST', '/api/items', { title: 'In beta', project: 'beta', priority: 9 })).data.id;
-  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '', lessons: [] });
-  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', lessons: [] });
+  assert.deepEqual((await agent('GET', '/pipeline?project=alpha')).data, { steps: ownSteps, max_returns: 3, questions: true, general_prompt: '', shape: pipelineShape(ownSteps), lessons: [] });
+  assert.deepEqual((await agent('GET', '/pipeline?project=beta')).data, { steps: sharedSteps, max_returns: 2, questions: true, general_prompt: '', shape: pipelineShape(sharedSteps), lessons: [] });
   assert.deepEqual((await agent('GET', '/pipeline')).data.steps, sharedSteps);
   assert.deepEqual((await agent('GET', '/pipeline?project=never-heard-of')).data.steps, sharedSteps);
   assert.deepEqual((await human('GET', '/api/harness')).data.pipeline.map((step) => step.name), ['Just do it', 'Unit tests'], 'the board shows the steps of the project on screen');

@@ -2,7 +2,7 @@
 // started for each step.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addStep, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, reachableStages, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, toColumns, updateStep } from '../public/pipeline.js';
+import { addStep, arrows, automaticBack, canShare, findStep, fromColumns, moveStep, pipelineShape, reachableStages, removeStep, setExit, shapeProblems, stageExits, stageOf, stagesOf, toColumns, updateStep } from '../public/pipeline.js';
 import { Refused, callerEnv, forwardedEnv } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, TOOLS, harnessEnv, sendBackTarget } from '../server.js';
 import { TOKEN, GOOD_REVIEW, MEDIA, start, fakeLauncher, parallelLauncher, SHAPED } from './helpers.js';
@@ -25,7 +25,7 @@ test('the pipeline is the default six steps until the human defines their own', 
     ],
   );
   assert.deepEqual([initial.data.max_returns, DEFAULT_MAX_RETURNS], [3, 3], 'a ticket may be sent back a step three times by default');
-  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true, general_prompt: '', lessons: [] }, 'the agent reads the same steps');
+  assert.deepEqual((await agent('GET', '/pipeline')).data, { steps: DEFAULT_PIPELINE, max_returns: 3, questions: true, general_prompt: '', shape: pipelineShape(DEFAULT_PIPELINE), lessons: [] }, 'the agent reads the same steps, with what follows from them');
   assert.equal(initial.data.questions, true, 'steps may ask the human a question unless that is switched off');
 
   const step = { name: 'Do it', kind: 'code', prompt: 'Implement the ticket.' };

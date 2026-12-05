@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { stageExits, stagesOf } from '../public/pipeline.js';
+import { pipelineShape, stageExits, stagesOf } from '../public/pipeline.js';
 import { DEFAULT_PIPELINE, sendBackTarget } from '../server.js';
 import { ROOT, TOKEN, python, hasGit, MEDIA, start, fakeLauncher, SHAPED } from './helpers.js';
 
@@ -93,7 +93,7 @@ function longTicketSetup(t, base) {
 }
 
 test('harness.py does the step it is started for, or the first that is waiting, and words the ways to finish by where they lead', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
-  const { human, base, itemIn } = await start(t);
+  const { human, agent, base, itemIn } = await start(t);
   // Build; then Review and a command side by side; Fix only if one of them is not satisfied.
   await human('PUT', '/api/harness/pipeline', {
     steps: [
@@ -154,11 +154,17 @@ test('harness.py does the step it is started for, or the first that is waiting, 
   assert.ok(ticket.comments.some((comment) => comment.body === '**Steps 2 to 3 ran side by side · satisfied: the remaining steps are skipped**'));
   assert.ok(!ticket.comments.some((comment) => /Step 4\/4 · Fix/.test(comment.body)));
 
-  // The Python side has the same rules as the JavaScript side.
-  const shape = harnessEval('[pipeline.stages_of(data), [list(pipeline.stage_exits(data, n)) for n in range(len(pipeline.stages_of(data)))], [pipeline.send_back_target(data, i) for i in range(len(data))]]', SHAPED);
-  assert.deepEqual(shape, [stagesOf(SHAPED).map((stage) => stage.steps), stageExits(SHAPED).map((exit) => [exit.done, exit.back]), SHAPED.map((step, index) => sendBackTarget(SHAPED, index))]);
-  const line = harnessEval('[[list(pipeline.stage_exits(data, n)) for n in range(len(data))], [pipeline.send_back_target(data, i) for i in range(len(data))]]', DEFAULT_PIPELINE);
-  assert.deepEqual(line, [stageExits(DEFAULT_PIPELINE).map((exit) => [exit.done, exit.back]), DEFAULT_PIPELINE.map((step, index) => sendBackTarget(DEFAULT_PIPELINE, index))]);
+  // The rules are written once, in public/pipeline.js. The board sends what follows from them with the pipeline,
+  // and the Python side answers from what it was sent: for a pipeline with stages, and for the default one.
+  const sent = (await agent('GET', '/pipeline')).data;
+  assert.deepEqual(sent.shape, pipelineShape(sent.steps));
+  assert.deepEqual(sent.shape.stages, stagesOf(sent.steps).map((stage) => stage.steps));
+  const read = '[pipeline.use(data["shape"]), pipeline.stages_of(None), [list(pipeline.stage_exits(None, n)) for n in range(len(pipeline.stages_of(None)))], [pipeline.send_back_target(None, i) for i in range(data["count"])]][1:]';
+  for (const steps of [SHAPED, DEFAULT_PIPELINE]) {
+    assert.deepEqual(harnessEval(read, { shape: pipelineShape(steps), count: steps.length }), [stagesOf(steps).map((stage) => stage.steps), stageExits(steps).map((exit) => [exit.done, exit.back]), steps.map((step, index) => sendBackTarget(steps, index))]);
+  }
+  // A board that sends no shape is older than the harness: said as a configuration problem, not guessed around.
+  assert.doesNotMatch(readFileSync(join(ROOT, 'harness_lib', 'pipeline.py'), 'utf8'), /parallel|on_send_back|on_done/, 'no rule is written a second time in Python');
 });
 
 test('harness.py breaks a long diff into parts that can each be read alone, and indexes what every part defines, calls and uses of the others', { skip: !python ? 'needs python3' : false }, () => {

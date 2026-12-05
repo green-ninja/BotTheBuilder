@@ -7,6 +7,51 @@ the files touched. An entry without a ticket number was asked for by the
 owner directly, not through the board; the request is quoted where it was
 recorded.
 
+## 1.40.0
+
+### 2026-12-05 · The rest of the review: smaller files, one set of pipeline rules, tidier documents
+
+The request: "Fix them all one by one" (the findings of the review of the
+whole project; the fixes that change what the product does are under 1.39.0).
+
+- **The large files are split, without a change in behaviour.** `server.js`
+  (3,367 lines) and `db.js` (1,479) are entry files of about 250 lines; their
+  code is in `server/` (validation, CSV, workflow rules, token and key,
+  pipeline configuration, outbound clients, the routes of each side, and the
+  harness control as supervisor, settings and delivery) and `db/` (the schema
+  with its upgrades, one file per table). `public/app.js` (3,400) is the
+  entry of the page's script, with one module per part of the page in
+  `public/app/` and the shared variables in `app/state.js`. `harness.py`
+  (2,400) is the entry script of the package `harness_lib/`, which the
+  launcher copies into each harness container with it. Every exported name
+  is kept. The supervisor (841 lines) stays whole: its functions share a
+  dozen variables. The convention "keep the file count low" is replaced by
+  one that says where new code goes.
+- **The pipeline rules are written once.** The harness had a copy in Python
+  of the rules in `public/pipeline.js` (which steps run side by side, where
+  a ticket goes from a stage). The board now sends what follows from them
+  with the pipeline (`shape` in `GET /api/agent/pipeline`), and the harness
+  answers from that. A harness that is sent no shape says that the board is
+  older than it is.
+- **The test file is fifteen files by area**, with the shared helpers in
+  `test/helpers.js`; every test body is unchanged, and the suite runs in
+  about half the time.
+- **The README is a front page** (264 lines, from 1,210). How to use the
+  tool is written once, in the user guide, which says "ticket" throughout.
+  The changelog is grouped by version; the code map's file table can be read
+  again.
+- References that pointed at the README's former chapters (in `harness.py`,
+  the Settings sheet, `.env.example`) point at the user guide.
+
+How it was checked: `scripts/check.sh` after every merge (131 tests, 120
+click-through checks); an undefined-name check on every moved file (eslint
+`no-undef` for the JavaScript, pyflakes for the Python: none); the split
+`harness.py` started on the harness image's own Python; the server started
+for real on a temporary database; and the page in a headless Chromium on the
+copy of the server with made-up tickets (every view opened, dragging, menus,
+shortcuts, the log, Settings, the backup, the origin check; no page error).
+Not run: a real model on a real ticket through the split harness.
+
 ## 1.39.0
 
 ### 2026-12-05 · Fixes from a review of the whole project

@@ -33,8 +33,22 @@ Aider harness container it starts (see "Aider harness").
   holds the Docker socket and starts that agent's container when `server.js`
   asks for it.
 
+Where the code is: each of these names is an entry file with its code in a
+folder beside it. `server.js` holds `createApp` and the startup and passes on
+what the modules in `server/` export (validation, the routes of each side,
+the harness control and so on); `db.js` opens the database and builds the
+store from `db/` (the schema with its upgrades, and one file per table);
+`public/app.js` holds what runs when the page loads and imports the page's
+modules from `public/app/`; `harness.py` is the entry script of the package
+`harness_lib/`, which the launcher copies into each harness container with
+it. Where this document says "`server.js`", "`db.js`", "`app.js`" or
+"`harness.py`" does something, the function may live in one of those
+folders: the generated table at the end of `docs/CODEMAP.md` says exactly
+where each function is.
+
 Runtime: Node.js 26.13.1, ES modules, plain JavaScript. The only dependency is
-Express 5.
+Express 5 (and jsdom for the click-through check, as a development
+dependency).
 
 ## Data model
 
@@ -1526,8 +1540,11 @@ edits it with `GET` and `PUT /api/harness/pipeline`; the agent reads it with
 
 The list of steps can have a shape other than a straight line. The rules are
 in one place, `public/pipeline.js`, which `server.js` imports and the editor
-uses; `harness.py` has the same in Python (`stages_of`, `stage_exits`,
-`automatic_back`, `send_back_target`), and a test compares the two.
+uses. The harness does not have them a second time: the board sends what
+follows from them with the pipeline (`shape` in `GET /api/agent/pipeline`,
+from `pipelineShape`), and `harness_lib/pipeline.py` answers from that
+(`stages_of`, `stage_exits`, `send_back_target`). A test holds the two
+together, and checks that no rule is written a second time in Python.
 
 - **Stages.** A step with `parallel: true` belongs to the stage of the step
   before it (`stagesOf`). Without that flag every step is a stage, which is

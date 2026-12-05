@@ -4,7 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
-import { stageExits, stageOf, stagesOf } from '../public/pipeline.js';
+import { pipelineShape, stageExits, stageOf, stagesOf } from '../public/pipeline.js';
 import { bearerOf, sha256 } from './auth.js';
 import {
   MAX_BUDGET_USD,
@@ -239,7 +239,8 @@ export function agentRoutes(app, { db, token, harness, existingItem, sendAttachm
     const project = typeof req.query.project === 'string' ? req.query.project : '';
     const { steps, max_returns, questions, general_prompt } = loadPipeline(db, project);
     // lessons: what the project has learned from rejected work. They hold in every step, like the general instructions.
-    res.json({ steps, max_returns, questions, general_prompt, lessons: db.activeLessons(project) });
+    // shape: the stages and where a ticket goes from each, worked out here so that the harness need not know the rules.
+    res.json({ steps, max_returns, questions, general_prompt, shape: pipelineShape(steps), lessons: db.activeLessons(project) });
   });
 
   app.post('/api/agent/items/:id/step', (req, res) => {

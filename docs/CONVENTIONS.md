@@ -72,15 +72,28 @@ differ, one fails if the generated code map section is stale.
 ## Project layout
 
 ```text
-server.js             HTTP routes, validation, agent auth, workflow rules, startup
-db.js                 SQLite schema, queries, atomic state changes
+server.js             the entry of the board: createApp (security headers, system routes, the lock on the
+                      human's side, error answers) and the startup; it passes on what server/ exports
+server/               the server's code: constants, validation, csv, workflow, auth (token and key),
+                      pipeline-config, clients (launcher, LLM, GitHub, notifications), routes-human, routes-agent,
+                      and the harness control (harness-control puts together harness-supervisor,
+                      harness-settings and harness-delivery)
+db.js                 opens the database and builds the store from db/; the helpers q, tx, now, logActivity
+db/                   schema.js (the schema and its upgrades) and one file per table
 openapi.json          hand-maintained API description (served at /openapi.json)
 AGENT_API.md          instructions for the agent (served at /api/agent/instructions)
-public/               static UI: index.html, app.js, style.css, docs.html (/docs); filters.js, notice.js, diff.js,
-                      digest.js, dismiss.js, floating.js, models.js, pipeline.js, shortcuts.js, sidebar.js and ready.js hold
-                      logic without DOM access (ready.js and pipeline.js are also imported by server.js)
+public/               static UI: index.html, style.css, docs.html (/docs), and app.js, the entry of the page's
+                      script, which holds everything that runs when the page loads; filters.js, notice.js, diff.js,
+                      digest.js, dismiss.js, floating.js, markdown.js, models.js, pipeline.js, shortcuts.js, sidebar.js
+                      and ready.js hold logic without DOM access (ready.js and pipeline.js are also imported by the server)
+public/app/           the page's DOM code, one module per part of the page (board, inspector, changes, harness, log,
+                      pipeline-editor, settings, projects, lists, menus, keys, csv-import); dom.js has the shared
+                      helpers (el, api, toast, the alerts), format.js how things are worded, state.js the variables
+                      that more than one module changes
 launcher.js           sidecar that holds the Docker socket; starts/stops the harness containers
-harness.py            runs inside the Aider container: one pipeline step of one ticket per run (Python)
+harness.py            the entry script that runs inside the Aider container: one pipeline step of one ticket per run
+harness_lib/          its code (Python), one module per concern; config.py has the settings, read as config.NAME
+scripts/check.sh      every check in one command (also: npm run check)
 scripts/codemap.js    npm run codemap
 test/*.test.js        npm test: one file per area (security, items, agent, database, page, supervisor, pipeline,
                       settings, delivery, lessons, launcher, launcher-scripts, harness, harness-steps, docs)
@@ -89,8 +102,16 @@ Dockerfile, docker-compose.yml, .dockerignore, .env.example
 README.md, docs/      documentation
 ```
 
-Keep the file count low. Add a file only when an existing one is clearly the
-wrong place. See `docs/CODEMAP.md` for details on each file.
+A file is about one thing, and small enough to be read in one go: when one
+grows past several hundred lines, look for the part that can stand alone.
+Put new code where its neighbours are (a route in `server/routes-*.js`, a
+query in the file of its table under `db/`, DOM code in the module of its
+part of the page under `public/app/`), and add a file when none of them is
+the right place. The entry files (`server.js`, `db.js`, `public/app.js`,
+`harness.py`) keep what they export and what runs at start; they are not
+where new code goes. A variable of the page that more than one module
+changes belongs in `public/app/state.js`. See `docs/CODEMAP.md` for details
+on each file.
 
 ## Code style
 

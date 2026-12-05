@@ -14,7 +14,7 @@ from .answers import propose_lessons, report_usage, step_verdict, suggest_follow
 from .base import ConfigError, TicketFailed, Transient, Unreachable, failure, log
 from .board import api, comment, fetch_attachments
 from .gitrepo import checkout_ticket_branch, git, is_doc, merge_base, prepare_clone, push_branch, unresolved_conflicts
-from .pipeline import send_back_target, stage_of, stages_of
+from .pipeline import send_back_target, stage_of, stages_of, use as use_shape
 from .plan import make_plan
 from .process import start_clock
 from .steps import run_command, run_model_step, run_screenshots, use_cache
@@ -326,6 +326,11 @@ def main():
     steps = (pipeline or {}).get("steps") or []
     if status != 200 or not steps:
         raise ConfigError("BotTheBuilder did not return a pipeline (HTTP %s)." % status)
+    # Which steps run side by side and where a ticket goes from each: the board works that out and sends it along.
+    shape = (pipeline or {}).get("shape") or {}
+    if not isinstance(shape.get("stages"), list) or not isinstance(shape.get("exits"), list):
+        raise ConfigError("BotTheBuilder sent a pipeline without its shape: the board is older than this harness. Rebuild both with \"docker compose up -d --build\".")
+    use_shape(shape)
     max_returns = (pipeline or {}).get("max_returns") or 0
     questions = bool((pipeline or {}).get("questions"))
     general = (pipeline or {}).get("general_prompt") or ""

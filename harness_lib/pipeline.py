@@ -1,20 +1,22 @@
-"""The shape of a pipeline: its stages, and where a ticket goes from a stage that is satisfied or is not.
+"""The shape of the pipeline: its stages, and where a ticket goes from a stage that is satisfied or is not.
 
-The same rules as public/pipeline.js, in Python.
+The rules for that are in public/pipeline.js and nowhere else. The board works the shape out and sends it with the
+pipeline (GET /api/agent/pipeline, "shape"); this module keeps what was sent and answers from it. The functions take
+`steps` because their callers have them at hand; the answer comes from the shape, which belongs to those steps.
 """
 
-from . import config
+SHAPE = {"stages": [], "exits": []}  # as the board sent it; filled in place by use()
+
+
+def use(shape):
+    """Takes the shape the board sent with the pipeline: "stages" (the step indexes of each stage) and "exits" (for each stage "done": a stage number or "end", and "back": a stage number or -1)."""
+    SHAPE["stages"] = [list(stage) for stage in shape["stages"]]
+    SHAPE["exits"] = [dict(exit) for exit in shape["exits"]]
 
 
 def stages_of(steps):
-    """The stages of a pipeline, in order: for each the indexes of its steps. A step marked "parallel" runs side by side with the one before it. The same rules as public/pipeline.js."""
-    stages = []
-    for index, step in enumerate(steps):
-        if index > 0 and step.get("parallel") is True:
-            stages[-1].append(index)
-        else:
-            stages.append([index])
-    return stages
+    """The stages of the pipeline, in order: for each the indexes of its steps."""
+    return SHAPE["stages"]
 
 
 def stage_of(steps, index):
@@ -25,41 +27,14 @@ def stage_of(steps, index):
     return -1
 
 
-def automatic_back(steps, number):
-    """The stage a ticket returns to when stage `number` is not satisfied and the pipeline does not say where, or -1 (automaticBack in public/pipeline.js)."""
-    stages = stages_of(steps)
-    kinds = lambda stage: [steps[index]["kind"] for index in stage]  # noqa: E731
-    checks = any(kind in config.CHECK_KINDS for kind in kinds(stages[number]))
-
-    def earlier(wanted):
-        for i in range(number - 1, -1, -1):
-            if any(wanted(kind) for kind in kinds(stages[i])):
-                return i
-        return -1
-
-    if checks or len(stages[number]) > 1:
-        code = earlier(lambda kind: kind == "code")
-        if code >= 0 or checks:
-            return code
-    return earlier(lambda kind: kind not in config.CHECK_KINDS)
-
-
 def stage_exits(steps, number):
     """Where a ticket goes from stage `number`: (the stage it moves on to when satisfied, or "end"; the stage it goes to when not satisfied, or -1)."""
-    stages = stages_of(steps)
-    head = steps[stages[number][0]]
-    done, back = head.get("on_done"), head.get("on_send_back")
-    chosen_done = "end" if done == "end" else stage_of(steps, done) if isinstance(done, int) and not isinstance(done, bool) else -1
-    chosen_back = stage_of(steps, back) if isinstance(back, int) and not isinstance(back, bool) else -1
-    if chosen_done != "end" and chosen_done <= number:
-        chosen_done = number + 1 if number + 1 < len(stages) else "end"
-    if chosen_back < 0 or chosen_back == number:
-        chosen_back = automatic_back(steps, number)
-    return chosen_done, chosen_back
+    exits = SHAPE["exits"][number]
+    return exits["done"], exits["back"]
 
 
 def send_back_target(steps, index):
-    """The step (the first of its stage) a ticket goes to when step `index` is not satisfied, or -1. The same rule as sendBackTarget in public/pipeline.js."""
+    """The step (the first of its stage) a ticket goes to when step `index` is not satisfied, or -1."""
     number = stage_of(steps, index)
     if number < 0:
         return -1
