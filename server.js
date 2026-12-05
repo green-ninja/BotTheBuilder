@@ -1,461 +1,90 @@
 // HTTP layer: routes, validation, agent auth and the workflow rules.
 // Storage and the atomic state changes live in db.js.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream';
 import express from 'express';
-import { FORMER_AUTHOR, STATUSES, openDb } from './db.js';
+import { STATUSES, openDb } from './db.js';
 import { CHECK_KINDS, sendBackTarget, shapeProblems, stageExits, stageOf, stagesOf } from './public/pipeline.js';
 import { readyProblems } from './public/ready.js';
+import { BOARD_COOKIE, COOKIE_LABEL, SAFE_METHODS, bearerOf, cookieValue, resolveBoardKey, resolveToken, sha256, unlockLink } from './server/auth.js';
+import {
+  ATTACHMENT_CSP,
+  AUTO_START_GAP_MS,
+  BREAKER_RUNS,
+  CONFIG_EXIT,
+  CSP,
+  DAY_MS,
+  DELIVERIES,
+  DOCS_CSP,
+  GITHUB_POLL_MS,
+  GITHUB_TIMEOUT_MS,
+  HARNESS_TICK_MS,
+  LLM_CHECK_MS,
+  LLM_PROBE_TIMEOUT_MS,
+  MAX_ATTACHMENTS,
+  MAX_BUDGET_USD,
+  MAX_DIFF_PARTS,
+  MAX_DIGEST,
+  MAX_IMAGE_BYTES,
+  MAX_JSON_BYTES,
+  MAX_LESSON,
+  MAX_LESSONS,
+  MAX_NOTE,
+  MAX_NOTES,
+  MAX_PENDING_LESSONS_PER_ITEM,
+  MAX_PROMPT_CHARS,
+  MAX_RETRY_LIMIT,
+  MAX_SCREENSHOTS,
+  MAX_SCREENSHOT_BYTES,
+  MAX_SHOT_URLS,
+  MAX_SUGGESTIONS_PER_ITEM,
+  MAX_SUGGESTION_TEXT,
+  MAX_TEXT,
+  MAX_TITLE,
+  MAX_TOKENS,
+  MAX_VIDEO_BYTES,
+  MIN_PROMPT_CHARS,
+  MODEL_NAME,
+  NOTIFY_EVENTS,
+  NOTIFY_TIMEOUT_MS,
+  RETRY_DELAYS_MS,
+  ROOT,
+  RUN_LOG_CHARS,
+  RUN_LOG_LINES,
+  TOOLS,
+  TRANSIENT_EXIT,
+  WATCHDOG_GRACE_MS,
+  WATCHDOG_LIMITS,
+} from './server/constants.js';
+import { importRows } from './server/csv.js';
+import {
+  HttpError,
+  MAX_GOAL,
+  agentName,
+  archivedFilter,
+  attachmentName,
+  bodyOf,
+  itemFields,
+  optionalIndex,
+  optionalText,
+  planTickets,
+  requiredText,
+  reviewPayload,
+  singleLine,
+  sniffMedia,
+  statusFilter,
+  withoutTickets,
+} from './server/validation.js';
+import { AGENT_ARCHIVED_HINT, HUMAN_ARCHIVED_HINT, assertNotArchived, assertNotWaiting, assertTransition, checkTransition } from './server/workflow.js';
 
-const ROOT = import.meta.dirname;
-const MAX_TITLE = 200;
-const MAX_TEXT = 100_000;
-const MAX_AGENT_NAME = 64;
-const MAX_IMPORT_ROWS = 1000;
-const HARNESS_TICK_MS = 3000; // how often the harness is checked and, if needed, started
-const AUTO_START_GAP_MS = 5_000; // never auto-start more often than this
-const LLM_CHECK_MS = 15_000; // how long a detected local LLM is trusted before it is probed again
-const LLM_PROBE_TIMEOUT_MS = 4_000;
-const RUN_LOG_LINES = 5000; // how much of a harness run's output is kept with the ticket
-const RUN_LOG_CHARS = 200_000;
-const IMPORT_COLUMNS = ['title', 'description', 'acceptance_criteria', 'priority'];
-const MAX_BLOCKERS = 20; // how many other items one item may wait for
-const MAX_SUGGESTIONS_PER_ITEM = 5; // undecided follow-up suggestions one item may have at a time
-const MAX_SUGGESTION_TEXT = 5000;
-const MAX_NOTES = 50; // notes on the lines of one item's changes
-const MAX_NOTE = 2000;
-const MAX_LESSON = 500; // a lesson is a rule in a sentence or two
-const MAX_DIGEST = 20000; // the summary that stands in for the older comments of a long conversation
-// The settings for long tickets, in characters: from when a conversation is summarised, and how much of a diff is read at once.
-const MIN_PROMPT_CHARS = 4000;
-const MAX_PROMPT_CHARS = 400000;
-const MAX_DIFF_PARTS = 40;
-const MAX_LESSONS = 30; // lessons in force per project: all of them go into every prompt
-const MAX_PENDING_LESSONS_PER_ITEM = 3;
-const MAX_ATTACHMENTS = 10; // files per item
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-const MAX_ATTACHMENT_NAME = 120;
-const MAX_SCREENSHOTS = 8; // pictures the harness may attach to one item
-const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
-const MAX_JSON_BYTES = 1024 * 1024; // a request body that is JSON: every route but the two that take a file
-const MAX_SHOT_URLS = 5; // pages one screenshot step may take a picture of
-const DAY_MS = 24 * 60 * 60 * 1000;
-// How long the harness waits before it tries a step again that failed because the model provider had trouble:
-// after the first such failure, the second, and so on.
-const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
-const MAX_RETRY_LIMIT = RETRY_DELAYS_MS.length;
-const TRANSIENT_EXIT = 3; // the exit code with which harness.py says "this may pass"
-const CONFIG_EXIT = 2; // and "the setup is wrong", which no other ticket would survive either
-const BREAKER_RUNS = 3; // this many failed runs in a row stop everything: something is wrong beyond one ticket
-// A harness container that is still up after this many time limits, and this much more, is taken to hang.
-// harness.py ends each call of a coding tool or a command after one time limit, and a step may need a few calls
-// (a long diff is read in parts, a summary is written first), so no working step comes near it.
-const WATCHDOG_LIMITS = 3;
-const WATCHDOG_GRACE_MS = 10 * 60_000;
-// What the human can be told about through the notification address.
-export const NOTIFY_EVENTS = ['question', 'review', 'hold', 'stopped'];
-const NOTIFY_TIMEOUT_MS = 5000;
-const GITHUB_POLL_MS = 60_000; // how often GitHub is asked about the open pull requests
-const GITHUB_TIMEOUT_MS = 15_000;
-const DELIVERIES = ['merge', 'pr']; // how approved work is delivered: merged in the local repository, or as a pull request on GitHub
-const MAX_BUDGET_USD = 1_000_000;
-const MAX_TOKENS = 1e12;
-
-// Everything the page needs comes from this origin; nothing inline is allowed
-// on the board, so ticket text can never turn into running script.
-// blob: lets the page preview an image or video the human has chosen but not uploaded yet.
-const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
-// An attachment opened on its own is a picture or a film and nothing else.
-const ATTACHMENT_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
-// /docs is a single self-contained file, so it needs its inline script and style.
-const DOCS_CSP = "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'";
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Workflow rules
-// ---------------------------------------------------------------------------
-
-/** The only two moves an agent may make. */
-export const AGENT_TRANSITIONS = { 'To Do': 'In Progress', 'In Progress': 'Review' };
-
-/**
- * Decides whether `actor` ('human' or 'agent') may move an item from `from`
- * to `to`. Returns null when allowed, otherwise the error message for a 409.
- */
-export function checkTransition(actor, from, to, { comment } = {}) {
-  if (actor === 'agent') {
-    if (AGENT_TRANSITIONS[from] === to) return null;
-    return `Agents may not move an item from "${from}" to "${to}". Agents may only claim ("To Do" -> "In Progress") and submit for review ("In Progress" -> "Review").`;
-  }
-  if (from === 'Review' && to === 'To Do' && !comment) {
-    return 'Rejecting an item ("Review" -> "To Do") requires a comment explaining what to fix.';
-  }
-  return null; // the human is the admin: every other move is allowed
-}
-
-function assertTransition(...args) {
-  const problem = checkTransition(...args);
-  if (problem) throw new HttpError(409, problem);
-}
-
-/** Archived items are frozen: they cannot be moved, claimed or submitted. */
-function assertNotArchived(item, hint) {
-  if (item.archived_at) throw new HttpError(409, `Item #${item.id} is archived. ${hint}`);
-}
-
-/** While the agent's question about an item is unanswered, the agent can do nothing more with the item. */
-function assertNotWaiting(item) {
-  if (item.question_at) throw new HttpError(409, `Item #${item.id} is waiting for the human's answer to a question. Work on it continues once the human has answered in a comment.`);
-}
-
-const HUMAN_ARCHIVED_HINT = 'Unarchive it before moving it.';
-const AGENT_ARCHIVED_HINT = 'The human has put it aside: stop working on it and poll for the next item.';
-
-// ---------------------------------------------------------------------------
-// Agent token
-// ---------------------------------------------------------------------------
-
-/**
- * AGENT_TOKEN from the environment wins. Otherwise use the token stored in
- * the database, generating and persisting one on first run.
- */
-export function resolveToken(db, envToken) {
-  if (envToken) return { token: envToken, source: 'env' };
-  const stored = db.getSetting('agent_token');
-  if (stored) return { token: stored, source: 'db' };
-  const token = randomBytes(32).toString('hex');
-  db.setSetting('agent_token', token);
-  return { token, source: 'generated' };
-}
-
-/**
- * The board key: what the human's side of the API asks for, so that an agent
- * container, which can reach the server too, cannot act as the human (approve
- * its own work, change the settings). BOARD_KEY from the environment wins;
- * "off" switches the lock off. Otherwise the key stored in the database is
- * used, and one is generated and stored on first run. Returns { key, source }
- * with key null if the lock is off.
- */
-export function resolveBoardKey(db, envKey) {
-  if (['off', 'none', 'false', '0'].includes(String(envKey ?? '').toLowerCase())) return { key: null, source: 'off' };
-  if (envKey) return { key: envKey, source: 'env' };
-  const stored = db.getSetting('board_key');
-  if (stored) return { key: stored, source: 'db' };
-  const key = randomBytes(24).toString('hex');
-  db.setSetting('board_key', key);
-  return { key, source: 'generated' };
-}
-
-const BOARD_COOKIE = 'btb_key';
-// What the cookie holds is made from the board key and this label, not the key itself: a cookie that is read
-// somewhere (a browser profile, a proxy log) then gives away no key that also works in a header.
-const COOKIE_LABEL = 'botthebuilder board cookie v1';
-// Requests with these methods change nothing, so it does not matter which page sent them.
-const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
-
-function sha256(text) {
-  return createHash('sha256').update(text).digest();
-}
-
-/**
- * The value of the cookie `name` in a Cookie header, or undefined. Only the
- * first "=" of a pair separates name and value: a value may contain more of
- * them (base64 ends in "=").
- */
-export function cookieValue(header, name) {
-  for (const pair of String(header ?? '').split(';')) {
-    const at = pair.indexOf('=');
-    if (at > 0 && pair.slice(0, at).trim() === name) return pair.slice(at + 1).trim();
-  }
-  return undefined;
-}
-
-/** What follows "Bearer " in an Authorization header, whole (a key may contain a space), or undefined. */
-function bearerOf(req) {
-  return /^bearer (.+)$/i.exec(req.get('authorization') ?? '')?.[1];
-}
-
-/**
- * The link that unlocks a browser, as printed when the server starts. The key
- * is encoded: in an address "+" would be read as a space, and "&", "#" or
- * "=" would cut the key short.
- */
-export function unlockLink(port, key) {
-  return `http://127.0.0.1:${port}/?key=${encodeURIComponent(key)}`;
-}
-
-// ---------------------------------------------------------------------------
-// Request helpers and validation
-// ---------------------------------------------------------------------------
-
-function bodyOf(req) {
-  const body = req.body;
-  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-}
-
-function requiredText(value, name, max = MAX_TEXT) {
-  if (typeof value !== 'string' || !value.trim()) throw new HttpError(422, `${name} is required and must be a non-empty string`);
-  if (value.length > max) throw new HttpError(422, `${name} must be at most ${max} characters`);
-  return value.trim();
-}
-
-function optionalText(value, name, max = MAX_TEXT) {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string') throw new HttpError(422, `${name} must be a string`);
-  if (value.length > max) throw new HttpError(422, `${name} must be at most ${max} characters`);
-  return value;
-}
-
-function optionalIndex(value) {
-  if (value === undefined || value === null) return undefined;
-  if (!Number.isInteger(value) || value < 0) throw new HttpError(422, 'position must be a non-negative integer (0 = top of the column)');
-  return value;
-}
-
-function itemFields(body, { partial }) {
-  const fields = {};
-  if (!partial || body.title !== undefined) fields.title = requiredText(body.title, 'title', MAX_TITLE);
-  fields.description = optionalText(body.description, 'description');
-  fields.acceptance_criteria = optionalText(body.acceptance_criteria, 'acceptance_criteria');
-  if (body.priority !== undefined) {
-    if (!Number.isInteger(body.priority) || body.priority < 0) throw new HttpError(422, 'priority must be a non-negative integer (lower = more important)');
-    fields.priority = body.priority;
-  }
-  if (body.project !== undefined) {
-    if (typeof body.project !== 'string' || !/^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$/.test(body.project)) throw new HttpError(422, 'project must be the name of a project folder (or empty for none)');
-    fields.project = body.project;
-  }
-  if (body.blocked_by !== undefined) {
-    const ids = body.blocked_by;
-    if (!Array.isArray(ids) || ids.some((id) => !Number.isInteger(id) || id < 1) || ids.length > MAX_BLOCKERS) {
-      throw new HttpError(422, `blocked_by must be a list of at most ${MAX_BLOCKERS} item ids`);
-    }
-    fields.blocked_by = [...new Set(ids)].sort((a, b) => a - b);
-  }
-  // The model and the coding tool this one item is to be done with, in every model step, whatever the pipeline says. Empty: as the pipeline says.
-  if (body.run_model !== undefined) fields.run_model = singleLine(body.run_model ?? '', 'run_model', 200, MODEL_NAME);
-  if (body.run_tool !== undefined) {
-    if (body.run_tool !== '' && !TOOLS.includes(body.run_tool)) throw new HttpError(422, `run_tool must be one of: ${TOOLS.join(', ')} (or empty, to use what the pipeline says)`);
-    fields.run_tool = body.run_tool;
-  }
-  return fields;
-}
-
-// The names the server itself writes comments and moves under. A comment by "human" or "github" is an instruction
-// to every later step, and one by "BotTheBuilder" is the board's own word, so no agent may sign with them.
-// The board's former name belongs to them: an upgrade step in db.js renames whatever was written under it to
-// "BotTheBuilder" at every start, so a comment signed with it would turn into one of the board's own.
-const RESERVED_NAMES = ['human', 'github', 'botthebuilder', FORMER_AUTHOR];
-// Plain ASCII only, so that no name can merely look like a reserved one ("humаn" with a Cyrillic letter).
-const AGENT_NAME = /^[A-Za-z0-9._-]+$/;
-
-/** The name an agent gives for itself: checked wherever it becomes the author of something. */
-function agentName(value) {
-  const name = requiredText(value, 'agent', MAX_AGENT_NAME);
-  if (!AGENT_NAME.test(name)) throw new HttpError(422, 'agent must consist of letters (A-Z, a-z), digits, dots, underscores and hyphens only, for example "claude-1"');
-  if (RESERVED_NAMES.includes(name.toLowerCase())) throw new HttpError(422, `agent must not be "${name}": that name is reserved for the human and for the board itself`);
-  return name;
-}
-
-// ?archived= on the human item list: false (default) hides archived items,
-// true returns only archived items, all returns both.
-function archivedFilter(value) {
-  const modes = { false: 'active', true: 'only', all: 'all' };
-  if (value === undefined) return 'active';
-  if (!Object.hasOwn(modes, value)) throw new HttpError(422, 'archived must be one of: false, true, all');
-  return modes[value];
-}
-
-function statusFilter(value) {
-  if (value === undefined) return undefined;
-  if (!STATUSES.includes(value)) throw new HttpError(422, `status must be one of: ${STATUSES.join(', ')}`);
-  return value;
-}
-
-/** Validates the review payload, including the mandatory docs checklist. */
-export function reviewPayload(body) {
-  const summary = requiredText(body.summary, 'summary');
-  if (typeof body.docs_updated !== 'boolean') throw new HttpError(422, 'docs_updated is required and must be true or false');
-  const files = body.docs_files ?? [];
-  if (!Array.isArray(files) || files.some((file) => typeof file !== 'string' || !file.trim() || file.length > 500)) {
-    throw new HttpError(422, 'docs_files must be an array of non-empty path strings');
-  }
-  const docs_files = files.map((file) => file.trim());
-  if (body.docs_updated && docs_files.length === 0) {
-    throw new HttpError(422, 'docs_updated is true, so docs_files must list at least one updated doc file');
-  }
-  let docs_skipped_reason = null;
-  if (!body.docs_updated) {
-    if (typeof body.docs_skipped_reason !== 'string' || !body.docs_skipped_reason.trim()) {
-      throw new HttpError(422, 'docs_updated is false, so docs_skipped_reason is required');
-    }
-    docs_skipped_reason = requiredText(body.docs_skipped_reason, 'docs_skipped_reason', 2000);
-  }
-  return { summary, docs_updated: body.docs_updated, docs_files, docs_skipped_reason };
-}
-
-// ---------------------------------------------------------------------------
-// Attachments
-// ---------------------------------------------------------------------------
-
-/**
- * Says what kind of file `data` (a Buffer) is by its first bytes, not by what
- * the sender claims: { mime, ext, video } for the image and video formats
- * that may be attached, otherwise null. Only these are ever stored, and they
- * are served under the type found here, so an upload can never be handed to
- * a browser as a page or a script.
- */
-export function sniffMedia(data) {
-  const ascii = (from, to) => data.subarray(from, to).toString('latin1');
-  if (data.length < 12) return null;
-  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', ext: 'png', video: false };
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg', video: false };
-  if (['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return { mime: 'image/gif', ext: 'gif', video: false };
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return { mime: 'image/webp', ext: 'webp', video: false };
-  if (ascii(4, 8) === 'ftyp') return ascii(8, 12) === 'qt  ' ? { mime: 'video/quicktime', ext: 'mov', video: true } : { mime: 'video/mp4', ext: 'mp4', video: true };
-  if (data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return { mime: 'video/webm', ext: 'webm', video: true };
-  return null;
-}
-
-/** A safe display name for an attachment: the last path segment of what was given, without control characters, with the right extension. */
-function attachmentName(raw, ext, fallback) {
-  const base = String(raw ?? '')
-    .split(/[\\/]/)
-    .pop()
-    .replace(/[\0-\x1f\x7f"<>|:*?]/g, '')
-    .trim()
-    .replace(/^\.+/, '')
-    .slice(0, MAX_ATTACHMENT_NAME);
-  const stem = base.replace(/\.[A-Za-z0-9]{1,5}$/, '') || fallback;
-  return `${stem}.${ext}`;
-}
-
-// ---------------------------------------------------------------------------
-// CSV import
-// ---------------------------------------------------------------------------
-
-// Comma, semicolon or tab: whichever the first non-blank line uses most.
-// Cells copied from a spreadsheet arrive tab-separated.
-function detectDelimiter(text) {
-  const header = text.split(/\r?\n/).find((line) => line.trim()) ?? '';
-  const count = (delimiter) => header.split(delimiter).length - 1;
-  return [',', ';', '\t'].reduce((best, delimiter) => (count(delimiter) > count(best) ? delimiter : best));
-}
-
-/**
- * Parses CSV text into records `{ line, fields }`, where `line` is the
- * 1-based line the record starts on. Handles quoted fields ("" is a literal
- * quote; separators and line breaks may appear inside quotes), LF and CRLF
- * line ends and a leading byte order mark. Blank lines are skipped.
- */
-export function parseCsv(text) {
-  const input = text.replace(/^﻿/, '');
-  const delimiter = detectDelimiter(input);
-  const records = [];
-  let fields = [];
-  let field = '';
-  let quoted = false;
-  let line = 1;
-  let recordLine = 1;
-  let quoteLine = 1;
-
-  function endRecord() {
-    fields.push(field);
-    field = '';
-    const blank = fields.length === 1 && fields[0].trim() === '';
-    if (!blank) records.push({ line: recordLine, fields });
-    fields = [];
-  }
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (quoted) {
-      if (ch !== '"') {
-        if (ch === '\n') line++;
-        field += ch;
-      } else if (input[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else {
-        quoted = false;
-      }
-    } else if (ch === '"' && field === '') {
-      quoted = true;
-      quoteLine = line;
-    } else if (ch === delimiter) {
-      fields.push(field);
-      field = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && input[i + 1] === '\n') i++;
-      endRecord();
-      line++;
-      recordLine = line;
-    } else {
-      field += ch;
-    }
-  }
-  if (quoted) throw new HttpError(422, `Line ${quoteLine}: a quoted field is opened with " but never closed`);
-  if (field !== '' || fields.length > 0) endRecord();
-  return records;
-}
-
-/**
- * Turns pasted CSV into a list of validated item fields. The first record is
- * the header row. Collects the problems of every row and throws one 422 that
- * lists them, so nothing is imported unless the whole paste is valid.
- */
-export function importRows(csv) {
-  const allowed = `Allowed columns: ${IMPORT_COLUMNS.join(', ')}`;
-  if (typeof csv !== 'string' || !csv.trim()) throw new HttpError(422, `csv is required: CSV text with a header row. ${allowed}.`);
-
-  const [header, ...records] = parseCsv(csv);
-  if (!header) throw new HttpError(422, `The CSV is empty. ${allowed}.`);
-  const columns = header.fields.map((name) => name.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const unknown = columns.filter((name) => !IMPORT_COLUMNS.includes(name));
-  if (unknown.length > 0) {
-    throw new HttpError(422, `The first line must be a header row naming the columns. Unknown column(s): ${unknown.map((name) => `"${name}"`).join(', ')}. ${allowed}.`);
-  }
-  if (new Set(columns).size !== columns.length) throw new HttpError(422, 'The header row names a column more than once.');
-  if (!columns.includes('title')) throw new HttpError(422, `The header row must contain a "title" column. ${allowed}.`);
-  if (records.length === 0) throw new HttpError(422, 'The CSV has a header row but no items below it.');
-  if (records.length > MAX_IMPORT_ROWS) throw new HttpError(422, `The CSV has ${records.length} items; at most ${MAX_IMPORT_ROWS} can be imported at once.`);
-
-  const problems = [];
-  const items = records.map(({ line, fields }) => {
-    try {
-      if (fields.length > columns.length) {
-        throw new HttpError(422, `has ${fields.length} fields but the header has ${columns.length} (put quotes around a field that contains the separator)`);
-      }
-      const row = Object.fromEntries(columns.map((name, i) => [name, fields[i] ?? '']));
-      const priority = row.priority?.trim();
-      delete row.priority; // empty or absent: the default applies
-      if (priority) {
-        if (!/^\d{1,9}$/.test(priority)) throw new HttpError(422, 'priority must be a non-negative integer (lower = more important)');
-        row.priority = Number(priority);
-      }
-      return itemFields(row, { partial: false });
-    } catch (err) {
-      if (!(err instanceof HttpError)) throw err;
-      problems.push(`Line ${line}: ${err.message}`);
-      return null;
-    }
-  });
-  if (problems.length > 0) {
-    const shown = problems.slice(0, 20);
-    if (problems.length > shown.length) shown.push(`... and ${problems.length - shown.length} more`);
-    throw new HttpError(422, `Nothing was imported. ${problems.length} line(s) need fixing:\n${shown.join('\n')}`);
-  }
-  return items;
-}
+// What the files in server/ export for others (the tests, the scripts): server.js stays the one place to import from.
+export { cookieValue, resolveBoardKey, resolveToken, unlockLink } from './server/auth.js';
+export { NOTIFY_EVENTS, TOOLS } from './server/constants.js';
+export { importRows, parseCsv } from './server/csv.js';
+export { planTickets, reviewPayload, sniffMedia, withoutTickets } from './server/validation.js';
+export { AGENT_TRANSITIONS, checkTransition } from './server/workflow.js';
 
 // ---------------------------------------------------------------------------
 // Review notes
@@ -477,48 +106,6 @@ export function notesText(notes) {
 }
 
 // ---------------------------------------------------------------------------
-// Plans: a goal broken down into tickets
-// ---------------------------------------------------------------------------
-
-const MAX_GOAL = 20_000;
-const MAX_PLAN_TICKETS = 20;
-
-/**
- * Checks the tickets an agent proposes for a goal and returns them in stored
- * form: { title, description, acceptance_criteria, priority, depends_on }.
- * `depends_on` lists the positions (from 1) of earlier tickets of the same
- * list that have to be done first. Throws a 422 that says what is wrong.
- */
-export function planTickets(list) {
-  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_PLAN_TICKETS) throw new HttpError(422, `tickets must be a list of 1 to ${MAX_PLAN_TICKETS} tickets`);
-  return list.map((ticket, index) => {
-    const where = `ticket ${index + 1}`;
-    if (!ticket || typeof ticket !== 'object' || Array.isArray(ticket)) throw new HttpError(422, `${where} must be an object with a title`);
-    const title = requiredText(ticket.title, `${where}: title`, MAX_TITLE).replace(/\s+/g, ' ');
-    const priority = ticket.priority ?? 3;
-    if (!Number.isInteger(priority) || priority < 0 || priority > 99) throw new HttpError(422, `${where}: priority must be a whole number, 1 for the most urgent`);
-    const needs = ticket.depends_on ?? [];
-    if (!Array.isArray(needs) || needs.some((position) => !Number.isInteger(position) || position < 1 || position > index)) {
-      throw new HttpError(422, `${where}: depends_on must list positions of tickets before it in the list (1 to ${index})`);
-    }
-    return {
-      title,
-      description: optionalText(ticket.description, `${where}: description`)?.trim() ?? '',
-      acceptance_criteria: optionalText(ticket.acceptance_criteria, `${where}: acceptance_criteria`)?.trim() ?? '',
-      priority,
-      depends_on: [...new Set(needs)].sort((a, b) => a - b),
-    };
-  });
-}
-
-/** `tickets` without those at the positions (from 1) in `skip`; what depended on a ticket that is left out no longer does. */
-export function withoutTickets(tickets, skip) {
-  const kept = tickets.map((ticket, index) => (skip.includes(index + 1) ? null : ticket));
-  const position = (old) => kept.slice(0, old).filter(Boolean).length; // where the ticket at an old position is in the new list
-  return kept.filter(Boolean).map((ticket) => ({ ...ticket, depends_on: ticket.depends_on.filter((old) => kept[old - 1]).map(position) }));
-}
-
-// ---------------------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------------------
 
@@ -530,11 +117,6 @@ const STEP_KINDS = ['analyse', 'code', 'test', 'screenshot'];
 // CHECK_KINDS (test, screenshot: no model; what they find wrong is for a code step to put right) and the shape of
 // a pipeline (which steps run side by side, where a ticket goes from each) are in public/pipeline.js.
 const MAX_COMMAND = 500;
-// What a model step is done with. aider: the model proposes changes and Aider applies them, in one go.
-// claude: Claude Code, which works on its own (reads files, runs commands, tries again) until it is done.
-// custom: an agent command set on the host (HARNESS_AGENT_CMD), for any other tool.
-export const TOOLS = ['aider', 'claude', 'custom'];
-const MODEL_NAME = /^[\w.:/@-]*$/;
 
 // The step a ticket returns to when a step is not satisfied: see `sendBackTarget` in public/pipeline.js.
 export { sendBackTarget };
@@ -988,13 +570,6 @@ const HARNESS_DEFAULTS = {
 const VARIABLE_NAME = /^(?:(?:AIDER|ANTHROPIC|CLAUDE_CODE)_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_API_(?:KEY|BASE|VERSION))$/;
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/;
 const MAX_VARIABLES = 30;
-
-function singleLine(value, name, max, pattern) {
-  if (typeof value !== 'string' || value.length > max || /[\0\r\n]/.test(value)) throw new HttpError(422, `${name} must be a single line of at most ${max} characters`);
-  const text = value.trim();
-  if (pattern && !pattern.test(text)) throw new HttpError(422, `${name} contains characters that are not allowed`);
-  return text;
-}
 
 /** Applies a PATCH body to the stored harness settings and returns the new settings. */
 export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
