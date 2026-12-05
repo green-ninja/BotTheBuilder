@@ -1282,7 +1282,16 @@ the ticket delivers it.
     branch name comes from the caller, and nothing but a ticket branch can be
     merged. No such branch means there is nothing to deliver.
   - The base branch is the one given (`base_branch` from the settings), else
-    the branch checked out in the repository.
+    the branch checked out in the repository. A ticket's own branch
+    (`botthebuilder/...`) is never taken that way: with one checked out and
+    no base branch set, the base is `main` if that branch exists, else
+    `master`, else the request is refused with a message that says to set
+    the base branch in Settings. Otherwise checking a ticket's branch out to
+    try it would make it the base: Done would "merge" it into itself, its
+    changes would be empty, and new tickets would start from it. The rule is
+    one snippet, `FIND_BASE`, in `MERGE_SCRIPT` and `DIFF_SCRIPT`;
+    `PUSH_SCRIPT` and `prepare_clone` in `harness.py` apply the same rule in
+    their own way, and say the same thing.
   - If the base branch is checked out, `git merge` runs in the working tree,
     so the files appear in the folder. Git refuses if that would overwrite
     uncommitted changes; on any failure the merge is aborted.
@@ -1492,7 +1501,9 @@ Per step:
 - Branch `botthebuilder/<id>-<slug of the title>`. If that branch already exists in the
   repository (an earlier step or an earlier, rejected round) it is continued;
   otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
-  branch checked out in the repository at harness start).
+  branch checked out in the repository at harness start; if that is a
+  ticket's branch, `main`, else `master`, else a configuration problem: see
+  "Delivery").
 - The prompt holds the step's number, name and instructions, the ticket's
   title, description and acceptance criteria, the conversation on the ticket
   and what was changed for it so far. The last two are bounded; see "Long

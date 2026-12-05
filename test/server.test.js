@@ -3477,6 +3477,32 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.deepEqual([lastLine(run), r.has('hooks-ran')], ['RESULT: merged botthebuilder/7-feature into main', false], `no hook ran (on ${checkedOut})`);
   }
+
+  // 12. The human has a ticket's branch checked out to try the work, and no base branch is set. A ticket's branch is
+  // never taken as the base: the work goes to main, or to master, and not "into itself".
+  r = makeRepo();
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  run = merge(r.repo);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main');
+  assert.deepEqual([r.git('ls-tree', '-r', '--name-only', 'main'), r.git('rev-parse', '--abbrev-ref', 'HEAD')], ['README.md\nfeature.txt', 'botthebuilder/7-feature']);
+  r = makeRepo();
+  r.git('checkout', '--quiet', '-b', 'botthebuilder/8-another-ticket');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into main', 'nor the branch of another ticket');
+  assert.equal(r.git('rev-list', '--count', 'main..botthebuilder/8-another-ticket'), '0', 'which got nothing merged into it');
+  r = makeRepo();
+  r.git('branch', '-m', 'main', 'master');
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into master');
+  r = makeRepo();
+  r.git('branch', '-m', 'main', 'trunk');
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  const trunk = r.git('rev-parse', 'trunk');
+  run = merge(r.repo);
+  assert.equal(run.status, 3);
+  assert.match(run.stdout, /has a ticket's branch checked out, and has neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
+  assert.deepEqual([r.git('rev-parse', 'trunk'), r.git('branch', '--list', 'botthebuilder/7-feature').trim()], [trunk, '* botthebuilder/7-feature'], 'nothing was changed');
+  assert.equal(lastLine(merge(r.repo, 7, 'trunk')), 'RESULT: merged botthebuilder/7-feature into trunk', 'with the base branch set, that is the one');
 });
 
 // --- Changes of a ticket (the diff) -------------------------------------------------
@@ -3811,6 +3837,17 @@ test('the push script publishes a ticket branch to the remote the repository nam
   git('checkout', '--quiet', 'main');
   assert.equal(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, 0);
   assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+  // With a ticket's branch checked out and no base branch set, the base named for the pull request is main, never that branch.
+  git('checkout', '--quiet', 'botthebuilder/7-add-export');
+  assert.match(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).out, /^RESULT: pushed botthebuilder\/7-add-export main [0-9a-f]+ octo\/proj$/);
+  git('branch', '-m', 'main', 'trunk');
+  const noBase = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
+  assert.equal(noBase.code, 3);
+  assert.match(noBase.out, /neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\.$/);
+  git('branch', '-m', 'trunk', 'master');
+  assert.match(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).out, /^RESULT: pushed botthebuilder\/7-add-export master /);
+  git('branch', '-m', 'master', 'main');
+  git('checkout', '--quiet', 'main');
 
   // The repository may hold anything: a harness container writes to it, and runs what a model wrote. Whatever was
   // planted there, the push runs none of it and goes nowhere else, so the token cannot be picked up on the way.
@@ -4039,6 +4076,18 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   const missing = diff(7, 'develop');
   assert.equal(missing.status, 3);
   assert.match(missing.stdout, /base branch 'develop' does not exist/);
+
+  // The human has the ticket's branch checked out to try it: its changes are still shown against main, not against itself.
+  git('checkout', '--quiet', 'botthebuilder/7-feature');
+  const tried = diff();
+  assert.deepEqual(tried.stdout.split('\nPATCH:\n')[0].split('\n'), ['RESULT: diff botthebuilder/7-feature against main', '2\t0\tREADME.md', '2\t0\tfeature.txt', '-\t-\tlogo.bin']);
+  git('branch', '-m', 'main', 'master');
+  assert.match(diff().stdout, /^RESULT: diff botthebuilder\/7-feature against master\n/);
+  git('branch', '-m', 'master', 'trunk');
+  const noBase = diff();
+  assert.equal(noBase.status, 3);
+  assert.match(noBase.stdout, /neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
+  assert.match(diff(7, 'trunk').stdout, /^RESULT: diff botthebuilder\/7-feature against trunk\n/);
 });
 
 test('harness settings are edited in the board, keys are write-only, and they reach the launcher', async (t) => {
@@ -5354,6 +5403,93 @@ test('harness.py runs one pipeline step per run and passes results on through th
   ticket = await item(id);
   assert.deepEqual([ticket.status, stubCalls().length - before], ['Review', 0]);
   assert.match(ticket.comments.at(-1).body, /all 2 pipeline steps are done/);
+});
+
+/**
+ * A repository with one commit on `main` and a stand-in for Aider, for the tests of how harness.py deals with
+ * branches and with things going wrong. The stand-in notes every call (the ticket, and whether it was asked for an
+ * answer) and then does what STUB_MODE says: "work" (the default) commits a line to work-<ticket>.txt, "noop"
+ * changes nothing. Asked for an answer, it writes one into the chat history the way Aider does.
+ */
+function harnessSetup(t, base) {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-harness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, readFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const id = prompt.match(/ticket #(\\d+)/)[1];
+    const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
+    const mode = process.env.STUB_MODE ?? 'work';
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode }) + '\\n');
+    if (ask) {
+      appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n# aider chat started at 2026-12-05 10:00:00\\n\\n#### the prompt\\n\\nREPORT for ticket ' + id + ': all is well.\\n\\n> Tokens: 10 sent, 10 received.  \\n');
+    } else if (mode === 'work') {
+      appendFileSync('work-' + id + '.txt', 'a round of work\\n');
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: work on ticket ' + id]);
+    }
+  `);
+  const stubCalls = () => (existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, ...extraEnv };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  return { dir, repo, git, runHarness, stubCalls };
+}
+
+test('harness.py never takes a ticket\'s branch as the base branch, even while the human has one checked out', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement the ticket.' }] });
+  const { git, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+
+  const first = await itemIn('To Do', { title: 'First' });
+  assert.equal((await runHarness()).code, 0);
+  // The human checks the work out to try it, and leaves it checked out while the next ticket is worked on.
+  git('checkout', '--quiet', `botthebuilder/${first}-first`);
+  const second = await itemIn('To Do', { title: 'Second' });
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /working copy ready, base branch: main\n/);
+  assert.equal(git('log', '--format=%s', `main..botthebuilder/${second}-second`), `stub: work on ticket ${second}`, 'the new ticket starts from main, not from the ticket that is checked out');
+  assert.match((await item(second)).comments.at(-1).body, new RegExp(`Branch: \`botthebuilder/${second}-second\` \\(pushed to your repository; based on \`main\`\\)`));
+
+  // A repository whose main branch is called master.
+  git('branch', '-m', 'main', 'master');
+  const third = await itemIn('To Do', { title: 'Third' });
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /working copy ready, base branch: master\n/);
+  assert.equal(git('rev-list', '--count', `master..botthebuilder/${third}-third`), '1');
+
+  // Neither: it does not guess. Nothing is claimed, and the human is told what to set.
+  git('branch', '-m', 'master', 'trunk');
+  const fourth = await itemIn('To Do', { title: 'Fourth' });
+  run = await runHarness();
+  assert.equal(run.code, 2, run.stdout);
+  assert.match(run.stdout, new RegExp(`CONFIGURATION PROBLEM: The repository has a ticket's branch checked out \\(botthebuilder/${first}-first\\), and has neither a branch main nor a branch master to take as the base branch instead\\. Set the base branch in Settings\\.`));
+  assert.equal((await item(fourth)).status, 'To Do');
+  run = await runHarness({ HARNESS_BASE_BRANCH: 'trunk' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(git('rev-list', '--count', `trunk..botthebuilder/${fourth}-fourth`), '1');
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.

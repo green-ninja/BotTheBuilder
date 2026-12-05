@@ -286,6 +286,16 @@ def prepare_clone():
         BASE_BRANCH = git("rev-parse", "--abbrev-ref", "HEAD", cwd=REPO_DIR, check=False)
         if BASE_BRANCH in ("", "HEAD"):
             raise ConfigError("The repository is not on a branch. Check out a branch or set HARNESS_BASE_BRANCH.")
+        if BASE_BRANCH.startswith("botthebuilder/"):
+            # The human has a ticket's branch checked out, to try the work. That is never the branch tickets start
+            # from and are merged into (the same rule as FIND_BASE in launcher.js).
+            found = [name for name in ("main", "master") if git("rev-parse", "--verify", "--quiet", "refs/heads/" + name, cwd=REPO_DIR, check=False)]
+            if not found:
+                raise ConfigError(
+                    "The repository has a ticket's branch checked out (%s), and has neither a branch main nor a branch master to take as the base branch instead. "
+                    "Set the base branch in Settings." % BASE_BRANCH
+                )
+            BASE_BRANCH = found[0]
 
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)

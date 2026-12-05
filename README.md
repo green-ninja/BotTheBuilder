@@ -908,7 +908,10 @@ most eight.
   copy of the repository. While a ticket is being worked on and reviewed, its
   changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository,
   based on the branch you had checked out when the harness started (or the
-  base branch from the settings).
+  base branch from the settings). A ticket's own branch is never taken as
+  that base: if you have one checked out to try it, the base is `main`, or
+  `master` if there is no `main`; with neither, set the base branch in
+  Settings.
 - **Done means delivered.** When you move a ticket to Done, its branch is
   merged into that base branch, and the files appear in the project folder.
   If the merge would overwrite changes you have not committed, or conflicts
@@ -968,7 +971,7 @@ database and apply to work that starts from then on.
 | Send a message to, and the events | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
 | Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
-| Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
+| Base branch | Branch that new ticket branches start from and approved work is merged into; empty means the branch checked out in the repository (while that is a ticket's `botthebuilder/` branch: `main`, else `master`) |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
 | Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
 | Merge when a ticket is Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |

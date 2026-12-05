@@ -441,7 +441,7 @@ The other fields are optional. The table says in which pane each one is:
 | Send a message to, and the events under it (Notifications) | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | The pane Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
 | Tickets worked on at the same time (General) | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
-| Base branch (General) | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
+| Base branch (General) | Start ticket branches from a particular branch. Empty means the branch you have checked out; while that is a ticket's own branch, `main` (or `master`) is used instead. |
 | Read-only context files (General) | Give Aider files to read but not change on every ticket, such as your conventions. |
 | Extra Aider arguments (General) | Pass further options to Aider, for example to run your tests after each change. |
 | Images attached to tickets (General) | Decide whether the model is shown the images you attach. "Show to models that can see" shows them if the model accepts images, which the line below the group tells you. "Always show to the model" is for a local server that does not report it. "Never show to the model" keeps them away from the model. |
@@ -866,7 +866,12 @@ git checkout botthebuilder/7-add-csv-export
 ```
 
 Switch back to your main branch (`git checkout main`) before approving, so
-that the files arrive in the folder you are looking at.
+that the files arrive in the folder you are looking at. If you approve while
+the ticket's branch is still checked out, the work is merged into `main` all
+the same (or into `master`, if your repository has no `main`), and new
+tickets keep starting from there: a ticket's branch is never mistaken for
+your main branch. If your main branch has another name and you have set no
+**Base branch** in Settings, you are told to set one.
 
 A ticket is only moved to Done if its work could be delivered. If it could
 not, the card stays in Review and a red message says why:

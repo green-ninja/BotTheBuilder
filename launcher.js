@@ -63,6 +63,28 @@ export function containerName(slot) {
 const NO_HOOKS = 'export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false';
 
 /**
+ * How the merge and diff scripts find the base branch: the one given
+ * (WORK_BASE, the setting), else the branch the repository has checked out.
+ * A ticket's own branch is never taken that way: whoever checks one out to
+ * try the work would otherwise make it the base, and approving the ticket
+ * would "merge" it into itself, its diff would be empty, and new tickets
+ * would start from it. With such a branch checked out and no base set, it is
+ * `main` if there is one, else `master`, else a refusal that says what to
+ * set. PUSH_SCRIPT and prepare_clone in harness.py follow the same rule.
+ */
+const NO_BASE = "The repository has a ticket's branch checked out, and has neither a branch main nor a branch master to take as the base branch instead. Set the base branch in Settings.";
+const FIND_BASE = `
+base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
+if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+if [ -z "\${WORK_BASE:-}" ]; then
+  case "$base" in botthebuilder/*)
+    if git rev-parse --verify --quiet refs/heads/main >/dev/null; then base=main
+    elif git rev-parse --verify --quiet refs/heads/master >/dev/null; then base=master
+    else echo "${NO_BASE}"; exit 3; fi ;;
+  esac
+fi`.trim();
+
+/**
  * What the one-off container runs to create a repository. The name arrives in
  * the environment variable REPO_NAME and is never part of the script text.
  * `mkdir` without -p fails if anything with that name exists, so an existing
@@ -84,6 +106,8 @@ git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit 
  * and WORK_BASE arrive in the environment. The ticket's branch is found by its
  * number (botthebuilder/<id> or botthebuilder/<id>-...), so no branch name comes from outside.
  *
+ * The base branch is WORK_BASE, else the branch checked out, but never a
+ * ticket's branch that happens to be checked out (FIND_BASE).
  * If the base branch is the one checked out, the merge happens right in the
  * working tree, so the files appear in the folder; git itself refuses if that
  * would overwrite uncommitted changes. Otherwise only the base branch is
@@ -98,8 +122,7 @@ export const MERGE_SCRIPT = `
 ${NO_HOOKS}
 cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
-base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
-if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+${FIND_BASE}
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
 branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
 if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
@@ -144,8 +167,7 @@ export const DIFF_SCRIPT = `
 ${NO_HOOKS}
 cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
-base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
-if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+${FIND_BASE}
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
 branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
 if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
@@ -182,7 +204,8 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/head
  * remote is. The last line printed is "RESULT: remote <owner>/<name>",
  * "RESULT: nothing <owner>/<name>" (the ticket has no branch) or "RESULT:
  * pushed <branch> <base> <commit> <owner>/<name>". Exit code 3: there is no
- * such remote, or no base branch; 5: the push was refused.
+ * such remote, or no base branch; 5: the push was refused. The base branch
+ * is found by the rule of FIND_BASE, from what the repository answers.
  */
 export const PUSH_SCRIPT = `
 ${NO_HOOKS}
@@ -211,8 +234,16 @@ case "$path" in
 esac
 if [ -z "$TICKET_ID" ]; then echo "RESULT: remote $path"; exit 0; fi
 if ! refs=$(git ls-remote --symref "$repo" HEAD 'refs/heads/*'); then echo "The branches of the repository could not be read (see above)."; exit 3; fi
+has() { printf '%s\\n' "$refs" | awk -F'\\t' -v ref="refs/heads/$1" '$2 == ref { found = 1 } END { exit !found }'; }
 base="\${WORK_BASE:-$(printf '%s\\n' "$refs" | awk -F'\\t' '$2 == "HEAD" && index($1, "ref: refs/heads/") == 1 { print substr($1, 17); exit }')}"
 if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
+if [ -z "\${WORK_BASE:-}" ]; then
+  case "$base" in botthebuilder/*)
+    if has main; then base=main
+    elif has master; then base=master
+    else echo "${NO_BASE}"; exit 3; fi ;;
+  esac
+fi
 found=$(printf '%s\\n' "$refs" | awk -F'\\t' -v id="$TICKET_ID" 'index($2, "refs/heads/botthebuilder/") == 1 { name = substr($2, 12); if (name == "botthebuilder/" id || index(name, "botthebuilder/" id "-") == 1) print $1 " " name }' | head -n 1)
 if [ -z "$found" ]; then echo "RESULT: nothing $path"; exit 0; fi
 commit="\${found%% *}"
