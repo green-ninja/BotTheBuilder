@@ -339,6 +339,7 @@
     <li><button type="button" role="menuitem" id="import-items"><svg class="icon"><use href="#i-import"/></svg>Import CSV…</button></li>
     <li><a role="menuitem" href="/docs"><svg class="icon"><use href="#i-book"/></svg>API Documentation</a></li>
     <li><hr></li>
+    <li><button type="button" role="menuitem" id="settings-open" title="Settings (,)" hidden><svg class="icon"><use href="#i-gear"/></svg>Settings…</button></li>
     <li><button type="button" role="menuitem" id="shortcuts-open"><svg class="icon"><use href="#i-keyboard"/></svg>Keyboard Shortcuts</button></li>
   </ul>
 
@@ -380,6 +381,9 @@
       <label id="harness-auto-row" class="form-row"><span class="row-label">Start automatically<small>Whenever To Do has tickets</small></span>
         <input type="checkbox" id="harness-auto" class="switch">
       </label>
+    </div>
+    <div class="actions">
+      <button type="button" id="harness-popover-settings" title="What the harness works with unless a step or a project says otherwise: the coding tool, the model, time limits (,)">Harness Settings…</button>
     </div>
   </div>
 

@@ -938,7 +938,8 @@ How to use it day to day is described in the
 ### Settings
 
 **In the board**: **Settings**, opened with the gear at the foot of the left
-panel or the comma key. It is one window with a pane per subject (General,
+panel, **Settings…** in the More menu, **Harness Settings…** behind the
+harness button of the toolbar, or the comma key. It is one window with a pane per subject (General,
 Models, Budgets, GitHub, Notifications, Long Tickets and, while a project is
 on screen, This Project). One **Save** saves all panes and closes the window;
 **Cancel** closes it without saving. Adding or removing an API key and

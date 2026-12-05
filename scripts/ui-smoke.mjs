@@ -248,7 +248,7 @@ check('a press elsewhere closes the popover', $('#filters').hidden && $('#filter
 
 // --- menus
 await click($('#more-open'));
-same('the More button opens its menu', [$('#more-menu').hidden, $$('#more-menu button, #more-menu a').filter((item) => !item.hidden).map((item) => item.textContent)], [false, ['Plan Tickets…', 'Lessons', 'Import CSV…', 'API Documentation', 'Keyboard Shortcuts']]);
+same('the More button opens its menu', [$('#more-menu').hidden, $$('#more-menu button, #more-menu a').filter((item) => !item.hidden).map((item) => item.textContent)], [false, ['Plan Tickets…', 'Lessons', 'Import CSV…', 'API Documentation', 'Settings…', 'Keyboard Shortcuts']]);
 await click($('#import-items'));
 check('a menu item opens its sheet and closes the menu', $('#import-dialog').hasAttribute('open') && $('#more-menu').hidden);
 await click($('#import-cancel'));
@@ -342,6 +342,19 @@ await click($('#logs-close'));
 const askedFor = logCalls;
 await wait(1900);
 same('closing the sheet stops that', logCalls, askedFor);
+
+// --- the other ways into Settings: the More menu, and the popover of the harness
+await click($('#more-open'));
+await click($('#settings-open'));
+await wait(300);
+check('Settings… in the More menu opens Settings and closes the menu', $('#settings-dialog').hasAttribute('open') && $('#more-menu').hidden);
+await click($('#settings-tabs [data-pane=budgets]'));
+await click($('#settings-close'));
+await click($('#harness-state'));
+await click($('#harness-popover-settings'));
+await wait(300);
+check('Harness Settings… in the popover of the harness opens Settings on General, wherever it was left', $('#settings-dialog').hasAttribute('open') && !$('#settings-form [data-pane=general]').hidden && $('#settings-form [data-pane=budgets]').hidden && $('#harness-popover').hidden);
+await click($('#settings-close'));
 
 // --- Settings: panes, and one Save for all of them
 await press(',');

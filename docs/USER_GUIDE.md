@@ -56,8 +56,8 @@ contrast or less motion, the board follows.
   - the **harness** (when the Aider harness is available): a button with a
     coloured dot and what the harness is doing in a few words, then **Start**
     or **Stop**, whichever applies, and **Log**. A click on the first button
-    shows more, and the switch **Start automatically** (see "Letting Aider do
-    the work");
+    shows more, the switch **Start automatically** and **Harness
+    Settings…** (see "Letting Aider do the work");
   - **Pipeline** (the steps every ticket goes through), **Filters** (see
     "Filtering the board") and **More** (**···**);
   - at the right the **Search** field and **New Ticket**.
@@ -65,8 +65,8 @@ contrast or less motion, the board follows.
   goal"), **Suggestions** with their number, when the agent has proposed
   follow-up tickets for the project on screen (see "Follow-up tickets the
   agent suggests"), **Lessons** (see "Teaching the agent with a lesson"),
-  **Import CSV…** to create many tickets at once, **API Documentation** and
-  **Keyboard Shortcuts**. A dot on the button means that suggestions or
+  **Import CSV…** to create many tickets at once, **API Documentation**,
+  **Settings…** and **Keyboard Shortcuts**. A dot on the button means that suggestions or
   lessons the agent proposed are waiting for you.
 - **Lines under the toolbar:** a yellow line when tickets are waiting for you
   or are not being picked up (see "The controls"), and a line that names the
@@ -906,8 +906,11 @@ that says so; switch to another branch and press **Start**.
 
 The harness has its place in the toolbar: a button that says what it is
 doing, then **Start** or **Stop** (only the one that applies is there) and
-**Log**. **Pipeline** is the toolbar item beside it, and **Settings** is the
-gear at the foot of the left panel.
+**Log**. **Pipeline** is the toolbar item beside it. **Settings** has three
+ways in: the gear at the foot of the left panel, **Settings…** in the More
+menu (**···**), and **Harness Settings…** behind the harness button, which
+opens it on the General pane: what the harness works with unless a step or
+a project says otherwise.
 
 | Control | What it does |
 | --- | --- |
@@ -916,7 +919,7 @@ gear at the foot of the left panel.
 | **Start** | Starts a harness now, for one pipeline step. Also the way to continue after you stopped it, after it stopped altogether with an error, and when you do not want to wait for a pause to end. A ticket that is on hold is continued with **Resume** in the ticket, not with Start. |
 | **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
 | **Pipeline** (or the key **P**) | Opens the pipeline editor: the steps every ticket goes through. |
-| **Settings** (the gear, or the comma key) | Opens Settings: model, API keys and the optional fields above. |
+| **Settings** (the gear, the More menu, **Harness Settings…** behind the harness button, or the comma key) | Opens Settings: model, API keys and the optional fields above. |
 | **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It refreshes by itself every 1.5 seconds while it is open, so you can watch the work go on. It stays at its end as new lines come; scroll up to read something and it stays where you are, and while you have text in it selected (to copy it) it is not refreshed at all. With several tickets under way, a list at the top chooses whose. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness Runs" on its Work tab. |
 
 Whenever tickets are waiting in To Do but will not be picked up by

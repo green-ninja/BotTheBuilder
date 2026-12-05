@@ -2152,8 +2152,12 @@ test('menus and popovers open where there is room for them', () => {
   assert.match(page, /<div id="harness-popover" class="popover" role="dialog" aria-label="Harness" hidden>/);
   // What used to be buttons of the top bar is in the More menu, under the ids the script knows.
   const more = page.match(/<ul id="more-menu"[\s\S]*?<\/ul>/)[0];
-  for (const id of ['plans-open', 'suggestions-open', 'lessons-open', 'import-items', 'shortcuts-open']) assert.match(more, new RegExp(`role="menuitem" id="${id}"`), id);
+  for (const id of ['plans-open', 'suggestions-open', 'lessons-open', 'import-items', 'settings-open', 'shortcuts-open']) assert.match(more, new RegExp(`role="menuitem" id="${id}"`), id);
   assert.match(more, /<a role="menuitem" href="\/docs">/);
+  // Settings has three ways in: the gear at the foot of the panel at the left, the More menu, and the popover of the harness.
+  assert.match(page, /<div id="harness-popover"[^]*?<button type="button" id="harness-popover-settings"[^>]*>Harness Settings…<\/button>/);
+  for (const way of ["$('#harness-settings').addEventListener('click', () => openSettings());", "$('#settings-open').addEventListener('click', () => openSettings());", "$('#harness-popover-settings').addEventListener('click', () => openSettings('general'));"]) assert.ok(script.includes(way), way);
+  assert.match(script, /\$\('#settings-open'\)\.hidden = !harness\.configured;/);
   assert.match(script, /showFloating\(menu, \(size, viewport\) => placeAt\(point, size, viewport\)\);/);
   assert.match(script, /showFloating\(node, \(size, viewport\) => placeUnder\(button\.getBoundingClientRect\(\), size, viewport\), button\);/);
   // A ticket's menu comes with a right-click; an archived ticket does not move, so its menu has no columns.

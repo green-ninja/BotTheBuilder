@@ -3,6 +3,27 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-05 · (no ticket id) More ways into Settings
+
+Requested directly by the human, so there is no ticket id. They wrote: "I
+think general settings for harness that would be used as a default were
+lost along the way?" Nothing was lost (the stored settings were read and
+were all there), but Settings had moved from a button beside the harness to
+a gear at the foot of the left panel, which is easy to miss. Offered two
+more ways in where it used to be, the human said: "yes, add those".
+
+What changed:
+
+- **Settings…** in the More menu of the toolbar.
+- **Harness Settings…** in the popover behind the harness button. It opens
+  Settings on the General pane (what the harness works with unless a step
+  or a project says otherwise), wherever Settings was left the last time.
+- Both are only there where there is a harness, like the gear, which stays.
+
+Files: `public/index.html`, `public/app.js`, `scripts/ui-smoke.mjs`,
+`test/server.test.js`, `README.md`, `docs/USER_GUIDE.md`,
+`docs/CODEMAP.md`, `docs/CHANGELOG.md`.
+
 ## 2026-12-05 · (no ticket id) The harness log refreshes by itself
 
 Requested directly by the human, so there is no ticket id: "I want Harness

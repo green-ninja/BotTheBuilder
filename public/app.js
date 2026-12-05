@@ -1241,6 +1241,7 @@ function renderHarness(harness) {
   box.hidden = !harness.configured;
   $('#pipeline-group').hidden = !harness.configured;
   $('#harness-settings').hidden = !harness.configured;
+  $('#settings-open').hidden = !harness.configured;
   notice.hidden = true;
   if (!harness.configured) return;
   const message = harnessNotice(harness);
@@ -2024,7 +2025,8 @@ function showSettingsPane(name) {
   for (const pane of settingsForm.children) if (pane.dataset.pane) pane.hidden = pane.dataset.pane !== name;
 }
 
-async function openSettings() {
+/** Opens Settings: on the pane named, or else on the one it was left on. */
+async function openSettings(pane = null) {
   if (settingsDialog.open) return;
   hideFloating();
   settingsError(null);
@@ -2038,7 +2040,7 @@ async function openSettings() {
     if (projects.current !== '') renderProjectSettings(await api('GET', projectSettingsPath(projects.current)));
     // It opens on the pane it was left on, as long as that one is still there.
     const chosen = settingsTabs.find((candidate) => candidate.getAttribute('aria-selected') === 'true' && !candidate.hidden);
-    showSettingsPane(chosen?.dataset.pane ?? 'general');
+    showSettingsPane(pane ?? chosen?.dataset.pane ?? 'general');
     settingsDialog.showModal();
   } catch (err) {
     toast(err.message, 'error');
@@ -2901,7 +2903,11 @@ $('#harness-start').addEventListener('click', () => harnessAction('/api/harness/
 $('#harness-stop').addEventListener('click', () => harnessAction('/api/harness/stop'));
 $('#harness-auto').addEventListener('change', (event) => harnessAction('/api/harness/auto-start', { enabled: event.target.checked }));
 $('#harness-logs').addEventListener('click', () => showHarnessLog());
-$('#harness-settings').addEventListener('click', openSettings);
+// Settings has three ways in: the gear at the foot of the panel at the left, the More menu, and the popover of the
+// harness, which leads to the pane with what the harness works with by default.
+$('#harness-settings').addEventListener('click', () => openSettings());
+$('#settings-open').addEventListener('click', () => openSettings());
+$('#harness-popover-settings').addEventListener('click', () => openSettings('general'));
 $('#harness-pipeline').addEventListener('click', openPipeline);
 $('#pipeline-close').addEventListener('click', closePipeline);
 $('#pipeline-stats').addEventListener('click', showStats);
