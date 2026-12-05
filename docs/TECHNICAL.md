@@ -588,6 +588,20 @@ projects (`harness_config`) or for one (`project_config`; `deliveryFor`).
   handed to git by a credential helper defined on the command line, so it is
   in no URL, no command line and no file. What git printed is passed back
   with anything that looks like credentials in an address removed.
+- The push never runs git inside the project's repository, because that
+  repository is written to by harness containers, which run what a model
+  wrote: git would apply its configuration (a `url.<x>.insteadOf` or a
+  `pushurl` that sends the push elsewhere) and run its hooks (a `pre-push`
+  that reads the environment), with the token at hand. Instead the script
+  reads the address of `origin` from `.git/config` as a file (`git config
+  --file`, includes not followed), asks for the branches the way a remote's
+  are asked for (`git ls-remote`, served by `git upload-pack`, which runs
+  nothing a repository configures), and pushes from an empty bare repository
+  of its own in `/tmp` that borrows the project's objects through
+  `objects/info/alternates`, with `core.hooksPath=/dev/null`. The credential
+  helper is bound to the address of the expected host
+  (`credential.<address>.helper`) and every other helper is switched off, so
+  a host the push is redirected to is given nothing.
 
 ### Notes on lines of the changes
 
@@ -1238,7 +1252,8 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
   The script prints `git diff --numstat` and the patch of
   `base...branch` (three dots: what the branch added since it left the base),
   with `--no-ext-diff --no-textconv`, so nothing configured in the repository
-  is run. The patch is cut off after 400,000 bytes (`truncated`).
+  is run; hooks and the file-system monitor are off as in the merge
+  (`NO_HOOKS`). The patch is cut off after 400,000 bytes (`truncated`).
 - No branch gives `found: false`, not an error. A refusal by the launcher is
   a 409, an unreachable launcher a 502, no launcher a 409.
 - The board renders the patch line by line with `textContent`; the colour of a
@@ -1284,6 +1299,13 @@ the ticket delivers it.
     first code step). Every other refusal stays a plain message.
   - After a merge the ticket's branch is deleted (it is fully contained in the
     base branch); if it is the branch checked out, it stays.
+  - No hook of the repository is run, by the merge or by anything else in
+    the script, and the file-system monitor its configuration can name is
+    not started: the script begins by setting `core.hooksPath=/dev/null` and
+    `core.fsmonitor=false` for all its git commands (`NO_HOOKS`, through
+    `GIT_CONFIG_COUNT`, which wins over the repository's own configuration).
+    A `post-merge` hook of your own therefore does not run for these merges
+    either. See "Security model" for what that does and does not cover.
 - On success `merged_at` is set and a comment by `BotTheBuilder` records what was
   merged where.
 
@@ -1717,6 +1739,31 @@ Aider harness:
   never returned by any route, and is not given to the harness container.
   Anyone who can reach the board's API can publish a ticket's branch to its
   repository that way, which is what the feature is.
+- **The token and what is in the repository.** The repository the push
+  reads is one a harness container could write to, hooks and configuration
+  included, and code a model wrote runs there. The push helper is therefore
+  built so that nothing in the repository is executed or obeyed while the
+  token is in reach: no git command runs inside it, its hooks are never
+  looked at, its configuration is read only for the one value
+  `remote.origin.url` (as a file), and the credential helper answers for the
+  expected GitHub address alone. What is protected: the token cannot be
+  read by a planted hook, sent to an address a planted setting names, or
+  handed to a host the push is redirected to. What is not: the content of
+  the pushed branch is whatever the harness left on it, and the token is in
+  the helper container's environment, where anyone with access to Docker on
+  the machine can read it while the push runs.
+- **The helpers without a network** (merge, diff, creating a repository)
+  hold no secret and reach nothing but the one repository (the diff
+  read-only). Hooks and the file-system monitor are switched off in the merge
+  and the diff all the same, so that approving a ticket does not run a
+  planted `post-merge`. Still obeyed there, because git has no single switch
+  for them: clean/smudge filters and merge drivers that the repository's
+  configuration defines, which the merge into a checked-out base branch can
+  run. Such a program would run in the helper container, without network,
+  without credentials, as the harness's user, with write access to that one
+  repository only: nothing the code that planted it did not already have.
+  The helper that creates a repository works in a folder that did not exist
+  before, so there is nothing planted for it to meet.
 - **The board key.** Every route under `/api` except `/api/agent/...` and
   `/api/unlock` is answered only with the board key (the middleware in
   `createApp`; `resolveBoardKey`): `BOARD_KEY`, else a 192-bit random value
@@ -1790,8 +1837,14 @@ Aider harness:
   container against code the model wrote.
 - **Repository write access.** Because `/repo` is writable, code running in
   the harness container could in principle alter the repository beyond adding
-  branches, including its git hooks. The harness script itself only clones
-  from it and pushes ticket branches.
+  branches, including its git hooks and its configuration. The harness
+  script itself only clones from it and pushes ticket branches. BotTheBuilder's
+  own helpers do not run such hooks (above), but nothing protects your own
+  use of the folder: a hook planted in `.git/hooks` runs when you commit,
+  merge or check out there yourself, with your rights. This is the price of
+  letting an agent write to a repository you also work in; a model that is
+  merely wrong does not do it, one that was talked into it by what it read
+  could.
 
 Known limits, accepted for a local tool:
 

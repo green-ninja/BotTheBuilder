@@ -688,7 +688,10 @@ project in the pane "This Project", and store a **GitHub token** in the pane
   personal access token with "Contents" and "Pull requests" set to read and
   write and "Issues" to read is enough. It is stored unencrypted in the
   tool's database like the API keys, is never shown again, and is handed only
-  to the short-lived container that pushes; the agent never gets it.
+  to the short-lived container that pushes; the agent never gets it. That
+  container runs no hook of the repository and follows none of its git
+  settings, so nothing the agent's code left in the repository can pick the
+  token up or send the push elsewhere.
 - **What leaves your machine:** the ticket's branch (to your own repository),
   and the ticket's title, description and acceptance criteria as the pull
   request's text. Only the ticket's own `botthebuilder/` branch is ever

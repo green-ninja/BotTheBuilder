@@ -52,6 +52,17 @@ export function containerName(slot) {
 }
 
 /**
+ * The first line of every helper script that works in a project's repository.
+ * A harness container has that repository mounted read-write and runs
+ * commands a model wrote, so a hook or a setting may have been planted in it.
+ * This switches off, for every git command of the script, the hooks of the
+ * repository and the file-system monitor it can name (the two ways a
+ * repository's configuration starts a program during the commands the helpers
+ * use). Settings given this way win over the repository's own.
+ */
+const NO_HOOKS = 'export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false';
+
+/**
  * What the one-off container runs to create a repository. The name arrives in
  * the environment variable REPO_NAME and is never part of the script text.
  * `mkdir` without -p fails if anything with that name exists, so an existing
@@ -84,6 +95,7 @@ git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit 
  * merged for another reason. In every failure nothing is left changed.
  */
 export const MERGE_SCRIPT = `
+${NO_HOOKS}
 cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
 base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
@@ -129,6 +141,7 @@ echo "RESULT: merged $branch into $base"
  * tab-separated), the line "PATCH:" and the patch, cut off after a fixed size.
  */
 export const DIFF_SCRIPT = `
+${NO_HOOKS}
 cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
 base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
@@ -147,9 +160,23 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/head
  * provided that remote is a repository on GitHub (GITHUB_URL, normally
  * https://github.com; ssh and https forms of the address are both
  * recognised, and the push always goes over https). TICKET_ID, WORK_BASE and
- * GITHUB_TOKEN arrive in the environment. The token is handed to git by a
- * credential helper at the moment git asks, so it is never part of a command
- * line, a URL or the repository's configuration.
+ * GITHUB_TOKEN arrive in the environment.
+ *
+ * This is the one helper that holds a secret and has a network, and the
+ * repository it reads may hold anything the code a model wrote put there. So
+ * no git command is ever run inside that repository, where git would apply
+ * its configuration (a \`url.<x>.insteadOf\` that sends the push elsewhere)
+ * and run its hooks (a \`pre-push\` that reads the environment):
+ *   - the address of \`origin\` is read from the configuration file as a file;
+ *   - the branches are asked for the way a remote's are (\`git ls-remote\`,
+ *     that is \`git upload-pack\`, which is made to serve repositories nobody
+ *     trusts and runs nothing they configure);
+ *   - the push is made from an empty repository of the helper's own in /tmp
+ *     that borrows the project's objects (\`alternates\`), with hooks off,
+ *     and the script works in a folder of its own there from the start;
+ *   - the token is handed to git by a credential helper that is defined on
+ *     the command line and answers for the expected host only, so it is never
+ *     part of a command line, a URL or a file, and no other host is given it.
  *
  * With TICKET_ID empty nothing is pushed: it only says which repository the
  * remote is. The last line printed is "RESULT: remote <owner>/<name>",
@@ -158,12 +185,16 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/head
  * such remote, or no base branch; 5: the push was refused.
  */
 export const PUSH_SCRIPT = `
-cd "\${REPO_DIR:-/repo}"
+${NO_HOOKS}
+repo="\${REPO_DIR:-/repo}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
 git config --global --add safe.directory '*'
 host="\${GITHUB_URL:-https://github.com}"
 host="\${host%/}"
 name="\${host#*://}"
-url=$(git remote get-url origin 2>/dev/null || true)
+url=$(git config --no-includes --file "$repo/.git/config" --get remote.origin.url 2>/dev/null || true)
 if [ -z "$url" ]; then echo "The repository has no remote named origin, so there is nowhere to push to."; exit 3; fi
 case "$url" in
   "$host"/*) path="\${url#"$host"/}" ;;
@@ -179,16 +210,22 @@ case "$path" in
   *) echo "The remote origin of the repository does not name a repository on $name."; exit 3 ;;
 esac
 if [ -z "$TICKET_ID" ]; then echo "RESULT: remote $path"; exit 0; fi
-base="\${WORK_BASE:-$(git symbolic-ref --quiet --short HEAD || true)}"
+if ! refs=$(git ls-remote --symref "$repo" HEAD 'refs/heads/*'); then echo "The branches of the repository could not be read (see above)."; exit 3; fi
+base="\${WORK_BASE:-$(printf '%s\\n' "$refs" | awk -F'\\t' '$2 == "HEAD" && index($1, "ref: refs/heads/") == 1 { print substr($1, 17); exit }')}"
 if [ -z "$base" ]; then echo "The repository is not on a branch, and no base branch is set in the harness settings."; exit 3; fi
-branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
-if [ -z "$branch" ]; then echo "RESULT: nothing $path"; exit 0; fi
-if ! git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f' \
+found=$(printf '%s\\n' "$refs" | awk -F'\\t' -v id="$TICKET_ID" 'index($2, "refs/heads/botthebuilder/") == 1 { name = substr($2, 12); if (name == "botthebuilder/" id || index(name, "botthebuilder/" id "-") == 1) print $1 " " name }' | head -n 1)
+if [ -z "$found" ]; then echo "RESULT: nothing $path"; exit 0; fi
+commit="\${found%% *}"
+branch="\${found#* }"
+git init --quiet --bare "$work/push.git"
+printf '%s\\n' "$repo/.git/objects" > "$work/push.git/objects/info/alternates"
+git --git-dir="$work/push.git" update-ref "refs/heads/$branch" "$commit"
+if ! git --git-dir="$work/push.git" -c credential.helper= -c "credential.$host.helper=!f() { test \\"\\$1\\" = get && echo username=x-access-token && echo \\"password=\\$GITHUB_TOKEN\\"; }; f" \
      push --quiet "$host/$path.git" "refs/heads/$branch:refs/heads/$branch" 2>&1; then
   echo "The branch $branch could not be pushed to $name/$path (see above)."
   exit 5
 fi
-echo "RESULT: pushed $branch $base $(git rev-parse "refs/heads/$branch") $path"
+echo "RESULT: pushed $branch $base $commit $path"
 `;
 const HARNESS_SCRIPT = join(import.meta.dirname, 'harness.py');
 

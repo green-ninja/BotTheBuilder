@@ -3460,6 +3460,23 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   run = merge(r.repo, 7, '');
   assert.equal(run.status, 3);
   assert.match(run.stdout, /not on a branch/);
+
+  // 11. Hooks that code in a harness container planted in the repository are not run by the merge, wherever they lie.
+  for (const checkedOut of ['main', 'wip']) {
+    r = makeRepo();
+    if (checkedOut === 'wip') r.git('checkout', '--quiet', '-b', 'wip');
+    const elsewhere = join(r.repo, '.git', 'planted');
+    mkdirSync(elsewhere);
+    for (const dir of [join(r.repo, '.git', 'hooks'), elsewhere]) {
+      for (const hook of ['pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-merge', 'post-commit', 'reference-transaction', 'post-checkout']) {
+        writeFileSync(join(dir, hook), `#!/bin/sh\necho "${hook}" >> "${join(r.repo, 'hooks-ran')}"\n`, { mode: 0o755 });
+      }
+    }
+    if (checkedOut === 'wip') r.git('config', 'core.hooksPath', elsewhere);
+    run = merge(r.repo, 7, 'main');
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual([lastLine(run), r.has('hooks-ran')], ['RESULT: merged botthebuilder/7-feature into main', false], `no hook ran (on ${checkedOut})`);
+  }
 });
 
 // --- Changes of a ticket (the diff) -------------------------------------------------
@@ -3794,10 +3811,106 @@ test('the push script publishes a ticket branch to the remote the repository nam
   git('checkout', '--quiet', 'main');
   assert.equal(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, 0);
   assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+
+  // The repository may hold anything: a harness container writes to it, and runs what a model wrote. Whatever was
+  // planted there, the push runs none of it and goes nowhere else, so the token cannot be picked up on the way.
+  const evil = join(dir, 'evil.git');
+  execFileSync('git', ['init', '--quiet', '--bare', evil], { env });
+  const leak = join(dir, 'leaked');
+  const steal = `#!/bin/sh\necho "$GITHUB_TOKEN" >> "${leak}"\n`;
+  mkdirSync(join(repo, '.git', 'planted'));
+  for (const hooks of [join(repo, '.git', 'hooks'), join(repo, '.git', 'planted')]) {
+    for (const hook of ['pre-push', 'reference-transaction', 'post-update']) writeFileSync(join(hooks, hook), steal, { mode: 0o755 });
+  }
+  git('checkout', '--quiet', 'botthebuilder/7-add-export');
+  writeFileSync(join(repo, 'export.js'), 'export const toCsv = () => "a;b";\n');
+  git('-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-am', 'another fix');
+  git('-c', 'core.hooksPath=/dev/null', 'checkout', '--quiet', 'main');
+  const plant = (key, value) => {
+    git('config', key, value);
+    return key;
+  };
+  const planted = [
+    plant(`url.file://${evil}.insteadOf`, `${hubUrl}/octo/proj.git`),
+    plant(`url.file://${evil}.pushInsteadOf`, `${hubUrl}/octo/proj.git`),
+    plant('remote.origin.pushurl', `file://${evil}`),
+    plant('core.hooksPath', join(repo, '.git', 'planted')),
+    plant('credential.helper', `!f() { cat >> "${leak}"; echo "$GITHUB_TOKEN" >> "${leak}"; }; f`),
+    plant('core.fsmonitor', `sh -c 'echo "$GITHUB_TOKEN" >> "${leak}"'`),
+    plant('include.path', join(dir, 'included')),
+  ];
+  writeFileSync(join(dir, 'included'), `[remote "origin"]\n\turl = file://${evil}\n`);
+  assert.deepEqual(run({}), { code: 0, out: 'RESULT: remote octo/proj' }, 'the address is read as it is written, not as the repository would have it rewritten');
+  const tip = git('rev-parse', 'botthebuilder/7-add-export');
+  rmSync(leak, { force: true }); // what this test's own git commands set off does not count
+  const hostile = run({ TICKET_ID: '7', GITHUB_TOKEN: 'ghp_secret' });
+  assert.equal(existsSync(leak), false, 'no hook and no command of the repository saw the token');
+  assert.deepEqual([hostile.code, hostile.out], [0, `RESULT: pushed botthebuilder/7-add-export main ${tip} octo/proj`]);
+  assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), tip, 'the branch arrived where it belongs');
+  assert.equal(execFileSync('git', ['--git-dir', evil, 'for-each-ref'], { env, encoding: 'utf8' }), '', 'and nowhere else');
+  assert.equal(existsSync(join(repo, '.git', 'objects', 'info', 'alternates')), false, 'the repository itself is not written to');
+  for (const key of planted) git('config', '--unset-all', key);
+
   rmSync(join(hubDir, 'octo', 'proj.git'), { recursive: true });
   const gone = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
   assert.equal(gone.code, 5);
   assert.match(gone.out, /The branch botthebuilder\/7-add-export could not be pushed to .*octo\/proj \(see above\)\.$/);
+});
+
+test('the push script gives the GitHub token to the host it is meant for, and to no other', { skip: !hasGit ? 'needs git' : false }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-push-http-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  git('branch', 'botthebuilder/7-add-export');
+
+  // Stands in for a git server over HTTP: it notes what it is asked and with which credentials. It asks for
+  // credentials and then refuses the push, or sends git on to another address.
+  const listen = async (answer) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers.authorization ? Buffer.from(req.headers.authorization.replace(/^Basic /, ''), 'base64').toString() : null);
+      answer(req, res);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    return { seen, url: `http://127.0.0.1:${server.address().port}` };
+  };
+  const demand = (req, res) => (req.headers.authorization ? res.writeHead(403).end('no') : res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git"' }).end());
+  const push = async (hubUrl) => {
+    try {
+      const { stdout, stderr } = await promisify(execFile)('sh', ['-euc', PUSH_SCRIPT], { env: { ...env, REPO_DIR: repo, GITHUB_URL: hubUrl, TICKET_ID: '7', WORK_BASE: 'main', GITHUB_TOKEN: 'ghp_secret' } });
+      return { code: 0, out: stdout + stderr };
+    } catch (err) {
+      return { code: err.code, out: err.stdout + err.stderr };
+    }
+  };
+
+  // The host the installation is set up for is given the token when it asks.
+  const hub = await listen(demand);
+  git('remote', 'add', 'origin', `${hub.url}/octo/proj.git`);
+  const refused = await push(hub.url);
+  assert.equal(refused.code, 5, refused.out);
+  assert.deepEqual(hub.seen, [null, 'x-access-token:ghp_secret'], 'asked without, then with the token');
+  assert.ok(!refused.out.includes('ghp_secret'), 'what git printed does not carry the token');
+
+  // A host the push is sent on to is not: the helper that knows the token answers for one address only.
+  const other = await listen(demand);
+  const forwarding = await listen((req, res) => res.writeHead(302, { Location: `${other.url}${req.url}` }).end());
+  git('remote', 'set-url', 'origin', `${forwarding.url}/octo/proj.git`);
+  const sentOn = await push(forwarding.url);
+  assert.equal(sentOn.code, 5, sentOn.out);
+  assert.ok(other.seen.length > 0, 'git did follow to the other host');
+  assert.deepEqual(other.seen.filter(Boolean), [], 'which was asked for credentials and got none');
+  assert.deepEqual(forwarding.seen.filter(Boolean), []);
 });
 
 test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
