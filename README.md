@@ -257,7 +257,7 @@ also run on GitHub for every push and pull request.
 | [docs/TECHNICAL.md](docs/TECHNICAL.md) | Developers | Architecture, data model, workflow, security, deployment |
 | [docs/CODEMAP.md](docs/CODEMAP.md) | Developers and agents | What every file does and where each rule is enforced |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Developers and agents | Documentation rules, code style, commands, layout |
-| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Everyone | One entry per completed ticket |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Everyone | One entry per completed ticket, under the version that carried it |
 
 The API has an interactive reference at <http://127.0.0.1:8000/docs> and an
 OpenAPI document at <http://127.0.0.1:8000/openapi.json>

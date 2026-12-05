@@ -25,8 +25,17 @@ Documentation is part of every change. A ticket with stale docs has failed.
    `<!-- codemap:end -->` markers. Never edit between them; the script
    overwrites that part.
 4. Keep docs accurate and concise. Describe what exists, not plans.
-5. Add one entry to `docs/CHANGELOG.md` per completed ticket: date, ticket id
-   and title, what changed, files touched. Newest first.
+5. Add one entry to `docs/CHANGELOG.md` per completed ticket, newest first.
+   An entry is a heading `### <date> · <title>` (with the ticket number
+   before the title, as `#12`, if the change came through the board, and
+   nothing in its place if the owner asked for it directly), then the
+   owner's request in their own words if there is one, what changed, and the
+   files touched. Entries stand under a heading `## <version>`: the version
+   the change raised `package.json` to. An entry that does not raise the
+   version goes under `## Not yet in a version` at the top of the file, and
+   that heading is given the number when the version is next raised. Do not
+   write "(no ticket id)" or that a change was requested directly: the first
+   lines of the changelog say so once.
 6. When submitting a ticket for review, report the doc files you changed in
    `docs_files`. If none needed to change, set `docs_updated` to `false` and
    give the reason.

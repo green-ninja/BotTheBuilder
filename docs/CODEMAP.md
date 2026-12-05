@@ -64,7 +64,7 @@ change.
 | `docs/TECHNICAL.md` | Developers | Architecture, data model, workflow, concurrency, security, deployment, decisions |
 | `docs/CODEMAP.md` | Developers and agents | This file |
 | `docs/CONVENTIONS.md` | Developers and agents | Documentation rules, code style, commands, layout |
-| `docs/CHANGELOG.md` | Everyone | One entry per completed ticket |
+| `docs/CHANGELOG.md` | Everyone | One entry per completed ticket, under the version that carried it |
 
 ## Request flow
 
