@@ -194,7 +194,9 @@ answer to the board key. The reason is that you are not the only one who can
 reach the server: the agent's containers can too, and an agent that could
 call those routes could approve its own work.
 
-- If `BOARD_KEY` is set, that value is the key.
+- If `BOARD_KEY` is set, that value is the key. It may contain any
+  characters (a base64 value that ends in `=`, for example); the link in the
+  log carries it encoded.
 - If it is not set, the app generates a key on first run, stores it in the
   database and prints it in the startup log on every start, with a link:
 

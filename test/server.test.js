@@ -22,7 +22,7 @@ import { readyProblems } from '../public/ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from '../public/shortcuts.js';
 import { SIDEBAR, draggedLayout, keyedLayout, nameHue, projectEntries, projectInitials, storedLayout } from '../public/sidebar.js';
 import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
-import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
+import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, cookieValue, createApp, unlockLink, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const TOKEN = 'test-token';
@@ -218,6 +218,52 @@ test('the human\'s side of the API is locked with a board key, so that an agent 
   const open = await start(t);
   assert.equal((await open.human('GET', '/api/items')).status, 200);
   assert.deepEqual((await open.human('POST', '/api/unlock', { key: 'anything' })).data, { locked: false });
+});
+
+test('a board key of any characters unlocks a browser and keeps it unlocked: "=", "+", "/", a space, ";"', async (t) => {
+  // Only the first "=" of a cookie separates its name from its value.
+  assert.equal(cookieValue('a=1; btb_key=abc+/=; z=2', 'btb_key'), 'abc+/=');
+  assert.equal(cookieValue('btb_key=a=b=c==', 'btb_key'), 'a=b=c==');
+  assert.equal(cookieValue('x_btb_key=1;btb_key = v ; btb_key=second', 'btb_key'), 'v');
+  assert.equal(cookieValue('btb_key', 'btb_key'), undefined);
+  assert.equal(cookieValue(undefined, 'btb_key'), undefined);
+  // The link in the log carries the key so that it arrives as it is.
+  assert.equal(unlockLink(8000, 'abc+/='), 'http://127.0.0.1:8000/?key=abc%2B%2F%3D');
+  assert.equal(unlockLink(8000, '5d0e77'), 'http://127.0.0.1:8000/?key=5d0e77');
+
+  for (const key of ['abc+/=', 'a=b=c==', 'two words', 'semi;colon', 'both; of = them', 'q?k=v&x#y%20']) {
+    const { call } = await lockedBoard(t, key);
+    // Typed into the board.
+    const typed = await call('POST', '/api/unlock', { body: { key } });
+    assert.deepEqual([typed.status, typed.data], [200, { locked: false }], key);
+    const cookie = typed.headers.get('set-cookie');
+    assert.match(cookie, /^btb_key=[0-9a-f]{64}; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Strict$/, `${key}: nothing of the key is in the cookie, so nothing in it can break the cookie`);
+    // Through the link, as the server prints it.
+    const link = await call('GET', new URL(unlockLink(8000, key)).pathname + new URL(unlockLink(8000, key)).search);
+    assert.deepEqual([link.status, link.headers.get('location'), link.headers.get('set-cookie')], [302, '/', cookie], key);
+    // And it stays unlocked: the cookie the browser sends back opens the board, next to other cookies.
+    const sent = cookie.split(';')[0];
+    for (const header of [sent, `theme=dark; ${sent}`, `${sent}; other=a=b`]) assert.equal((await call('GET', '/api/items', { headers: { Cookie: header } })).status, 200, `${key}: ${header}`);
+    assert.equal((await call('POST', '/api/items', { body: { title: 'Mine' }, headers: { Cookie: sent } })).status, 201, key);
+    // Scripts: the key in a header, whole.
+    assert.equal((await call('GET', '/api/items', { headers: { 'X-Board-Key': key } })).status, 200, key);
+    assert.equal((await call('GET', '/api/items', { headers: { Authorization: `Bearer ${key}` } })).status, 200, key);
+    assert.equal((await call('GET', '/api/items', { headers: { Authorization: `Bearer ${key}x` } })).status, 401, key);
+    assert.equal((await call('GET', '/api/items', { headers: { Authorization: `Bearer ${key.split(' ')[0].slice(0, -1)}` } })).status, 401, `${key}: a part of the key is not the key`);
+  }
+
+  // A cookie that holds such a key itself, as earlier versions set it, used to be cut off at the "=": now it is read whole.
+  for (const key of ['abc+/=', 'a=b=c==']) {
+    const { call } = await lockedBoard(t, key);
+    const old = await call('GET', '/api/items', { headers: { Cookie: `theme=dark; btb_key=${key}` } });
+    assert.equal(old.status, 200, key);
+    assert.match(old.headers.get('set-cookie'), /^btb_key=[0-9a-f]{64}; /, 'and replaced by the new one');
+    assert.equal((await call('GET', '/api/items', { headers: { Cookie: `btb_key=${key.split('=')[0]}` } })).status, 401, 'what the old parsing made of it is not the key');
+  }
+
+  // The agent token is read whole in the same way.
+  const { agent } = await start(t);
+  assert.equal((await agent('GET', '/next')).status, 204);
 });
 
 test('only the board\'s own page may change anything through the human\'s side of the API, with or without the lock', async (t) => {

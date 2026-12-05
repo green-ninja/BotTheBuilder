@@ -159,6 +159,33 @@ function sha256(text) {
   return createHash('sha256').update(text).digest();
 }
 
+/**
+ * The value of the cookie `name` in a Cookie header, or undefined. Only the
+ * first "=" of a pair separates name and value: a value may contain more of
+ * them (base64 ends in "=").
+ */
+export function cookieValue(header, name) {
+  for (const pair of String(header ?? '').split(';')) {
+    const at = pair.indexOf('=');
+    if (at > 0 && pair.slice(0, at).trim() === name) return pair.slice(at + 1).trim();
+  }
+  return undefined;
+}
+
+/** What follows "Bearer " in an Authorization header, whole (a key may contain a space), or undefined. */
+function bearerOf(req) {
+  return /^bearer (.+)$/i.exec(req.get('authorization') ?? '')?.[1];
+}
+
+/**
+ * The link that unlocks a browser, as printed when the server starts. The key
+ * is encoded: in an address "+" would be read as a space, and "&", "#" or
+ * "=" would cut the key short.
+ */
+export function unlockLink(port, key) {
+  return `http://127.0.0.1:${port}/?key=${encodeURIComponent(key)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Request helpers and validation
 // ---------------------------------------------------------------------------
@@ -2159,11 +2186,11 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   // Compared as hashes, so that the comparison takes the same time whatever was presented.
   const matches = (value, expected) => typeof value === 'string' && value !== '' && expected !== null && timingSafeEqual(sha256(value), expected);
   const isKey = (value) => matches(value, expectedKey);
-  const cookieValue = boardKey ? createHmac('sha256', boardKey).update(COOKIE_LABEL).digest('hex') : null;
-  const expectedCookie = cookieValue ? sha256(cookieValue) : null;
+  const unlocked = boardKey ? createHmac('sha256', boardKey).update(COOKIE_LABEL).digest('hex') : null;
+  const expectedCookie = unlocked ? sha256(unlocked) : null;
   const isCookie = (value) => matches(value, expectedCookie);
   // A year: the human unlocks a browser once.
-  const keyCookie = () => `${BOARD_COOKIE}=${cookieValue}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+  const keyCookie = () => `${BOARD_COOKIE}=${unlocked}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
   const forAgent = (req) => req.path.startsWith('/agent/') || req.path === '/agent'; // paths as seen under /api
   app.disable('x-powered-by');
 
@@ -2248,14 +2275,10 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   // Everything under /api that is not the agent's needs the key: as the cookie the board has, or in a header for scripts.
   app.use('/api', (req, res, next) => {
     if (expectedKey === null || forAgent(req)) return next();
-    const cookie = (req.get('cookie') ?? '')
-      .split(';')
-      .map((part) => part.trim().split('='))
-      .find(([name]) => name === BOARD_COOKIE)?.[1];
-    const [scheme, bearer] = (req.get('authorization') ?? '').split(' ');
+    const cookie = cookieValue(req.get('cookie'), BOARD_COOKIE);
     // Earlier versions put the key itself into the cookie. A browser that was unlocked then stays unlocked, and is given the new cookie.
     if (!isCookie(cookie) && isKey(cookie)) res.set('Set-Cookie', keyCookie());
-    if (isCookie(cookie) || isKey(cookie) || isKey(req.get('x-board-key')) || (scheme?.toLowerCase() === 'bearer' && isKey(bearer))) return next();
+    if (isCookie(cookie) || isKey(cookie) || isKey(req.get('x-board-key')) || isKey(bearerOf(req))) return next();
     throw Object.assign(new HttpError(401, 'This board is locked. Open the link that the server printed when it started (see "docker compose logs botthebuilder"), or send the board key in the header X-Board-Key.'), { locked: true });
   });
 
@@ -2756,8 +2779,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   // --- Agent endpoints (bearer token) -----------------------------------------
 
   app.use('/api/agent', (req, res, next) => {
-    const [scheme, presented] = (req.get('authorization') ?? '').split(' ');
-    if (scheme?.toLowerCase() !== 'bearer' || !presented || !timingSafeEqual(sha256(presented), expectedToken)) {
+    const presented = bearerOf(req);
+    if (!presented || !timingSafeEqual(sha256(presented), expectedToken)) {
       res.set('WWW-Authenticate', 'Bearer');
       throw new HttpError(401, 'Missing or invalid agent token. Send "Authorization: Bearer <AGENT_TOKEN>".');
     }
@@ -3116,7 +3139,7 @@ if (import.meta.main) {
     else {
       // Printed on every start, like the agent token: the log is where the human finds it again.
       console.log(`Board key (${board.source === 'env' ? 'from BOARD_KEY' : 'stored in the database'}): ${board.key}`);
-      console.log(`Open the board with this link once per browser: http://127.0.0.1:${port}/?key=${board.key}`);
+      console.log(`Open the board with this link once per browser: ${unlockLink(port, board.key)}`);
     }
   });
 

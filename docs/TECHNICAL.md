@@ -1759,7 +1759,10 @@ Aider harness:
   under the key, so that reading the cookie gives away no key that works in
   a header; a cookie that still holds the key itself, as earlier
   versions set it, is accepted and replaced by the new one in the same answer.
-  All of them are compared in constant time. A
+  All of them are compared in constant time. A key may contain any
+  characters: a cookie is split at its first `=` only (`cookieValue`),
+  a bearer token is everything after `Bearer `, and the link in the log
+  carries the key percent-encoded (`unlockLink`). A
   request without it gets 401 with `locked: true`, which makes the board ask
   for the key. Static files, `/healthz`, `/docs` and `/openapi.json` need no
   key; they hold nothing secret. The key is never sent to the launcher or
