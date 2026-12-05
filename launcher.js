@@ -85,6 +85,22 @@ if [ -z "\${WORK_BASE:-}" ]; then
 fi`.trim();
 
 /**
+ * How the merge and diff scripts find the branch of a ticket: by its number
+ * (botthebuilder/<id> or botthebuilder/<id>-...), so that no branch name
+ * comes from outside. The rest of the name is the title the ticket had when
+ * the work began. If the repository has two such branches (left by a version
+ * that named the branch anew when the title changed, or made by hand), the
+ * scripts do not pick one: which holds the work cannot be told, and the
+ * wrong one would be merged, shown or published. They refuse and name both.
+ * PUSH_SCRIPT and checkout_ticket_branch in harness.py do the same.
+ */
+const TWO_BRANCHES = 'so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.';
+const FIND_BRANCH = `
+branch=$(git for-each-ref --format='%(refname:lstrip=2)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*")
+if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
+if [ "$(printf '%s\\n' "$branch" | awk 'END { print NR }')" -gt 1 ]; then echo "Ticket #$TICKET_ID has more than one branch in the repository ($(printf '%s\\n' "$branch" | paste -s -d ' ' -)), ${TWO_BRANCHES}"; exit 3; fi`.trim();
+
+/**
  * What the one-off container runs to create a repository. The name arrives in
  * the environment variable REPO_NAME and is never part of the script text.
  * `mkdir` without -p fails if anything with that name exists, so an existing
@@ -104,7 +120,7 @@ git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit 
  * What the one-off container runs to deliver a ticket: it merges the ticket's
  * branch into the base branch of the repository mounted at /repo. TICKET_ID
  * and WORK_BASE arrive in the environment. The ticket's branch is found by its
- * number (botthebuilder/<id> or botthebuilder/<id>-...), so no branch name comes from outside.
+ * number (FIND_BRANCH), so no branch name comes from outside.
  *
  * The base branch is WORK_BASE, else the branch checked out, but never a
  * ticket's branch that happens to be checked out (FIND_BASE).
@@ -116,7 +132,8 @@ git -c user.name="BotTheBuilder" -c user.email="botthebuilder@localhost" commit 
  *
  * Exit codes: 0 = merged or nothing to merge; 6 = the branch conflicts with
  * the base branch (the last line names the files); 3 and 5 = it could not be
- * merged for another reason. In every failure nothing is left changed.
+ * merged for another reason (3 also: the ticket has two branches). In every
+ * failure nothing is left changed.
  */
 export const MERGE_SCRIPT = `
 ${NO_HOOKS}
@@ -124,8 +141,7 @@ cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
 ${FIND_BASE}
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
-branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
-if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
+${FIND_BRANCH}
 name=$(git config user.name || echo "BotTheBuilder")
 email=$(git config user.email || echo "botthebuilder@localhost")
 if git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$base"; then
@@ -169,8 +185,7 @@ cd "\${REPO_DIR:-/repo}"
 git config --global --add safe.directory '*'
 ${FIND_BASE}
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
-branch=$(git for-each-ref --format='%(refname:short)' "refs/heads/botthebuilder/$TICKET_ID" "refs/heads/botthebuilder/$TICKET_ID-*" | head -n 1)
-if [ -z "$branch" ]; then echo "RESULT: nothing"; exit 0; fi
+${FIND_BRANCH}
 echo "RESULT: diff $branch against $base"
 git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "refs/heads/$base...refs/heads/$branch"
 echo "PATCH:"
@@ -204,8 +219,9 @@ git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/head
  * remote is. The last line printed is "RESULT: remote <owner>/<name>",
  * "RESULT: nothing <owner>/<name>" (the ticket has no branch) or "RESULT:
  * pushed <branch> <base> <commit> <owner>/<name>". Exit code 3: there is no
- * such remote, or no base branch; 5: the push was refused. The base branch
- * is found by the rule of FIND_BASE, from what the repository answers.
+ * such remote, no base branch, or two branches of the ticket; 5: the push
+ * was refused. The base branch and the ticket's branch are found by the
+ * rules of FIND_BASE and FIND_BRANCH, from what the repository answers.
  */
 export const PUSH_SCRIPT = `
 ${NO_HOOKS}
@@ -244,8 +260,9 @@ if [ -z "\${WORK_BASE:-}" ]; then
     else echo "${NO_BASE}"; exit 3; fi ;;
   esac
 fi
-found=$(printf '%s\\n' "$refs" | awk -F'\\t' -v id="$TICKET_ID" 'index($2, "refs/heads/botthebuilder/") == 1 { name = substr($2, 12); if (name == "botthebuilder/" id || index(name, "botthebuilder/" id "-") == 1) print $1 " " name }' | head -n 1)
+found=$(printf '%s\\n' "$refs" | awk -F'\\t' -v id="$TICKET_ID" 'index($2, "refs/heads/botthebuilder/") == 1 { name = substr($2, 12); if (name == "botthebuilder/" id || index(name, "botthebuilder/" id "-") == 1) print $1 " " name }')
 if [ -z "$found" ]; then echo "RESULT: nothing $path"; exit 0; fi
+if [ "$(printf '%s\\n' "$found" | awk 'END { print NR }')" -gt 1 ]; then echo "Ticket #$TICKET_ID has more than one branch in the repository ($(printf '%s\\n' "$found" | cut -d ' ' -f 2 | paste -s -d ' ' -)), ${TWO_BRANCHES}"; exit 3; fi
 commit="\${found%% *}"
 branch="\${found#* }"
 git init --quiet --bare "$work/push.git"

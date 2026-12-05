@@ -3503,6 +3503,22 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   assert.match(run.stdout, /has a ticket's branch checked out, and has neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
   assert.deepEqual([r.git('rev-parse', 'trunk'), r.git('branch', '--list', 'botthebuilder/7-feature').trim()], [trunk, '* botthebuilder/7-feature'], 'nothing was changed');
   assert.equal(lastLine(merge(r.repo, 7, 'trunk')), 'RESULT: merged botthebuilder/7-feature into trunk', 'with the base branch set, that is the one');
+
+  // 13. Two branches for one ticket (an older version started a second one when the ticket was renamed): it does not
+  // pick one, since the wrong one would be recorded as the ticket's delivered work.
+  r = makeRepo();
+  r.git('branch', 'botthebuilder/7-a-new-title', 'main');
+  const twoBefore = r.git('for-each-ref', '--format=%(refname) %(objectname)');
+  run = merge(r.repo);
+  assert.equal(run.status, 3);
+  assert.equal(lastLine(run), 'Ticket #7 has more than one branch in the repository (botthebuilder/7-a-new-title botthebuilder/7-feature), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.');
+  assert.equal(r.git('for-each-ref', '--format=%(refname) %(objectname)'), twoBefore, 'nothing was changed');
+  r.git('branch', '-D', 'botthebuilder/7-a-new-title');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into main');
+  // The plain name without a title counts as a branch of the ticket too.
+  r = makeRepo();
+  r.git('branch', 'botthebuilder/7', 'main');
+  assert.match(lastLine(merge(r.repo)), /^Ticket #7 has more than one branch in the repository \(botthebuilder\/7 botthebuilder\/7-feature\)/);
 });
 
 // --- Changes of a ticket (the diff) -------------------------------------------------
@@ -3837,6 +3853,13 @@ test('the push script publishes a ticket branch to the remote the repository nam
   git('checkout', '--quiet', 'main');
   assert.equal(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, 0);
   assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+  // Two branches for one ticket: neither is published.
+  git('branch', 'botthebuilder/7-renamed', 'main');
+  const two = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
+  assert.deepEqual(two, { code: 3, out: 'Ticket #7 has more than one branch in the repository (botthebuilder/7-add-export botthebuilder/7-renamed), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.' });
+  assert.deepEqual(remote('for-each-ref', '--format=%(refname)'), 'refs/heads/botthebuilder/7-add-export');
+  git('branch', '-D', 'botthebuilder/7-renamed');
+
   // With a ticket's branch checked out and no base branch set, the base named for the pull request is main, never that branch.
   git('checkout', '--quiet', 'botthebuilder/7-add-export');
   assert.match(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).out, /^RESULT: pushed botthebuilder\/7-add-export main [0-9a-f]+ octo\/proj$/);
@@ -4088,6 +4111,12 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   assert.equal(noBase.status, 3);
   assert.match(noBase.stdout, /neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
   assert.match(diff(7, 'trunk').stdout, /^RESULT: diff botthebuilder\/7-feature against trunk\n/);
+
+  // Two branches for one ticket: it says so instead of showing the changes of one of them.
+  git('branch', 'botthebuilder/7-renamed', 'trunk');
+  const two = diff(7, 'trunk');
+  assert.equal(two.status, 3);
+  assert.equal(two.stdout.trim(), 'Ticket #7 has more than one branch in the repository (botthebuilder/7-feature botthebuilder/7-renamed), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.');
 });
 
 test('harness settings are edited in the board, keys are write-only, and they reach the launcher', async (t) => {
@@ -5490,6 +5519,46 @@ test('harness.py never takes a ticket\'s branch as the base branch, even while t
   run = await runHarness({ HARNESS_BASE_BRANCH: 'trunk' });
   assert.equal(run.code, 0, run.stdout);
   assert.equal(git('rev-list', '--count', `trunk..botthebuilder/${fourth}-fourth`), '1');
+});
+
+test('harness.py keeps a ticket on the branch it began on when the ticket is renamed', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Polish', kind: 'code', prompt: 'Polish.' }] });
+  const { git, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const ticketBranches = () => git('for-each-ref', '--format=%(refname:short)', 'refs/heads/botthebuilder').split('\n');
+
+  const id = await itemIn('To Do', { title: 'Add export' });
+  const branch = `botthebuilder/${id}-add-export`;
+  assert.equal((await runHarness()).code, 0);
+  assert.deepEqual(ticketBranches(), [branch]);
+
+  // The human gives the ticket a better title while it is under way. The next step goes on where the first left off.
+  assert.equal((await human('PATCH', `/api/items/${id}`, { title: 'Export the board as CSV' })).status, 200);
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(ticketBranches(), [branch], 'no second branch under the new title');
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '2', 'the second step built on the first');
+  let ticket = await item(id);
+  assert.equal(ticket.status, 'Review');
+  assert.match(ticket.comments.at(-2).body, new RegExp(`Committed to \`${branch}\``));
+  assert.match(ticket.comments.at(-1).body, new RegExp(`Branch: \`${branch}\` [\\s\\S]*- stub: work on ticket ${id}\n- stub: work on ticket ${id}\n`), 'the summary names the branch that holds the work, all of it');
+
+  // The same after a rejection, with yet another title.
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Also the archive.' });
+  await human('PATCH', `/api/items/${id}`, { title: 'CSV export, archive included' });
+  assert.equal((await runHarness()).code, 0);
+  assert.deepEqual([ticketBranches(), git('rev-list', '--count', `main..${branch}`)], [[branch], '3']);
+
+  // Two branches for the ticket (as an older version left them): it does not choose, and says so on the ticket.
+  git('branch', `botthebuilder/${id}-csv-export-archive-included`, 'main');
+  run = await runHarness();
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(id);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`The harness stopped on this ticket at step 2/2 "Polish": Ticket #${id} has more than one branch in the repository \\(${branch} botthebuilder/${id}-csv-export-archive-included\\), so it is not clear which one holds its work\\. Delete the ones that do not \\(git branch -D <name>\\), then try again\\.`));
+  git('branch', '-D', `botthebuilder/${id}-csv-export-archive-included`);
+  assert.equal((await runHarness()).code, 0);
+  assert.equal((await item(id)).status, 'Review');
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.

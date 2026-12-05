@@ -906,7 +906,9 @@ most eight.
   the harness button of the toolbar) to start each one by hand.
 - **Work in progress never touches your files.** Aider works in a private
   copy of the repository. While a ticket is being worked on and reviewed, its
-  changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository,
+  changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository
+  (the title the ticket had when the work began: renaming it later does not
+  move the work to another branch),
   based on the branch you had checked out when the harness started (or the
   base branch from the settings). A ticket's own branch is never taken as
   that base: if you have one checked out to try it, the base is `main`, or

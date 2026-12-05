@@ -313,18 +313,41 @@ def prepare_clone():
 
 
 def branch_name(item):
+    """The name a ticket's branch is given when its work begins: the ticket's number and its title of that moment."""
     slug = re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")[:40].strip("-")
     return "botthebuilder/%d-%s" % (item["id"], slug) if slug else "botthebuilder/%d" % item["id"]
 
 
-def checkout_ticket_branch(branch):
-    """Continues the ticket's branch if an earlier round pushed it, else starts it from the base branch."""
+def ticket_branches(item_id):
+    """The branches the mounted repository has for a ticket (after a fetch): botthebuilder/<id> and botthebuilder/<id>-..."""
+    prefix = "refs/remotes/origin/"
+    listed = git("for-each-ref", "--format=%(refname)", "%sbotthebuilder/%d" % (prefix, item_id), "%sbotthebuilder/%d-*" % (prefix, item_id))
+    return [name[len(prefix):] for name in listed.splitlines() if name.startswith(prefix)]
+
+
+def checkout_ticket_branch(item):
+    """Continues the ticket's branch if an earlier step or round pushed one, else starts it from the base branch.
+
+    Returns (the branch, whether it was there already). The branch is found by
+    the ticket's number, not worked out from its title: the name holds the
+    title the ticket had when the work began, and the human may have changed
+    the title since. A name worked out anew would start a second branch from
+    the base branch and leave the work so far behind on the first. Two
+    branches for one ticket are not chosen between (the same rule as
+    FIND_BRANCH in launcher.js).
+    """
     git("fetch", "--quiet", "--prune", "origin")
     git("reset", "--quiet", "--hard")
     git("clean", "-fdq")
-    existing = git("rev-parse", "--verify", "--quiet", "origin/" + branch, check=False) != ""
-    git("checkout", "--quiet", "-B", branch, "origin/" + (branch if existing else BASE_BRANCH))
-    return existing
+    found = ticket_branches(item["id"])
+    if len(found) > 1:
+        raise TicketFailed(
+            "Ticket #%d has more than one branch in the repository (%s), so it is not clear which one holds its work. "
+            "Delete the ones that do not (git branch -D <name>), then try again." % (item["id"], " ".join(found))
+        )
+    branch = found[0] if found else branch_name(item)
+    git("checkout", "--quiet", "-B", branch, "origin/" + (branch if found else BASE_BRANCH))
+    return branch, bool(found)
 
 
 def push_branch(branch):
@@ -1809,14 +1832,13 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     item_id = item["id"]
     step = steps[index]
     label = 'step %d/%d "%s"' % (index + 1, len(steps), step["name"])
-    branch = branch_name(item)
     # A step may be "not satisfied" if that leads somewhere: back to an earlier step, unless the human switched
     # send-backs off, or on to a later one.
     target = send_back_target(steps, index)
     may_send_back = target >= 0 and (target > index or max_returns > 0)
     output = ""
     try:
-        checkout_ticket_branch(branch)
+        branch, _ = checkout_ticket_branch(item)
         start = git("rev-parse", "HEAD")
         log("ticket #%d: %s, %s (branch %s)" % (item_id, item["title"], label, branch))
 
@@ -1943,8 +1965,7 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
 def submit_for_review(item, steps):
     """After the last step: hands the ticket to the human with a summary and the docs checklist."""
     item_id = item["id"]
-    branch = branch_name(item)
-    existing = checkout_ticket_branch(branch)
+    branch, existing = checkout_ticket_branch(item)
     base = "origin/" + BASE_BRANCH
     commits = git("log", "--format=- %s", "%s..HEAD" % base) if existing else ""
     changed = [path for path in git("diff", "--name-only", "%s...HEAD" % base).splitlines() if path] if existing else []

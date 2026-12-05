@@ -1280,7 +1280,10 @@ the ticket delivers it.
   with the fixed `MERGE_SCRIPT`:
   - The branch is found by ticket number (`botthebuilder/<id>` or `botthebuilder/<id>-*`), so no
     branch name comes from the caller, and nothing but a ticket branch can be
-    merged. No such branch means there is nothing to deliver.
+    merged. No such branch means there is nothing to deliver. Two such
+    branches are a refusal that names both (`FIND_BRANCH`, exit code 3; the
+    diff and the push refuse in the same words): which one holds the work
+    cannot be told, and the wrong one would be recorded as delivered.
   - The base branch is the one given (`base_branch` from the settings), else
     the branch checked out in the repository. A ticket's own branch
     (`botthebuilder/...`) is never taken that way: with one checked out and
@@ -1498,9 +1501,15 @@ comments.
 
 Per step:
 
-- Branch `botthebuilder/<id>-<slug of the title>`. If that branch already exists in the
-  repository (an earlier step or an earlier, rejected round) it is continued;
-  otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
+- Branch `botthebuilder/<id>-<slug of the title>`. The harness first looks
+  for a branch the repository already has for the ticket, by its number
+  (`ticket_branches`: `botthebuilder/<id>` or `botthebuilder/<id>-*`), and
+  continues on it (an earlier step or an earlier, rejected round pushed it);
+  the name is worked out from the title only when there is none. So the
+  branch keeps the title the ticket had when its work began, and renaming a
+  ticket under way does not start a second branch and leave the work behind
+  on the first. Two branches for one ticket fail the step with a comment
+  that names them. A new branch starts from the base branch (`HARNESS_BASE_BRANCH`, default the
   branch checked out in the repository at harness start; if that is a
   ticket's branch, `main`, else `master`, else a configuration problem: see
   "Delivery").

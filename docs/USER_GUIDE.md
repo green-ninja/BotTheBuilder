@@ -850,7 +850,8 @@ imported twice.
 While Aider works on a ticket, and while the ticket waits for you in Review,
 your project folder does not change. The work is kept on a git branch in your
 repository, named after the ticket, for example `botthebuilder/7-add-csv-export`. The
-summary on the card names it.
+summary on the card names it. The branch keeps the name it was given when
+the work began, also if you change the ticket's title later.
 
 **When you approve the ticket (move it to Done), the work is delivered:** the
 branch is merged into your main branch and the new and changed files appear
@@ -1428,6 +1429,8 @@ Add a comment that explains why.
 | Aider stops at once with an authentication error | The API key is missing or wrong. Open **Settings**, add the key again under the right name in the pane "Models", then press **Start**. |
 | Tickets sit in To Do and nothing happens | Read the yellow line under the toolbar; it names the reason. Most often the harness is "Not set up" (the yellow line says what is missing), **Start automatically** is switched off (click the harness button to see), or it was stopped and waits for **Start**. |
 | Harness stopped because it "could not push" | You have the ticket's branch checked out. Switch to another branch and press **Start**. |
+| A message says a ticket "has more than one branch" | The repository holds two branches whose names start with that ticket's number (`botthebuilder/7-...`), usually left by an older version when a ticket was renamed while it was worked on. Look at both (`git log main..<name>`), delete the one that does not hold the work (`git branch -D <name>`), then approve the ticket again, or press **Resume** if it is on hold. |
+| A message says to "set the base branch in Settings" | You have a ticket's branch checked out, and your repository has neither a `main` nor a `master` branch that could be taken as its main branch. Enter the name of your main branch as **Base branch** in **Settings**. |
 | I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge Now** on its Work tab. |
 | A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: press **Send Back** when the board asks whether to send the ticket back to the agent. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
