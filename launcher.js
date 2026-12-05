@@ -27,8 +27,10 @@
 //     `origin`, if that is on GitHub, with a token the caller supplies; and
 //     asking which GitHub repository that remote is. No other branch, no
 //     other remote, and the repository is mounted read-only for it too.
-// Image, user, network, privileges and the command that is run come from this
-// process's own configuration (the host's .env), never from a caller.
+// Image, user, network, privileges, the command that is run and how much of
+// the machine a harness container may use (processes, memory, processors)
+// come from this process's own configuration (the host's .env), never from a
+// caller.
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
 import { hostname } from 'node:os';
@@ -45,6 +47,11 @@ const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const NEW_REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_MAX_SLOTS = 8; // how many harness containers may exist at a time unless the host says otherwise
 const MAX_SLOTS_LIMIT = 16;
+// How many processes and threads a harness container may have at a time. Far more than a build or a test run needs,
+// and few enough that code which keeps starting processes (a fork bomb, by mistake or not) stops there instead of
+// taking the machine down with it.
+const HARNESS_PIDS_LIMIT = 4096;
+const MIN_MEMORY_BYTES = 6 * 1024 * 1024; // the least Docker accepts as a memory limit
 
 /** The name of the harness container in a slot. The first keeps the plain name; the others are numbered from 2. */
 export function containerName(slot) {
@@ -304,6 +311,11 @@ export function readConfig(env = process.env) {
     // The most harness containers that may run side by side. How many of them
     // are used is the board's setting; this is the ceiling it cannot exceed.
     maxSlots: Math.min(Math.max(Number.parseInt(env.HARNESS_MAX_PARALLEL, 10) || DEFAULT_MAX_SLOTS, 1), MAX_SLOTS_LIMIT),
+    // Optional limits for each harness container, as written in .env ("4g", "2"). They are checked when a
+    // container is made (memoryLimit, cpuLimit), so that a mistake refuses the start with a message the board
+    // shows, instead of ending this process before it can say anything.
+    memory: (env.HARNESS_MEMORY ?? '').trim(),
+    cpus: (env.HARNESS_CPUS ?? '').trim(),
     forwarded: forwardedEnv(env),
   };
 }
@@ -315,6 +327,8 @@ const LAUNCHER_ONLY = new Set([
   'HARNESS_NETWORK',
   'HARNESS_USER',
   'HARNESS_MAX_PARALLEL',
+  'HARNESS_MEMORY',
+  'HARNESS_CPUS',
   'HARNESS_GITHUB_URL',
   'HARNESS_FORWARD_ENV',
   'HARNESS_HELPER_IMAGE',
@@ -377,8 +391,35 @@ export function cacheVolume(repoName) {
   return `botthebuilder-cache-${String(repoName || 'pinned').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64)}`;
 }
 
+/**
+ * HARNESS_MEMORY as Docker wants it: a number of bytes, or null if no limit
+ * is set. Written like `docker run --memory`: a number with k, m or g behind
+ * it ("512m", "4g", "1.5g"), or plain bytes.
+ */
+export function memoryLimit(text) {
+  if (!text) return null;
+  const match = /^(\d+(?:\.\d+)?)([kmg]?)b?$/i.exec(text);
+  const bytes = match ? Math.round(Number(match[1]) * 1024 ** ' kmg'.indexOf(match[2].toLowerCase() || ' ')) : Number.NaN;
+  if (!(bytes >= MIN_MEMORY_BYTES) || !Number.isSafeInteger(bytes)) {
+    throw new Refused(`HARNESS_MEMORY in .env is "${text.slice(0, 40)}", which is not a memory limit. Write a size such as 4g or 512m (at least 6m), or leave it empty for no limit.`);
+  }
+  return bytes;
+}
+
+/** HARNESS_CPUS as Docker wants it: billionths of a processor, or null if no limit is set. Written like `docker run --cpus`: "2", "1.5". */
+export function cpuLimit(text) {
+  if (!text) return null;
+  const cpus = /^\d+(\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
+  if (!(cpus >= 0.01 && cpus <= 1024)) {
+    throw new Refused(`HARNESS_CPUS in .env is "${text.slice(0, 40)}", which is not a number of processors. Write a number such as 2 or 1.5, or leave it empty for no limit.`);
+  }
+  return Math.round(cpus * 1e9);
+}
+
 /** The harness container: the only kind of container this launcher can create for a caller's work. */
 export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = null }) {
+  const memory = memoryLimit(config.memory);
+  const cpus = cpuLimit(config.cpus);
   // The ticket the container is started for, so that it can be told from the others later.
   const ticket = /^[1-9]\d{0,14}$/.test(env.HARNESS_TICKET ?? '') ? env.HARNESS_TICKET : null;
   // And the pipeline step, when it is started for one of several that run side by side on that ticket.
@@ -408,6 +449,11 @@ export function harnessSpec(config, { agentToken, repoPath, env = {}, cache = nu
       Privileged: false,
       CapDrop: ['ALL'],
       SecurityOpt: ['no-new-privileges:true'],
+      // What runs here is written by a model and by the project's own scripts. It may not use up the machine.
+      PidsLimit: HARNESS_PIDS_LIMIT,
+      // Swap set to the same amount means none on top: the limit is what it says.
+      ...(memory ? { Memory: memory, MemorySwap: memory } : {}),
+      ...(cpus ? { NanoCpus: cpus } : {}),
     },
   };
 }
@@ -996,6 +1042,12 @@ if (import.meta.main) {
   const server = http.createServer(launcher.handle).listen(port, host, () => {
     console.log(`harness launcher listening on http://${host}:${port} (docker: ${socketPath})`);
     console.log(`harness: image ${config.image}, at most ${config.maxSlots} at a time, network ${config.network}, projects folder mounted at ${config.projectsMount}${config.repo ? `, pinned repository ${config.repo}` : ''}`);
+    try {
+      console.log(`harness limits: ${HARNESS_PIDS_LIMIT} processes, memory ${memoryLimit(config.memory) === null ? 'not limited' : config.memory}, processors ${cpuLimit(config.cpus) === null ? 'not limited' : config.cpus}`);
+    } catch (err) {
+      // Said here as well, because this is where somebody who just edited .env looks. Every start is refused with the same words.
+      console.error(`No harness container will be started: ${err.message}`);
+    }
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {

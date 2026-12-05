@@ -1114,6 +1114,17 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
   repository, at `/repo`), network `agent-net`, all capabilities dropped,
   `no-new-privileges`, not privileged, no restart policy, an init process so
   that stop is prompt.
+- Limits: every harness container gets `PidsLimit` 4096 (`HARNESS_PIDS_LIMIT`),
+  far above what a build needs and low enough to stop a fork bomb. Memory
+  and processors are limited only if the host says so: `HARNESS_MEMORY`
+  (`memoryLimit`: a size as `docker run --memory` takes it, at least 6m;
+  sets `Memory`, and `MemorySwap` to the same value, so no swap comes on
+  top) and `HARNESS_CPUS` (`cpuLimit`: a number of processors; sets
+  `NanoCpus`). They are per container. Both are settings of the launcher
+  only: not forwarded to the harness, and refused from a caller. A value
+  that is not a limit refuses every start (HTTP 400, which the board shows
+  as the reason nothing starts) and is printed in the launcher's log at
+  startup; the launcher itself keeps running.
 - What a caller may choose, and nothing more:
   - The repository, by name. The projects folder (`HARNESS_PROJECTS_DIR` on
     the host) is mounted read-only into the launcher at `/projects`.
@@ -1894,6 +1905,12 @@ Aider harness:
   anyone who can reach it replace or remove them, but never returns them.
   They are handed to the harness container as environment variables, where
   code running in that container can read them.
+- **What the harness can use up.** A harness container may have at most
+  4096 processes. Its memory and processors are limited only if
+  `HARNESS_MEMORY` and `HARNESS_CPUS` are set in `.env`; without them, code
+  running there can use as much of both as Docker itself has. Disk is not
+  limited: the container writes to its own filesystem, to the repository
+  and, if switched on, to the download cache.
 - **What the harness can reach.** The `botthebuilder-harness` container has no Docker
   socket, no capabilities and no published ports. It has read-write access to
   the selected repository (it must push branches into it), the model
@@ -1981,7 +1998,8 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   unless `.env` names another image. If that local image is missing, the
   launcher does not try to pull it (it exists on no registry): the start fails
   with a message that says to build it.
-- Its environment is `.env` (optional) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
+- Its environment is `.env` (optional, and where `HARNESS_MEMORY` and
+  `HARNESS_CPUS` come from) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
   `HARNESS_NETWORK`, `BOTTHEBUILDER_URL`, `AGENT_NAME` and `PORT=8001`. The image's
   healthcheck works for it unchanged, because it calls `/healthz` on `PORT`.
 - The `botthebuilder-harness` container is created through the Docker API, not by

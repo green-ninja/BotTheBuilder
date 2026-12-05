@@ -20,7 +20,7 @@ import { addStep, arrowPath, arrows, automaticBack, canShare, findStep, fromColu
 import { readyProblems } from '../public/ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from '../public/shortcuts.js';
 import { SIDEBAR, draggedLayout, keyedLayout, nameHue, projectEntries, projectInitials, storedLayout } from '../public/sidebar.js';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, cpuLimit, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, memoryLimit, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, createApp, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -2977,6 +2977,39 @@ test('the harness image is built locally with Node.js added, and a missing local
   assert.equal(status.state, 'idle');
   assert.match(status.detail, /The harness image botthebuilder-harness:local has not been built yet\. Run "docker compose up -d --build"/);
   assert.deepEqual(daemon.pulls, [], 'nothing was looked for on a registry');
+});
+
+test('a harness container cannot use up the machine: a limit on processes always, on memory and processors if the host sets them', async (t) => {
+  const daemon = await fakeDocker(t);
+  // Unless the host says otherwise: a generous limit on processes, which stops a fork bomb and nothing else.
+  const plain = readConfig(LAUNCHER_ENV);
+  assert.deepEqual([plain.memory, plain.cpus], ['', '']);
+  const unlimited = harnessSpec(plain, { agentToken: 'tok', repoPath: '/repo/on/host' }).HostConfig;
+  assert.deepEqual([unlimited.PidsLimit, unlimited.Memory, unlimited.MemorySwap, unlimited.NanoCpus], [4096, undefined, undefined, undefined]);
+
+  // HARNESS_MEMORY and HARNESS_CPUS in .env, written as for "docker run".
+  const config = readConfig({ ...LAUNCHER_ENV, HARNESS_MEMORY: ' 4g ', HARNESS_CPUS: '1.5' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '' });
+  await launcher.start({ agentToken: 'tok' });
+  await settled(launcher);
+  const limited = daemon.created[0].HostConfig;
+  assert.deepEqual([limited.PidsLimit, limited.Memory, limited.MemorySwap, limited.NanoCpus], [4096, 4 * 1024 ** 3, 4 * 1024 ** 3, 1_500_000_000], 'no swap on top of the memory limit');
+  assert.ok(!daemon.created[0].Env.some((entry) => /^HARNESS_(MEMORY|CPUS)=/.test(entry)), 'the limits are the launcher\'s business, not the harness script\'s');
+  assert.deepEqual([memoryLimit(''), memoryLimit('512m'), memoryLimit('512MB'), memoryLimit('1.5g'), memoryLimit('2097152k'), memoryLimit('8388608')], [null, 512 * 1024 ** 2, 512 * 1024 ** 2, 1.5 * 1024 ** 3, 2 * 1024 ** 3, 8388608]);
+  assert.deepEqual([cpuLimit(''), cpuLimit('2'), cpuLimit('0.5')], [null, 2_000_000_000, 500_000_000]);
+
+  // Only the host sets them: a caller cannot, and they are not handed on to the harness.
+  assert.throws(() => callerEnv({ HARNESS_MEMORY: '64g' }), Refused);
+  assert.throws(() => callerEnv({ HARNESS_CPUS: '64' }), Refused);
+  assert.deepEqual(forwardedEnv({ HARNESS_MEMORY: '4g', HARNESS_CPUS: '2' }), {});
+
+  // A value that is no limit is not passed over: no container is started, and the reason is one the board shows.
+  for (const memory of ['lots', '4 g', '-1g', '4gg', '1t', '100', '0', '1e3m']) assert.throws(() => memoryLimit(memory), (err) => err instanceof Refused && /HARNESS_MEMORY in \.env is ".*", which is not a memory limit/.test(err.message), memory);
+  for (const cpus of ['two', '-1', '0', '1,5', '2 cores', '5000']) assert.throws(() => cpuLimit(cpus), (err) => err instanceof Refused && /HARNESS_CPUS in \.env is ".*", which is not a number of processors/.test(err.message), cpus);
+  const before = daemon.created.length;
+  const mistaken = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ ...LAUNCHER_ENV, HARNESS_MEMORY: 'plenty' }), script: () => '' });
+  await assert.rejects(() => mistaken.start({ agentToken: 'tok', slot: 1 }), (err) => err instanceof Refused && /HARNESS_MEMORY in \.env is "plenty"/.test(err.message));
+  assert.equal(daemon.created.length, before);
 });
 
 test('launcher helpers: forwarded environment, tar header and log frames', () => {

@@ -1000,6 +1000,8 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed |
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
+| `HARNESS_MEMORY` | not set (no limit) | The most memory one harness container may use, written as for `docker run`: `4g`, `512m`. A step that needs more is ended by the system, and fails. With several containers side by side, each may use this much |
+| `HARNESS_CPUS` | not set (no limit) | The most processors one harness container may use: `2`, `1.5` |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
 | `HARNESS_BOARD_WAIT_SECONDS` | `300` | How long a harness container keeps asking a board that does not answer (it is being restarted) before it gives up and the step is tried again later |
@@ -1041,6 +1043,11 @@ The harness containers are created by the launcher, not by Compose, so
 `docker compose down` does not remove them. Press **Stop** first, or remove
 them with `docker rm -f botthebuilder-harness` (and `botthebuilder-harness-2`
 and so on, if you let several tickets be worked on at a time).
+
+A harness container may have at most 4096 processes at a time, so that code
+which keeps starting processes cannot take the machine down. Memory and
+processors are not limited unless you set `HARNESS_MEMORY` and `HARNESS_CPUS`
+in `.env`.
 
 The harness container gets read-write access to the chosen repository (to
 deliver branches) and your model credentials, and the ticket text and

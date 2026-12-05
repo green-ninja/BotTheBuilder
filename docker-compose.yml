@@ -77,6 +77,8 @@ services:
       - botthebuilder
     # Everything in .env reaches the launcher, which forwards the Aider and
     # provider settings (AIDER_*, HARNESS_*, *_API_KEY, ...) to the harness.
+    # Its own settings come from there too, such as the limits of a harness
+    # container (HARNESS_MEMORY, HARNESS_CPUS).
     env_file:
       - path: .env
         required: false
