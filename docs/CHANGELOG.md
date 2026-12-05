@@ -3,6 +3,38 @@
 One entry per completed ticket, newest first. Each entry has the date, the
 ticket id and title, what changed, and the files touched.
 
+## 2026-12-05 · (no ticket id) The harness log refreshes by itself
+
+Requested directly by the human, so there is no ticket id: "I want Harness
+Log to refresh automatically every 1.5 seconds".
+
+What changed:
+
+- The sheet behind **Log** in the toolbar asks for the live log of the
+  harness again every 1.5 seconds for as long as it is open (and the page is
+  looked at), one request at a time. Its Refresh button is gone there; the
+  line above the log says that it refreshes by itself.
+- New text does not disturb the reader: the log follows its end only if it
+  was at its end, stays where the human has scrolled to otherwise, and is
+  not refreshed while text in it is selected, so that it can be copied.
+- The list that chooses whose log is shown (with several tickets under way)
+  is only drawn anew when it has changed, so it does not close under the
+  pointer.
+- Closing the sheet in any way stops the asking. The stored log of an
+  earlier run (from "Harness Runs" of a ticket) does not change and is not
+  refreshed; it keeps its Refresh button.
+
+How it was checked: a test of the wiring, three more checks in the
+click-through check (the log is asked for again without a click, and no
+more after the sheet is closed), and in a headless Chromium on the copy of
+the server with made-up tickets: new text every 1.5 seconds, the place kept
+when scrolled up, no refresh while text is selected, and no request after
+Escape.
+
+Files: `public/app.js`, `scripts/ui-smoke.mjs`, `test/server.test.js`,
+`README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`, `docs/CODEMAP.md`,
+`docs/CHANGELOG.md`.
+
 ## 2026-12-05 · (no ticket id) The look and behaviour of a macOS app: toolbar, inspector, sheets, menus and shortcuts (1.38.0)
 
 Requested directly by the human, so there is no ticket id: "Now I want us to

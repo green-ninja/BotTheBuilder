@@ -917,7 +917,7 @@ gear at the foot of the left panel.
 | **Stop** | Stops the harness. A ticket it was working on stays In Progress and is continued at the next Start. |
 | **Pipeline** (or the key **P**) | Opens the pipeline editor: the steps every ticket goes through. |
 | **Settings** (the gear, or the comma key) | Opens Settings: model, API keys and the optional fields above. |
-| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. With several tickets under way, a list at the top chooses whose. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness Runs" on its Work tab. |
+| **Log** | Shows what the current or most recent harness and Aider printed, most recent at the bottom, including the model writing its answer as it goes. It refreshes by itself every 1.5 seconds while it is open, so you can watch the work go on. It stays at its end as new lines come; scroll up to read something and it stays where you are, and while you have text in it selected (to copy it) it is not refreshed at all. With several tickets under way, a list at the top chooses whose. It covers one step: when the next harness starts, the log starts over. The logs of earlier steps are kept with their ticket: open the ticket and look under "Harness Runs" on its Work tab. |
 
 Whenever tickets are waiting in To Do but will not be picked up by
 themselves, a yellow line under the toolbar says why and what to do: the

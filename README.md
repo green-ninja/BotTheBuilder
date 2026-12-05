@@ -319,7 +319,8 @@ pane to show what was found.
   server the harness tells Aider not to, so the temperature and other
   sampling settings you configured for the model on the server apply.
 - Local models can be slow and may think at length: a single pipeline step
-  can take several minutes. The **Log** shows the model writing as it goes.
+  can take several minutes. The **Log** shows the model writing as it goes,
+  and refreshes by itself every 1.5 seconds while it is open.
 
 `localhost` in the address means your computer; BotTheBuilder translates it for the
 containers. On Docker Desktop (macOS, Windows) this works with a server that

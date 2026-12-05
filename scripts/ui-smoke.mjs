@@ -20,9 +20,10 @@ const { openDb } = await import(join(ROOT, 'db.js'));
 const { createApp, createHarnessControl } = await import(join(ROOT, 'server.js'));
 
 const db = openDb(':memory:');
+let logCalls = 0; // how often the log of the harness was asked for; each answer says so
 const launcher = {
   status: async () => ({ state: 'idle', exit_code: null, default_repo: '', env_names: [], agent: 'aider', projects_dir: '/projects', repos: ['alpha', 'webGame'], max_slots: 1 }),
-  start: async () => launcher.status(), stop: async () => launcher.status(), logs: async () => '', repos: async () => ({ projects_dir: '/projects', repos: ['alpha', 'webGame'], default_repo: '' }),
+  start: async () => launcher.status(), stop: async () => launcher.status(), logs: async () => `line ${++logCalls}`, repos: async () => ({ projects_dir: '/projects', repos: ['alpha', 'webGame'], default_repo: '' }),
 };
 const harness = createHarnessControl({ db, token: 'tok', launcher });
 const app = createApp({ db, token: 'tok', harness });
@@ -328,6 +329,19 @@ await click($$('#card-menu button').at(-1));
 await click($('#alert-confirm'));
 await wait(400);
 same('Delete in the alert deletes the ticket', $$('.card').map((c) => c.dataset.id), [String(created.id)]);
+
+// --- the log of the harness follows by itself
+await click($('#harness-logs'));
+await wait(300);
+const firstLog = $('#logs-text').textContent;
+check('the Log button opens the live log, which needs no Refresh button', $('#logs-dialog').hasAttribute('open') && /^line \d+$/.test(firstLog) && $('#logs-refresh').hidden && /Refreshes by itself every 1\.5 seconds/.test($('#logs-status').textContent), `${firstLog} | ${$('#logs-status').textContent}`);
+await wait(3400);
+const laterLog = $('#logs-text').textContent;
+check('and it is refreshed by itself about every 1.5 seconds', Number(laterLog.slice(5)) >= Number(firstLog.slice(5)) + 2, `${firstLog} -> ${laterLog}`);
+await click($('#logs-close'));
+const askedFor = logCalls;
+await wait(1900);
+same('closing the sheet stops that', logCalls, askedFor);
 
 // --- Settings: panes, and one Save for all of them
 await press(',');

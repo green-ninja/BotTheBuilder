@@ -2115,6 +2115,21 @@ test('the search field and the filters in index.html are exactly the fields the 
   assert.match(filterTokens({ ...DEFAULT_FILTERS, updatedFrom: '2026-12-01' })[0], /^Updated from .*2026/, 'without a formatter the day is written as the system writes dates');
 });
 
+test('the live log of the harness refreshes by itself every 1.5 seconds while its sheet is open', () => {
+  const script = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(script, /const LOG_REFRESH_MS = 1500;/);
+  // A timer asks again for as long as the sheet is open on the live log and the page is looked at; one request at a time.
+  assert.match(script, /logTimer = setInterval\(\(\) => \{\n\s*if \(!\$\('#logs-dialog'\)\.open \|\| logSource !== null\) return stopLogRefresh\(\);\n\s*if \(!document\.hidden\) showHarnessLog\(\{ auto: true \}\);[^]*?\}, LOG_REFRESH_MS\);/);
+  assert.match(script, /if \(auto && \(logLoading \|\| logSource !== null \|\| !dialog\.open\)\) return;/);
+  // However the sheet is closed, the asking stops; a stored log of an earlier run is not asked for again.
+  assert.match(script, /\$\('#logs-dialog'\)\.addEventListener\('close', stopLogRefresh\);/);
+  assert.match(script, /logSource = \{ itemId, run \};\n\s*stopLogRefresh\(\);/);
+  // New text does not take away what the human reads or has marked: the log only follows its end if it was there.
+  assert.match(script, /if \(!follow \|\| atEnd\) log\.scrollTop = log\.scrollHeight;/);
+  assert.match(script, /const marked = auto && selectingInLog\(\);/);
+  assert.match(script, /if \(!marked\) showLogText\(/);
+});
+
 test('menus and popovers open where there is room for them', () => {
   const viewport = { width: 1000, height: 700 };
   const menu = { width: 200, height: 300 };

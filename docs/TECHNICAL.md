@@ -924,6 +924,15 @@ step. Its look follows Apple's Human Interface Guidelines for macOS 26.
   (`shortcutFor`) from what `app.js` tells it about the page, and which
   ticket an arrow key leads to (`nextCard`); both are tested. The list under
   "?" is rendered from the same table (`SHORTCUTS`).
+- **The live log.** While the sheet of the harness log is open on the live
+  log, a timer in `app.js` asks for it again every `LOG_REFRESH_MS` (1.5
+  seconds) through `showHarnessLog({ auto: true })`: `GET /api/harness` for
+  what is running, then `GET /api/harness/logs?tail=500`. There is no
+  stream; the log is short and the server is on this computer. A tick is
+  skipped while the last request is still under way or the page is hidden,
+  and the timer ends with the `close` event of the sheet. `showLogText`
+  keeps the reader's place, and nothing is replaced while text in the log
+  is selected.
 - **How it is checked.** `scripts/ui-smoke.mjs` runs `app.js` on a simulated
   page (jsdom) against the real server and clicks and types through the panel
   at the left, the pipeline editor, the board, its menus and popovers, the
