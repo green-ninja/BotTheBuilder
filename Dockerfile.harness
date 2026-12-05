@@ -7,7 +7,12 @@
 # Node.js is copied from the official Node image, the same version BotTheBuilder
 # itself runs on. Both images are Debian 12, which is why the binary runs
 # here. pytest is the one thing downloaded at build time, from PyPI.
-ARG AIDER_IMAGE=paulgauthier/aider-full:latest
+#
+# The Aider image is named by version, not as "latest": harness.py reads what
+# Aider prints and writes (its chat history file, its "Tokens:" lines), so a
+# rebuild must not bring another Aider than the one that was tested. To move
+# to a newer one, set HARNESS_BASE_IMAGE in .env (see .env.example).
+ARG AIDER_IMAGE=paulgauthier/aider-full:v0.86.2
 FROM node:26.13.1-slim AS node
 
 FROM ${AIDER_IMAGE}

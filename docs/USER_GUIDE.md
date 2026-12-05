@@ -451,7 +451,7 @@ The other fields are optional. The table says in which pane each one is:
 | Field | Use it to |
 | --- | --- |
 | Coding tool (General) | Choose what does the work of a step. **Aider** is built in and works with every model. **Claude Code** works more on its own (it reads files, runs your tests and tries again) but has to be added to the tool first and needs an Anthropic API key; whoever set the tool up can do that (README, "Coding tools"). A single step can use a different tool, see "The pipeline". |
-| Time limit per step (General) | Stop the coding tool if one pipeline step takes longer than this many minutes. |
+| Time limit per step (General) | Stop a pipeline step, with everything it started, if it takes longer than this many minutes. The limit is for the whole step, also when the step asks the model several times (as it does for a long ticket). |
 | Delivery of approved work, GitHub token, Send failed checks back to the agent (GitHub) | Review and merge on GitHub instead of on your machine. See "Reviewing on GitHub instead" below. |
 | Keep a download cache per project (General) | Make test steps faster: packages your project installs (with `npm ci`, `pip install` and the like) are downloaded once and kept, instead of once per step. |
 | The pane Long Tickets | When the conversation on a ticket is summarised for the model, and how a large change is read. See "Long tickets" below. |
@@ -459,7 +459,7 @@ The other fields are optional. The table says in which pane each one is:
 | Send a message to, and the events under it (Notifications) | Be told when a ticket needs you. See "Being told when you are needed" below. |
 | The pane Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
 | Tickets worked on at the same time (General) | Let the harness work on several tickets side by side. 1, the default, means one ticket after the other. See "Several tickets at the same time" below. |
-| Base branch (General) | Start ticket branches from a particular branch. Empty means the branch you have checked out. |
+| Base branch (General) | Start ticket branches from a particular branch. Empty means the branch you have checked out; while that is a ticket's own branch, `main` (or `master`) is used instead. |
 | Read-only context files (General) | Give Aider files to read but not change on every ticket, such as your conventions. |
 | Extra Aider arguments (General) | Pass further options to Aider, for example to run your tests after each change. |
 | Images attached to tickets (General) | Decide whether the model is shown the images you attach. "Show to models that can see" shows them if the model accepts images, which the line below the group tells you. "Always show to the model" is for a local server that does not report it. "Never show to the model" keeps them away from the model. |
@@ -868,7 +868,8 @@ imported twice.
 While Aider works on a ticket, and while the ticket waits for you in Review,
 your project folder does not change. The work is kept on a git branch in your
 repository, named after the ticket, for example `botthebuilder/7-add-csv-export`. The
-summary on the card names it.
+summary on the card names it. The branch keeps the name it was given when
+the work began, also if you change the ticket's title later.
 
 **When you approve the ticket (move it to Done), the work is delivered:** the
 branch is merged into your main branch and the new and changed files appear
@@ -884,7 +885,12 @@ git checkout botthebuilder/7-add-csv-export
 ```
 
 Switch back to your main branch (`git checkout main`) before approving, so
-that the files arrive in the folder you are looking at.
+that the files arrive in the folder you are looking at. If you approve while
+the ticket's branch is still checked out, the work is merged into `main` all
+the same (or into `master`, if your repository has no `main`), and new
+tickets keep starting from there: a ticket's branch is never mistaken for
+your main branch. If your main branch has another name and you have set no
+**Base branch** in Settings, you are told to set one.
 
 A ticket is only moved to Done if its work could be delivered. If it could
 not, the card stays in Review and a red message says why:
@@ -977,14 +983,18 @@ The text on the harness button tells you where things stand:
 
 A step fails when the coding tool fails or takes too long, the model gets
 stuck repeating the same lines or writes without end, a report step ends
-without an answer, or the first code step finishes without changing anything.
-The harness then:
+without an answer, or the first code step finishes and the ticket's branch
+holds no change at all. The harness then:
 
 - leaves the ticket In Progress, at the step that failed,
 - adds a comment to the ticket that says what happened, with the last output,
 - puts the ticket **on hold**: the card gets an "on hold" badge and the
   yellow line names it,
 - and goes on with the other tickets.
+
+The same happens if the harness itself runs into an error it did not expect:
+the comment then says so and names the error, and the log of the run (under
+"Harness Runs" on the ticket's Work tab) has the details.
 
 Open the ticket and read the comment. Then either fix the cause, or add a
 comment with guidance, and press **Resume**: the step that failed is tried
@@ -1004,6 +1014,12 @@ the model provider had trouble" in the pane "Notifications" of Settings (2
 unless you change it; 0 switches it off). Press **Start** if you do not want to
 wait. When the tries are used up, the ticket is put on hold like any other
 failed one.
+
+You can update or restart BotTheBuilder while the harness is at work. A step
+that is running goes on, and when it has something to tell the board it waits
+for the board to be back (up to five minutes) and then carries on. If the
+board stays away longer, the step is tried again later by itself, like after
+trouble at the model provider; work it had already handed over is kept.
 
 The harness stops altogether, until you press **Start**, in three cases: you
 pressed **Stop**; the setup is wrong (the harness button says "Stopped with
@@ -1469,6 +1485,8 @@ copies. The README says where they are and how to go back to a copy
 | Aider stops at once with an authentication error | The API key is missing or wrong. Open **Settings**, add the key again under the right name in the pane "Models", then press **Start**. |
 | Tickets sit in To Do and nothing happens | Read the yellow line under the toolbar; it names the reason. Most often the harness is "Not set up" (the yellow line says what is missing), **Start automatically** is switched off (click the harness button to see), or it was stopped and waits for **Start**. |
 | Harness stopped because it "could not push" | You have the ticket's branch checked out. Switch to another branch and press **Start**. |
+| A message says a ticket "has more than one branch" | The repository holds two branches whose names start with that ticket's number (`botthebuilder/7-...`), usually left by an older version when a ticket was renamed while it was worked on. Look at both (`git log main..<name>`), delete the one that does not hold the work (`git branch -D <name>`), then approve the ticket again, or press **Resume** if it is on hold. |
+| A message says to "set the base branch in Settings" | You have a ticket's branch checked out, and your repository has neither a `main` nor a `master` branch that could be taken as its main branch. Enter the name of your main branch as **Base branch** in **Settings**. |
 | I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge Now** on its Work tab. |
 | A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: press **Send Back** when the board asks whether to send the ticket back to the agent. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |

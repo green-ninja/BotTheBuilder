@@ -734,14 +734,18 @@ project in the pane "This Project", and store a **GitHub token** in the pane
   personal access token with "Contents" and "Pull requests" set to read and
   write and "Issues" to read is enough. It is stored unencrypted in the
   tool's database like the API keys, is never shown again, and is handed only
-  to the short-lived container that pushes; the agent never gets it.
+  to the short-lived container that pushes; the agent never gets it. That
+  container runs no hook of the repository and follows none of its git
+  settings, so nothing the agent's code left in the repository can pick the
+  token up or send the push elsewhere.
 - **What leaves your machine:** the ticket's branch (to your own repository),
   and the ticket's title, description and acceptance criteria as the pull
   request's text. Only the ticket's own `botthebuilder/` branch is ever
   pushed, and only to the repository's own `origin`, which must be on
   GitHub.
-- If the push or the pull request fails (no remote, a token without rights),
-  the ticket says why in a comment, and "Open Pull Request" in the ticket
+- If the push or the pull request fails (no remote, a token without rights,
+  a connection that stalls: the push is given up after ten minutes at the
+  latest), the ticket says why in a comment, and "Open Pull Request" in the ticket
   (tab "Work") tries again. That button also publishes a ticket of a project that
   otherwise merges locally.
 - For a GitHub Enterprise server, set `HARNESS_GITHUB_URL` and
@@ -798,7 +802,8 @@ when something goes wrong:
 | A ticket used up its budget | Puts it on hold; see [Cost and budgets](#cost-and-budgets) |
 | The budget for 24 hours is used up | Starts nothing until earlier runs are older than 24 hours |
 | Three runs in a row failed | Stops everything until you press **Start**: that many failures on different tickets mean the setup is wrong (the model, a key), not the tickets |
-| The setup is wrong for certain (no repository, base branch missing, the board cannot be reached) | Stops everything until you press **Start** |
+| The board is restarted while a step runs (an update with `docker compose up -d --build`) | The harness waits for it: for up to five minutes it asks again every few seconds, then carries on as if nothing had happened. Only if the board stays away longer does the run end, and the step is tried again later like after trouble at the model provider |
+| The setup is wrong for certain (no repository, base branch missing, a wrong agent token) | Stops everything until you press **Start** |
 | You pressed **Stop** | Stays stopped until you press **Start** |
 | A step asks you a question | Sets the ticket aside until you answer in a comment |
 
@@ -879,7 +884,13 @@ npm and pytest** added. So `npm test`, `node --test`, `pytest`,
   `.env` to its name.
 - To build on another Aider image, set `HARNESS_BASE_IMAGE` in `.env`. To use
   the plain Aider image without Node.js, set
-  `HARNESS_IMAGE=paulgauthier/aider-full:latest`.
+  `HARNESS_IMAGE=paulgauthier/aider-full:v0.86.2` (a version, not `latest`: see below).
+- The Aider image is a fixed version (`paulgauthier/aider-full:v0.86.2`), so that a rebuild does not
+  change Aider under the harness, which reads what Aider prints and writes.
+  To move to a newer Aider, set `HARNESS_BASE_IMAGE` in `.env` to a newer
+  version tag, run `docker compose up -d --build` and let one ticket run
+  through all its steps; `.env.example` has the details, and how to name the
+  image by digest.
 - A command that cannot be started at all (exit code 126 or 127, "not found")
   does not send the ticket back: the harness stops with an error that says so,
   because repeating the code step would not help.
@@ -950,9 +961,14 @@ most eight.
   the harness button of the toolbar) to start each one by hand.
 - **Work in progress never touches your files.** Aider works in a private
   copy of the repository. While a ticket is being worked on and reviewed, its
-  changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository,
+  changes live on a branch named `botthebuilder/<ticket id>-<title>` in that repository
+  (the title the ticket had when the work began: renaming it later does not
+  move the work to another branch),
   based on the branch you had checked out when the harness started (or the
-  base branch from the settings).
+  base branch from the settings). A ticket's own branch is never taken as
+  that base: if you have one checked out to try it, the base is `main`, or
+  `master` if there is no `main`; with neither, set the base branch in
+  Settings.
 - **Done means delivered.** When you move a ticket to Done, its branch is
   merged into that base branch, and the files appear in the project folder.
   If the merge would overwrite changes you have not committed, or conflicts
@@ -973,7 +989,7 @@ most eight.
 - **A step that fails sets its ticket aside, and the rest goes on.** If a
   step fails (the coding tool fails or times out, the model gets stuck
   repeating itself or writes endlessly, a report step writes no answer, or
-  the first code step changes nothing), the harness comments on the ticket,
+  the first code step leaves the ticket's branch without any change), the harness comments on the ticket,
   leaves it In Progress at that step and puts it **on hold**. It is not tried
   again until you press **Resume** in the ticket, so a broken ticket cannot be
   retried in a loop at your cost; meanwhile the harness works on the other
@@ -1000,7 +1016,7 @@ database and apply to work that starts from then on.
 | Model on that server | Which of the server's models to use; "Automatic" takes the first it reports |
 | Model | The model, for example `sonnet`, when no local LLM server is set. A pipeline step can name its own |
 | Coding tool | What report and code steps are done with: Aider (default), Claude Code, or the agent command of this machine. A pipeline step can name its own; see [Coding tools](#coding-tools) |
-| Time limit per step | Minutes before Aider is stopped in one pipeline step; default 60. A container that is still running after three times this plus ten minutes is stopped from outside, and its ticket put on hold |
+| Time limit per step | Minutes one pipeline step may take before it is stopped, together with everything it started; default 60. It is one limit for the whole step, however often the step calls its coding tool. A container that is still running after three times this plus ten minutes is stopped from outside, and its ticket put on hold |
 | Delivery of approved work | Merge the ticket's branch in the project folder on Done (default), or open a pull request on GitHub when a ticket is ready for review. A project can have its own. See [Pull requests on GitHub](#pull-requests-on-github) |
 | GitHub token | For pull requests and the import of issues. Stored like a key, never shown again |
 | Send failed checks back to the agent | With pull requests: failing checks reject the ticket by themselves. Off by default |
@@ -1013,7 +1029,7 @@ database and apply to work that starts from then on.
 | Send a message to, and the events | An address that is sent a message when a ticket needs you, and which events are worth one. Stored like a key, never shown again |
 | Budgets | Per ticket and per 24 hours, each in US dollars and in tokens; 0 means no limit. See [Cost and budgets](#cost-and-budgets) |
 | Tickets worked on at the same time | How many tickets are under way at once, each in a harness container of its own. Default 1: one after the other. At most `HARNESS_MAX_PARALLEL` (see below) |
-| Base branch | Branch that new ticket branches start from; empty means the branch checked out in the repository |
+| Base branch | Branch that new ticket branches start from and approved work is merged into; empty means the branch checked out in the repository (while that is a ticket's `botthebuilder/` branch: `main`, else `master`) |
 | Read-only context files | Comma-separated files given to Aider as read-only context if they exist; default `docs/CONVENTIONS.md` |
 | Extra Aider arguments | For example `--test-cmd "npm test" --auto-test` |
 | Merge when a ticket is Done | Moving a ticket to Done merges its branch into the base branch, so the files appear in the project folder. On by default |
@@ -1028,7 +1044,7 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_PROJECTS_DIR` | the folder containing the BotTheBuilder folder | The projects folder. The board offers the git repositories directly inside it and the harness can never be pointed anywhere else |
 | `HARNESS_REPO` | not set | Pins one repository by absolute path (it may lie outside the projects folder). Used while no repository is chosen in the board |
 | `HARNESS_IMAGE` | `botthebuilder-harness:local` | Image of the harness container. The default is built by `docker compose` from `Dockerfile.harness`: the Aider image plus Node.js and npm. Any other image needs `python3`, `git` and `aider` on its PATH and is pulled on first use if missing |
-| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:latest` | The Aider image that `botthebuilder-harness:local` is built on. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
+| `HARNESS_BASE_IMAGE` | `paulgauthier/aider-full:v0.86.2` | The Aider image that `botthebuilder-harness:local` is built on: a fixed version, which you change here to move to a newer Aider. Must be Debian-based with a user `appuser`. Takes effect at the next `docker compose up -d --build` |
 | `HARNESS_AIDER_CMD` | `aider` | The command run for each ticket. Change it to wrap Aider or to test the setup without a model |
 | `HARNESS_GITHUB_URL` | `https://github.com` | The web address of your GitHub, if it is a GitHub Enterprise server. Ticket branches are only ever pushed to repositories there |
 | `GITHUB_API_URL` | `https://api.github.com` | The address of its API (for Enterprise: `https://<host>/api/v3`). Read by the board, not the launcher |
@@ -1039,8 +1055,11 @@ is and what it can reach, so they cannot be changed from the board. Run
 | `HARNESS_USER` | the image's user (uid 1000) | `uid:gid` the harness runs as, and the owner of repositories created from the board. On Linux, set it to the owner of the projects folder if that is not uid 1000 |
 | `AGENT_NAME` | `aider` | The name shown on cards the harness has claimed. Letters, digits, dots, underscores and hyphens only; not `human`, `github` or `BotTheBuilder`, which the board keeps for itself |
 | `HARNESS_MAX_PARALLEL` | `8` | The most harness containers that may run side by side (1 to 16). It is only the ceiling: how many tickets are worked on at a time is the board setting above, which starts at 1 |
+| `HARNESS_MEMORY` | not set (no limit) | The most memory one harness container may use, written as for `docker run`: `4g`, `512m`. A step that needs more is ended by the system, and fails. With several containers side by side, each may use this much |
+| `HARNESS_CPUS` | not set (no limit) | The most processors one harness container may use: `2`, `1.5` |
 | `HARNESS_FORWARD_ENV` | | Comma-separated names of further variables in `.env` to pass to Aider |
 | `HARNESS_MAX_OUTPUT_CHARS` | `600000` | A step whose output grows beyond this many characters is stopped as a runaway; `0` removes the limit |
+| `HARNESS_BOARD_WAIT_SECONDS` | `300` | How long a harness container keeps asking a board that does not answer (it is being restarted) before it gives up and the step is tried again later |
 | `LLM_URL` | not set | Default for the address of the **Local Model Server**, used until one is saved in the board |
 
 The board settings can also be given in `.env` as defaults: `AIDER_MODEL` and
@@ -1079,6 +1098,11 @@ The harness containers are created by the launcher, not by Compose, so
 `docker compose down` does not remove them. Press **Stop** first, or remove
 them with `docker rm -f botthebuilder-harness` (and `botthebuilder-harness-2`
 and so on, if you let several tickets be worked on at a time).
+
+A harness container may have at most 4096 processes at a time, so that code
+which keeps starting processes cannot take the machine down. Memory and
+processors are not limited unless you set `HARNESS_MEMORY` and `HARNESS_CPUS`
+in `.env`.
 
 The harness container gets read-write access to the chosen repository (to
 deliver branches) and your model credentials, and the ticket text and

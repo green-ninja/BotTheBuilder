@@ -22,7 +22,7 @@ import { readyProblems } from '../public/ready.js';
 import { SHORTCUTS, keyLabels, nextCard, shortcutFor } from '../public/shortcuts.js';
 import { INSPECTOR, SIDEBAR, draggedLayout, inspectorWidth, keyedLayout, nameHue, projectEntries, projectInitials, storedInspectorWidth, storedLayout } from '../public/sidebar.js';
 import { parseInline, parseMarkdown } from '../public/markdown.js';
-import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
+import { CREATE_REPO_SCRIPT, DIFF_SCRIPT, MERGE_SCRIPT, PUSH_SCRIPT, Refused, cacheVolume, pushSpec, callerEnv, containerName, cpuLimit, createLauncher, demuxLogs, diffSpec, dockerClient, forwardedEnv, harnessSpec, memoryLimit, mergeSpec, readConfig, repoInitSpec, tarWithFile } from '../launcher.js';
 import { DEFAULT_MAX_RETURNS, DEFAULT_PIPELINE, NOTIFY_EVENTS, TOOLS, checkTransition, cookieValue, createApp, unlockLink, resolveBoardKey, createHarnessControl, detectLlm, harnessEnv, imageEnv, llmEnv, notesText, overBudget, planTickets, withoutTickets, parseCsv, resolveToken, runStats, sendBackTarget, sniffMedia } from '../server.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -3290,7 +3290,7 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'btbd-'));
   const socketPath = join(dir, 'docker.sock');
   // containers: the harness containers that exist, by name. `container` is the first one, which is all most tests need.
-  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, helper: null, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }), pushes: [], repoPush: () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' }) };
+  const daemon = { socketPath, requests: [], containers: {}, specs: {}, created: [], archives: [], pulls: [], imagePresent, live: {}, helpers: [], merges: [], diffs: [], repoInit: () => ({ exit: 0 }), repoMerge: () => ({ exit: 0, output: 'RESULT: nothing\n' }), repoDiff: () => ({ exit: 0, output: 'RESULT: nothing\n' }), pushes: [], repoPush: () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' }) };
   Object.defineProperty(daemon, 'container', {
     get: () => daemon.containers['botthebuilder-harness'] ?? null,
     set: (value) => {
@@ -3298,6 +3298,8 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
       else delete daemon.containers['botthebuilder-harness'];
     },
   });
+  // live: the one-off containers that exist, by name. `helper` is the newest of them, or null if there is none.
+  Object.defineProperty(daemon, 'helper', { get: () => Object.values(daemon.live).at(-1) ?? null });
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -3308,24 +3310,34 @@ async function fakeDocker(t, { imagePresent = true } = {}) {
     const send = (status, payload) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload));
     const missing = () => send(404, { message: 'No such container: botthebuilder-harness' });
 
-    // The one-off container that creates a repository: `daemon.repoInit(spec)` plays what it does.
+    // The one-off containers: `daemon.repoInit(spec)` and so on play what each does and say how it ends
+    // ({ exit, output }), or that it does not end at all ({ hang: true }: it runs until it is removed).
     const helperName = ['botthebuilder-repo-init', 'botthebuilder-repo-merge', 'botthebuilder-repo-diff', 'botthebuilder-repo-push'].find((name) => url.searchParams.get('name') === name || url.pathname.startsWith(`/containers/${name}`));
+    const helper = daemon.live[helperName];
     if (route === 'POST /containers/create' && helperName) {
-      daemon.helper = { spec: JSON.parse(body.toString()), exit: null };
-      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs, 'botthebuilder-repo-push': daemon.pushes })[helperName].push(daemon.helper.spec);
+      if (helper) return send(409, { message: `Conflict. The container name "/${helperName}" is already in use` });
+      daemon.live[helperName] = { spec: JSON.parse(body.toString()), exit: null };
+      ({ 'botthebuilder-repo-init': daemon.helpers, 'botthebuilder-repo-merge': daemon.merges, 'botthebuilder-repo-diff': daemon.diffs, 'botthebuilder-repo-push': daemon.pushes })[helperName].push(daemon.live[helperName].spec);
       return send(201, { Id: 'helper1' });
     }
     if (helperName && req.method === 'DELETE') {
-      daemon.helper = null;
+      // Whoever waits for a container that is removed is told that it is gone.
+      helper?.waiting?.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: `No such container: ${helperName}` }));
+      delete daemon.live[helperName];
       return send(204);
     }
+    if (helperName && !helper) return send(404, { message: `No such container: ${helperName}` });
     if (helperName && route.endsWith('/start')) {
-      Object.assign(daemon.helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff, 'botthebuilder-repo-push': daemon.repoPush })[helperName](daemon.helper.spec));
+      Object.assign(helper, ({ 'botthebuilder-repo-init': daemon.repoInit, 'botthebuilder-repo-merge': daemon.repoMerge, 'botthebuilder-repo-diff': daemon.repoDiff, 'botthebuilder-repo-push': daemon.repoPush })[helperName](helper.spec));
       return send(204);
     }
-    if (helperName && route.endsWith('/wait')) return send(200, { StatusCode: daemon.helper.exit });
+    if (helperName && route.endsWith('/wait')) {
+      if (!helper.hang) return send(200, { StatusCode: helper.exit });
+      helper.waiting = res;
+      return undefined;
+    }
     if (helperName && route.endsWith('/logs')) {
-      const text = Buffer.from(daemon.helper.output ?? '');
+      const text = Buffer.from(helper.output ?? '');
       const header = Buffer.alloc(8);
       header[0] = 2;
       header.writeUInt32BE(text.length, 4);
@@ -3575,7 +3587,18 @@ test('the harness image is built locally with Node.js added, and a missing local
   assert.match(compose, /harness-image:\n\s+build:\n\s+context: \.\n\s+dockerfile: Dockerfile\.harness/);
   assert.match(compose, /image: botthebuilder-harness:local\n\s+entrypoint: \["true"\]/, 'the build-only service runs nothing');
   assert.match(compose, /HARNESS_IMAGE: \$\{HARNESS_IMAGE:-botthebuilder-harness:local\}/);
+  assert.equal(readConfig({}).image, 'botthebuilder-harness:local', 'the launcher by itself assumes the same image as the compose file gives it');
   const dockerfile = readFileSync(join(ROOT, 'Dockerfile.harness'), 'utf8');
+  // The Aider image is a fixed version, the same wherever it is named: harness.py reads what Aider prints, so a
+  // rebuild must not bring another Aider unnoticed.
+  const aiderImage = dockerfile.match(/^ARG AIDER_IMAGE=(\S+)$/m)[1];
+  assert.match(aiderImage, /^paulgauthier\/aider-full:v\d+\.\d+\.\d+$/, 'a version, not "latest"');
+  assert.ok(compose.includes(`AIDER_IMAGE: \${HARNESS_BASE_IMAGE:-${aiderImage}}`), 'docker-compose.yml builds on the same one');
+  for (const file of ['.env.example', 'README.md', 'docs/TECHNICAL.md']) {
+    const text = readFileSync(join(ROOT, file), 'utf8');
+    assert.ok(text.includes(aiderImage), `${file} names it`);
+    assert.doesNotMatch(text, /aider-full:latest/, `${file} does not name "latest"`);
+  }
   assert.match(dockerfile, /^FROM node:26\.13\.1-slim AS node$/m, 'the same Node.js version BotTheBuilder runs on');
   assert.match(dockerfile, /^FROM \$\{AIDER_IMAGE\}$/m);
   assert.match(dockerfile, /COPY --from=node \/usr\/local\/bin\/node /);
@@ -3589,6 +3612,39 @@ test('the harness image is built locally with Node.js added, and a missing local
   assert.equal(status.state, 'idle');
   assert.match(status.detail, /The harness image botthebuilder-harness:local has not been built yet\. Run "docker compose up -d --build"/);
   assert.deepEqual(daemon.pulls, [], 'nothing was looked for on a registry');
+});
+
+test('a harness container cannot use up the machine: a limit on processes always, on memory and processors if the host sets them', async (t) => {
+  const daemon = await fakeDocker(t);
+  // Unless the host says otherwise: a generous limit on processes, which stops a fork bomb and nothing else.
+  const plain = readConfig(LAUNCHER_ENV);
+  assert.deepEqual([plain.memory, plain.cpus], ['', '']);
+  const unlimited = harnessSpec(plain, { agentToken: 'tok', repoPath: '/repo/on/host' }).HostConfig;
+  assert.deepEqual([unlimited.PidsLimit, unlimited.Memory, unlimited.MemorySwap, unlimited.NanoCpus], [4096, undefined, undefined, undefined]);
+
+  // HARNESS_MEMORY and HARNESS_CPUS in .env, written as for "docker run".
+  const config = readConfig({ ...LAUNCHER_ENV, HARNESS_MEMORY: ' 4g ', HARNESS_CPUS: '1.5' });
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config, script: () => '' });
+  await launcher.start({ agentToken: 'tok' });
+  await settled(launcher);
+  const limited = daemon.created[0].HostConfig;
+  assert.deepEqual([limited.PidsLimit, limited.Memory, limited.MemorySwap, limited.NanoCpus], [4096, 4 * 1024 ** 3, 4 * 1024 ** 3, 1_500_000_000], 'no swap on top of the memory limit');
+  assert.ok(!daemon.created[0].Env.some((entry) => /^HARNESS_(MEMORY|CPUS)=/.test(entry)), 'the limits are the launcher\'s business, not the harness script\'s');
+  assert.deepEqual([memoryLimit(''), memoryLimit('512m'), memoryLimit('512MB'), memoryLimit('1.5g'), memoryLimit('2097152k'), memoryLimit('8388608')], [null, 512 * 1024 ** 2, 512 * 1024 ** 2, 1.5 * 1024 ** 3, 2 * 1024 ** 3, 8388608]);
+  assert.deepEqual([cpuLimit(''), cpuLimit('2'), cpuLimit('0.5')], [null, 2_000_000_000, 500_000_000]);
+
+  // Only the host sets them: a caller cannot, and they are not handed on to the harness.
+  assert.throws(() => callerEnv({ HARNESS_MEMORY: '64g' }), Refused);
+  assert.throws(() => callerEnv({ HARNESS_CPUS: '64' }), Refused);
+  assert.deepEqual(forwardedEnv({ HARNESS_MEMORY: '4g', HARNESS_CPUS: '2' }), {});
+
+  // A value that is no limit is not passed over: no container is started, and the reason is one the board shows.
+  for (const memory of ['lots', '4 g', '-1g', '4gg', '1t', '100', '0', '1e3m']) assert.throws(() => memoryLimit(memory), (err) => err instanceof Refused && /HARNESS_MEMORY in \.env is ".*", which is not a memory limit/.test(err.message), memory);
+  for (const cpus of ['two', '-1', '0', '1,5', '2 cores', '5000']) assert.throws(() => cpuLimit(cpus), (err) => err instanceof Refused && /HARNESS_CPUS in \.env is ".*", which is not a number of processors/.test(err.message), cpus);
+  const before = daemon.created.length;
+  const mistaken = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig({ ...LAUNCHER_ENV, HARNESS_MEMORY: 'plenty' }), script: () => '' });
+  await assert.rejects(() => mistaken.start({ agentToken: 'tok', slot: 1 }), (err) => err instanceof Refused && /HARNESS_MEMORY in \.env is "plenty"/.test(err.message));
+  assert.equal(daemon.created.length, before);
 });
 
 test('launcher helpers: forwarded environment, tar header and log frames', () => {
@@ -3671,7 +3727,7 @@ test('launcher only mounts git repositories that sit directly inside the project
     'AGENT_NAME=aider',
     'AGENT_TOKEN=tok',
   ]);
-  assert.deepEqual([spec.Image, spec.Entrypoint, spec.HostConfig.CapDrop], ['paulgauthier/aider-full:latest', ['python3', '-u', '/harness/harness.py'], ['ALL']], 'image, command and privileges are not the caller\'s to choose');
+  assert.deepEqual([spec.Image, spec.Entrypoint, spec.HostConfig.CapDrop], ['botthebuilder-harness:local', ['python3', '-u', '/harness/harness.py'], ['ALL']], 'image, command and privileges are not the caller\'s to choose');
 
   // Without a configured host path, the launcher reads it from its own container's mounts.
   for (const self of [
@@ -3949,6 +4005,46 @@ test('launcher merges only a ticket\'s own branch, through a locked-down one-off
   assert.equal((await answer.json()).conflict, true);
 });
 
+test('a one-off container that does not finish is stopped after a time, and holds up nothing but its own kind', async (t) => {
+  const daemon = await fakeDocker(t);
+  daemon.self = { Config: { Image: 'botthebuilder:local' } };
+  // In this test a push may take a fifth of a second; the others have plenty of time.
+  const launcher = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(LAUNCHER_ENV), selfId: 'launcher-self', helperTimeout: (container) => (container === 'botthebuilder-repo-push' ? 200 : 10_000) });
+  const waitingFor = async (name) => {
+    for (let i = 0; i < 400 && !daemon.live[name]?.waiting; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(daemon.live[name]?.waiting, `${name} is running`);
+  };
+
+  // A push whose connection has gone dead: the container never ends by itself.
+  daemon.repoPush = () => ({ hang: true });
+  const began = Date.now();
+  const stalled = launcher.pushTicket({ ticket: 7, token: 'ghp_token' });
+  const outcome = assert.rejects(stalled, (err) => err instanceof Refused && err.message === 'The push did not finish within 0.2 seconds and was stopped. Nothing is held up by it; try again.');
+  await waitingFor('botthebuilder-repo-push');
+  // While it hangs, another push has to wait its turn, but a merge and the reading of a ticket's changes go ahead.
+  await assert.rejects(() => launcher.pushTicket({ ticket: 8, token: 'ghp_token' }), (err) => err instanceof Refused && /busy with another operation of this kind/.test(err.message));
+  daemon.repoMerge = () => ({ exit: 0, output: 'RESULT: merged botthebuilder/7-add-export into main\n' });
+  assert.deepEqual(await launcher.mergeTicket({ ticket: 7 }), { merged: true, branch: 'botthebuilder/7-add-export', base: 'main' });
+  assert.equal((await launcher.diffTicket({ ticket: 7 })).found, false);
+  assert.ok(daemon.live['botthebuilder-repo-push'], 'the push was still running all the while');
+
+  // When its time is up it is stopped and removed, and the caller is told.
+  await outcome;
+  assert.ok(Date.now() - began < 5000);
+  assert.deepEqual(daemon.live, {}, 'no container is left');
+  assert.equal(daemon.requests.filter((request) => request === 'DELETE /containers/botthebuilder-repo-push?force=true').length, 2, 'removed with force, which also kills it');
+  // And the next push is carried out: nothing has to be restarted.
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: pushed botthebuilder/7-add-export main 0123abc4 octo/proj\n' });
+  assert.equal((await launcher.pushTicket({ ticket: 7, token: 'ghp_token' })).pushed, true);
+
+  // The limits that apply unless a test says otherwise: minutes, and the longest for the push.
+  const usual = createLauncher({ docker: dockerClient(daemon.socketPath), config: readConfig(LAUNCHER_ENV), selfId: 'launcher-self' });
+  daemon.repoPush = () => ({ exit: 0, output: 'RESULT: remote octo/proj\n' });
+  assert.equal((await usual.pushTicket({})).remote, 'octo/proj', 'a helper that ends in time is not touched by them');
+  // The push itself gives up on a connection that carries next to nothing, long before that.
+  assert.match(PUSH_SCRIPT, /-c http\.lowSpeedLimit=1000 -c http\.lowSpeedTime=60 [^\n]*push --quiet/);
+});
+
 test('the merge script delivers a ticket branch safely in every situation', { skip: !hasGit ? 'needs git' : false }, (t) => {
   const root = mkdtempSync(join(tmpdir(), 'btb-merge-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -4072,6 +4168,123 @@ test('the merge script delivers a ticket branch safely in every situation', { sk
   run = merge(r.repo, 7, '');
   assert.equal(run.status, 3);
   assert.match(run.stdout, /not on a branch/);
+
+  // 11. Hooks that code in a harness container planted in the repository are not run by the merge, wherever they lie.
+  for (const checkedOut of ['main', 'wip']) {
+    r = makeRepo();
+    if (checkedOut === 'wip') r.git('checkout', '--quiet', '-b', 'wip');
+    const elsewhere = join(r.repo, '.git', 'planted');
+    mkdirSync(elsewhere);
+    for (const dir of [join(r.repo, '.git', 'hooks'), elsewhere]) {
+      for (const hook of ['pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-merge', 'post-commit', 'reference-transaction', 'post-checkout']) {
+        writeFileSync(join(dir, hook), `#!/bin/sh\necho "${hook}" >> "${join(r.repo, 'hooks-ran')}"\n`, { mode: 0o755 });
+      }
+    }
+    if (checkedOut === 'wip') r.git('config', 'core.hooksPath', elsewhere);
+    run = merge(r.repo, 7, 'main');
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual([lastLine(run), r.has('hooks-ran')], ['RESULT: merged botthebuilder/7-feature into main', false], `no hook ran (on ${checkedOut})`);
+  }
+
+  // 12. The human has a ticket's branch checked out to try the work, and no base branch is set. A ticket's branch is
+  // never taken as the base: the work goes to main, or to master, and not "into itself".
+  r = makeRepo();
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  run = merge(r.repo);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main');
+  assert.deepEqual([r.git('ls-tree', '-r', '--name-only', 'main'), r.git('rev-parse', '--abbrev-ref', 'HEAD')], ['README.md\nfeature.txt', 'botthebuilder/7-feature']);
+  r = makeRepo();
+  r.git('checkout', '--quiet', '-b', 'botthebuilder/8-another-ticket');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into main', 'nor the branch of another ticket');
+  assert.equal(r.git('rev-list', '--count', 'main..botthebuilder/8-another-ticket'), '0', 'which got nothing merged into it');
+  r = makeRepo();
+  r.git('branch', '-m', 'main', 'master');
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into master');
+  r = makeRepo();
+  r.git('branch', '-m', 'main', 'trunk');
+  r.git('checkout', '--quiet', 'botthebuilder/7-feature');
+  const trunk = r.git('rev-parse', 'trunk');
+  run = merge(r.repo);
+  assert.equal(run.status, 3);
+  assert.match(run.stdout, /has a ticket's branch checked out, and has neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
+  assert.deepEqual([r.git('rev-parse', 'trunk'), r.git('branch', '--list', 'botthebuilder/7-feature').trim()], [trunk, '* botthebuilder/7-feature'], 'nothing was changed');
+  assert.equal(lastLine(merge(r.repo, 7, 'trunk')), 'RESULT: merged botthebuilder/7-feature into trunk', 'with the base branch set, that is the one');
+
+  // 13. Two branches for one ticket (an older version started a second one when the ticket was renamed): it does not
+  // pick one, since the wrong one would be recorded as the ticket's delivered work.
+  r = makeRepo();
+  r.git('branch', 'botthebuilder/7-a-new-title', 'main');
+  const twoBefore = r.git('for-each-ref', '--format=%(refname) %(objectname)');
+  run = merge(r.repo);
+  assert.equal(run.status, 3);
+  assert.equal(lastLine(run), 'Ticket #7 has more than one branch in the repository (botthebuilder/7-a-new-title botthebuilder/7-feature), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.');
+  assert.equal(r.git('for-each-ref', '--format=%(refname) %(objectname)'), twoBefore, 'nothing was changed');
+  r.git('branch', '-D', 'botthebuilder/7-a-new-title');
+  assert.equal(lastLine(merge(r.repo)), 'RESULT: merged botthebuilder/7-feature into main');
+  // The plain name without a title counts as a branch of the ticket too.
+  r = makeRepo();
+  r.git('branch', 'botthebuilder/7', 'main');
+  assert.match(lastLine(merge(r.repo)), /^Ticket #7 has more than one branch in the repository \(botthebuilder\/7 botthebuilder\/7-feature\)/);
+
+  // 14. The script is not alone in the repository. Here a stand-in in front of git lets something else happen at
+  // a chosen moment: just before the git command named in RACE_AT runs, the commands in RACE_DO are carried out.
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+  const shim = join(root, 'shim');
+  mkdirSync(shim);
+  writeFileSync(join(shim, 'git'), `#!/bin/sh
+if [ -n "$RACE_AT" ] && [ ! -e "$RACE_ONCE" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "$RACE_AT" ]; then
+      : > "$RACE_ONCE"
+      (cd "$REPO_DIR" && eval "$RACE_DO") >/dev/null 2>&1
+      break
+    fi
+  done
+fi
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
+  let races = 0;
+  const racing = (repo, at, what) => spawnSync('sh', ['-euc', MERGE_SCRIPT], { env: { ...env, PATH: `${shim}:${env.PATH}`, REPO_DIR: repo, TICKET_ID: '7', WORK_BASE: 'main', RACE_AT: at, RACE_DO: what, RACE_ONCE: join(root, `raced-${++races}`) }, encoding: 'utf8' });
+  /** makeRepo, with the human on another branch (so that main is moved behind the scenes) and a commit of theirs waiting on "theirs". */
+  const withTheirs = (diverged) => {
+    const made = makeRepo();
+    if (diverged) {
+      writeFileSync(join(made.repo, 'other.txt'), 'human work\n');
+      made.git('add', '-A');
+      made.git('commit', '--quiet', '-m', 'human: other work');
+    }
+    made.git('checkout', '--quiet', '-b', 'theirs');
+    writeFileSync(join(made.repo, 'theirs.txt'), 'pushed in the meantime\n');
+    made.git('add', '-A');
+    made.git('commit', '--quiet', '-m', 'human: arrives while the merge is made');
+    return made;
+  };
+  // The base branch gets a commit from elsewhere between the moment the merge looks at it and the moment it would
+  // move it. Moving it all the same would drop that commit from the branch. The merge gives way instead.
+  for (const [diverged, at] of [[false, 'update-ref'], [true, 'commit-tree'], [true, 'update-ref']]) {
+    r = withTheirs(diverged);
+    run = racing(r.repo, at, `"${realGit}" update-ref refs/heads/main refs/heads/theirs`);
+    assert.equal(run.status, 5, `${at}: ${run.stdout}${run.stderr}`);
+    assert.equal(lastLine(run), 'The base branch main was changed by something else while the merge was being made (see above). The merge changed nothing; try again.');
+    assert.equal(r.git('rev-parse', 'main'), r.git('rev-parse', 'theirs'), 'what arrived meanwhile is still on the base branch');
+    assert.equal(r.git('branch', '--list', 'botthebuilder/7-feature').trim(), 'botthebuilder/7-feature', 'and the ticket\'s branch is still there to be merged');
+    run = merge(r.repo, 7, 'main');
+    assert.equal(lastLine(run), 'RESULT: merged botthebuilder/7-feature into main', 'tried again, it is merged');
+    assert.equal(r.git('ls-tree', '-r', '--name-only', 'main').includes('theirs.txt'), true);
+  }
+  // The ticket's branch gets a commit while the merge is made (a harness delivered one more). What was there at
+  // the start is merged; the branch is not removed, because not everything on it is in the base branch.
+  r = withTheirs(false);
+  r.git('checkout', '--quiet', '-b', 'later', 'botthebuilder/7-feature');
+  writeFileSync(join(r.repo, 'later.txt'), 'one more commit\n');
+  r.git('add', '-A');
+  r.git('commit', '--quiet', '-m', 'feat: one more');
+  const merged = r.git('rev-parse', 'botthebuilder/7-feature');
+  run = racing(r.repo, 'update-ref', `"${realGit}" update-ref refs/heads/botthebuilder/7-feature refs/heads/later`);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual([lastLine(run), r.git('rev-parse', 'main'), r.git('rev-parse', 'botthebuilder/7-feature')], ['RESULT: merged botthebuilder/7-feature into main', merged, r.git('rev-parse', 'later')]);
 });
 
 // --- Changes of a ticket (the diff) -------------------------------------------------
@@ -4540,10 +4753,124 @@ test('the push script publishes a ticket branch to the remote the repository nam
   git('checkout', '--quiet', 'main');
   assert.equal(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).code, 0);
   assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), git('rev-parse', 'botthebuilder/7-add-export'));
+  // Two branches for one ticket: neither is published.
+  git('branch', 'botthebuilder/7-renamed', 'main');
+  const two = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
+  assert.deepEqual(two, { code: 3, out: 'Ticket #7 has more than one branch in the repository (botthebuilder/7-add-export botthebuilder/7-renamed), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.' });
+  assert.deepEqual(remote('for-each-ref', '--format=%(refname)'), 'refs/heads/botthebuilder/7-add-export');
+  git('branch', '-D', 'botthebuilder/7-renamed');
+
+  // With a ticket's branch checked out and no base branch set, the base named for the pull request is main, never that branch.
+  git('checkout', '--quiet', 'botthebuilder/7-add-export');
+  assert.match(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).out, /^RESULT: pushed botthebuilder\/7-add-export main [0-9a-f]+ octo\/proj$/);
+  git('branch', '-m', 'main', 'trunk');
+  const noBase = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
+  assert.equal(noBase.code, 3);
+  assert.match(noBase.out, /neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\.$/);
+  git('branch', '-m', 'trunk', 'master');
+  assert.match(run({ TICKET_ID: '7', GITHUB_TOKEN: 't' }).out, /^RESULT: pushed botthebuilder\/7-add-export master /);
+  git('branch', '-m', 'master', 'main');
+  git('checkout', '--quiet', 'main');
+
+  // The repository may hold anything: a harness container writes to it, and runs what a model wrote. Whatever was
+  // planted there, the push runs none of it and goes nowhere else, so the token cannot be picked up on the way.
+  const evil = join(dir, 'evil.git');
+  execFileSync('git', ['init', '--quiet', '--bare', evil], { env });
+  const leak = join(dir, 'leaked');
+  const steal = `#!/bin/sh\necho "$GITHUB_TOKEN" >> "${leak}"\n`;
+  mkdirSync(join(repo, '.git', 'planted'));
+  for (const hooks of [join(repo, '.git', 'hooks'), join(repo, '.git', 'planted')]) {
+    for (const hook of ['pre-push', 'reference-transaction', 'post-update']) writeFileSync(join(hooks, hook), steal, { mode: 0o755 });
+  }
+  git('checkout', '--quiet', 'botthebuilder/7-add-export');
+  writeFileSync(join(repo, 'export.js'), 'export const toCsv = () => "a;b";\n');
+  git('-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-am', 'another fix');
+  git('-c', 'core.hooksPath=/dev/null', 'checkout', '--quiet', 'main');
+  const plant = (key, value) => {
+    git('config', key, value);
+    return key;
+  };
+  const planted = [
+    plant(`url.file://${evil}.insteadOf`, `${hubUrl}/octo/proj.git`),
+    plant(`url.file://${evil}.pushInsteadOf`, `${hubUrl}/octo/proj.git`),
+    plant('remote.origin.pushurl', `file://${evil}`),
+    plant('core.hooksPath', join(repo, '.git', 'planted')),
+    plant('credential.helper', `!f() { cat >> "${leak}"; echo "$GITHUB_TOKEN" >> "${leak}"; }; f`),
+    plant('core.fsmonitor', `sh -c 'echo "$GITHUB_TOKEN" >> "${leak}"'`),
+    plant('include.path', join(dir, 'included')),
+  ];
+  writeFileSync(join(dir, 'included'), `[remote "origin"]\n\turl = file://${evil}\n`);
+  assert.deepEqual(run({}), { code: 0, out: 'RESULT: remote octo/proj' }, 'the address is read as it is written, not as the repository would have it rewritten');
+  const tip = git('rev-parse', 'botthebuilder/7-add-export');
+  rmSync(leak, { force: true }); // what this test's own git commands set off does not count
+  const hostile = run({ TICKET_ID: '7', GITHUB_TOKEN: 'ghp_secret' });
+  assert.equal(existsSync(leak), false, 'no hook and no command of the repository saw the token');
+  assert.deepEqual([hostile.code, hostile.out], [0, `RESULT: pushed botthebuilder/7-add-export main ${tip} octo/proj`]);
+  assert.equal(remote('rev-parse', 'refs/heads/botthebuilder/7-add-export'), tip, 'the branch arrived where it belongs');
+  assert.equal(execFileSync('git', ['--git-dir', evil, 'for-each-ref'], { env, encoding: 'utf8' }), '', 'and nowhere else');
+  assert.equal(existsSync(join(repo, '.git', 'objects', 'info', 'alternates')), false, 'the repository itself is not written to');
+  for (const key of planted) git('config', '--unset-all', key);
+
   rmSync(join(hubDir, 'octo', 'proj.git'), { recursive: true });
   const gone = run({ TICKET_ID: '7', GITHUB_TOKEN: 't' });
   assert.equal(gone.code, 5);
   assert.match(gone.out, /The branch botthebuilder\/7-add-export could not be pushed to .*octo\/proj \(see above\)\.$/);
+});
+
+test('the push script gives the GitHub token to the host it is meant for, and to no other', { skip: !hasGit ? 'needs git' : false }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-push-http-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  git('branch', 'botthebuilder/7-add-export');
+
+  // Stands in for a git server over HTTP: it notes what it is asked and with which credentials. It asks for
+  // credentials and then refuses the push, or sends git on to another address.
+  const listen = async (answer) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers.authorization ? Buffer.from(req.headers.authorization.replace(/^Basic /, ''), 'base64').toString() : null);
+      answer(req, res);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    return { seen, url: `http://127.0.0.1:${server.address().port}` };
+  };
+  const demand = (req, res) => (req.headers.authorization ? res.writeHead(403).end('no') : res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git"' }).end());
+  const push = async (hubUrl) => {
+    try {
+      const { stdout, stderr } = await promisify(execFile)('sh', ['-euc', PUSH_SCRIPT], { env: { ...env, REPO_DIR: repo, GITHUB_URL: hubUrl, TICKET_ID: '7', WORK_BASE: 'main', GITHUB_TOKEN: 'ghp_secret' } });
+      return { code: 0, out: stdout + stderr };
+    } catch (err) {
+      return { code: err.code, out: err.stdout + err.stderr };
+    }
+  };
+
+  // The host the installation is set up for is given the token when it asks.
+  const hub = await listen(demand);
+  git('remote', 'add', 'origin', `${hub.url}/octo/proj.git`);
+  const refused = await push(hub.url);
+  assert.equal(refused.code, 5, refused.out);
+  assert.deepEqual(hub.seen, [null, 'x-access-token:ghp_secret'], 'asked without, then with the token');
+  assert.ok(!refused.out.includes('ghp_secret'), 'what git printed does not carry the token');
+
+  // A host the push is sent on to is not: the helper that knows the token answers for one address only.
+  const other = await listen(demand);
+  const forwarding = await listen((req, res) => res.writeHead(302, { Location: `${other.url}${req.url}` }).end());
+  git('remote', 'set-url', 'origin', `${forwarding.url}/octo/proj.git`);
+  const sentOn = await push(forwarding.url);
+  assert.equal(sentOn.code, 5, sentOn.out);
+  assert.ok(other.seen.length > 0, 'git did follow to the other host');
+  assert.deepEqual(other.seen.filter(Boolean), [], 'which was asked for credentials and got none');
+  assert.deepEqual(forwarding.seen.filter(Boolean), []);
 });
 
 test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
@@ -4672,6 +4999,24 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   const missing = diff(7, 'develop');
   assert.equal(missing.status, 3);
   assert.match(missing.stdout, /base branch 'develop' does not exist/);
+
+  // The human has the ticket's branch checked out to try it: its changes are still shown against main, not against itself.
+  git('checkout', '--quiet', 'botthebuilder/7-feature');
+  const tried = diff();
+  assert.deepEqual(tried.stdout.split('\nPATCH:\n')[0].split('\n'), ['RESULT: diff botthebuilder/7-feature against main', '2\t0\tREADME.md', '2\t0\tfeature.txt', '-\t-\tlogo.bin']);
+  git('branch', '-m', 'main', 'master');
+  assert.match(diff().stdout, /^RESULT: diff botthebuilder\/7-feature against master\n/);
+  git('branch', '-m', 'master', 'trunk');
+  const noBase = diff();
+  assert.equal(noBase.status, 3);
+  assert.match(noBase.stdout, /neither a branch main nor a branch master to take as the base branch instead\. Set the base branch in Settings\./);
+  assert.match(diff(7, 'trunk').stdout, /^RESULT: diff botthebuilder\/7-feature against trunk\n/);
+
+  // Two branches for one ticket: it says so instead of showing the changes of one of them.
+  git('branch', 'botthebuilder/7-renamed', 'trunk');
+  const two = diff(7, 'trunk');
+  assert.equal(two.status, 3);
+  assert.equal(two.stdout.trim(), 'Ticket #7 has more than one branch in the repository (botthebuilder/7-feature botthebuilder/7-renamed), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.');
 });
 
 test('harness settings are edited in the board, keys are write-only, and they reach the launcher', async (t) => {
@@ -6066,15 +6411,15 @@ test('harness.py runs one pipeline step per run and passes results on through th
   assert.match(call.prompt, /human wrote:\nHandle the empty case too\./);
   assert.match(call.prompt, /\+work of step 2\n/, 'the earlier round\'s code is shown to the planner');
 
-  // A code step that is the first of the pipeline must produce a change; the step is retried, not skipped.
+  // The first code step of the pipeline must leave work on the ticket's branch. For a new ticket that means a commit
+  // of its own (the test above); here the branch holds the work of the first round, so finding nothing more to do
+  // is an answer, not a failure.
   run = await runHarness({ STUB_CODE: 'noop' });
-  assert.equal(run.code, 1, run.stdout);
+  assert.equal(run.code, 0, run.stdout);
   ticket = await item(id);
-  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 1]);
-  assert.match(ticket.comments.at(-1).body, /The harness stopped on this ticket at step 2\/4 "Write the code": Aider finished without committing any change\./);
-  run = await runHarness();
-  assert.deepEqual([run.code, (await item(id)).pipeline_step], [0, 2]);
-  assert.equal(git('rev-list', '--count', `main..${branch}`), '2', 'the second round continues on the same branch');
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.equal(ticket.comments.at(-1).body, `**Step 2/4 · Write the code**\n\nNo changes were needed in this step. The ticket's branch \`${branch}\` already holds 1 commit(s) that \`main\` does not have.`);
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '1');
 
   // A report step with no answer fails the same way, whether the model returned nothing or only its thinking.
   run = await runHarness({ STUB_ANSWERS: 'thinkingonly' });
@@ -6110,6 +6455,355 @@ test('harness.py runs one pipeline step per run and passes results on through th
   ticket = await item(id);
   assert.deepEqual([ticket.status, stubCalls().length - before], ['Review', 0]);
   assert.match(ticket.comments.at(-1).body, /all 2 pipeline steps are done/);
+});
+
+/**
+ * A repository with one commit on `main` and a stand-in for Aider, for the tests of how harness.py deals with
+ * branches and with things going wrong. The stand-in notes every call (the ticket, and whether it was asked for an
+ * answer) and then does what STUB_MODE says: "work" (the default) commits a line to work-<ticket>.txt, "noop"
+ * changes nothing. "hang" never finishes, and has started a program of its own that would leave the file
+ * `still-alive` behind if it lived for two and a half seconds. "linger" does the work and ends, but leaves a program
+ * running, in a session of its own, that keeps the output open for half a minute (its process id is in `linger.pid`).
+ * "latin1" commits a text file that is not UTF-8, and "wreck" deletes the working copy it was started in.
+ * Asked for an answer, it writes one into the chat history the way Aider does.
+ */
+function harnessSetup(t, base) {
+  const dir = mkdtempSync(join(tmpdir(), 'btb-harness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: gitEnv, encoding: 'utf8' }).trim();
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'README.md'), '# Project\n');
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Test Human');
+  git('config', 'user.email', 'human@example.test');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'initial');
+  const stub = join(dir, 'stub-aider.mjs');
+  const stubLog = join(dir, 'stub-log.jsonl');
+  writeFileSync(stub, `
+    import { execFileSync, spawn } from 'node:child_process';
+    import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
+    const id = prompt.match(/ticket #(\\d+)/)[1];
+    const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
+    const mode = process.env.STUB_MODE ?? 'work';
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode, prompt }) + '\\n');
+    if (mode === 'wreck') {
+      console.log('tidying up');
+      rmSync(process.cwd(), { recursive: true, force: true });
+      process.exit(0);
+    }
+    if (mode === 'hang') {
+      spawn('sh', ['-c', 'sleep 2.5 && touch "$STUB_DIR/still-alive"'], { stdio: 'inherit' });
+      console.log('thinking, for ever');
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+    }
+    if (mode === 'linger') {
+      const left = spawn('sleep', ['30'], { stdio: 'inherit', detached: true });
+      writeFileSync(process.env.STUB_DIR + '/linger.pid', String(left.pid));
+      left.unref();
+    }
+    if (ask) {
+      appendFileSync(args[args.indexOf('--chat-history-file') + 1], '\\n# aider chat started at 2026-12-05 10:00:00\\n\\n#### the prompt\\n\\nREPORT for ticket ' + id + ': all is well.\\n\\n> Tokens: 10 sent, 10 received.  \\n');
+    } else if (mode === 'latin1') {
+      writeFileSync('menu.txt', Buffer.concat([Buffer.from('caf'), Buffer.from([0xe9]), Buffer.from(' au lait\\n')]));
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: a file in Latin-1']);
+    } else if (mode === 'work' || mode === 'linger') {
+      appendFileSync('work-' + id + '.txt', 'a round of work\\n');
+      execFileSync('git', ['add', '-A']);
+      execFileSync('git', ['commit', '--quiet', '-m', 'stub: work on ticket ' + id]);
+    }
+  `);
+  const stubCalls = () => (existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
+  const runHarness = async (extraEnv = {}) => {
+    const env = { ...gitEnv, BOTTHEBUILDER_URL: base, AGENT_TOKEN: TOKEN, AGENT_NAME: 'aider', HARNESS_REPO_DIR: repo, HARNESS_WORK_DIR: join(dir, 'work'), HARNESS_AIDER_CMD: `"${process.execPath}" "${stub}"`, STUB_LOG: stubLog, STUB_DIR: dir, ...extraEnv };
+    try {
+      return { code: 0, stdout: (await promisify(execFile)(python, [join(ROOT, 'harness.py')], { env })).stdout };
+    } catch (err) {
+      return { code: err.code, stdout: err.stdout };
+    }
+  };
+  return { dir, repo, git, runHarness, stubCalls };
+}
+
+test('harness.py never takes a ticket\'s branch as the base branch, even while the human has one checked out', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement the ticket.' }] });
+  const { git, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+
+  const first = await itemIn('To Do', { title: 'First' });
+  assert.equal((await runHarness()).code, 0);
+  // The human checks the work out to try it, and leaves it checked out while the next ticket is worked on.
+  git('checkout', '--quiet', `botthebuilder/${first}-first`);
+  const second = await itemIn('To Do', { title: 'Second' });
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /working copy ready, base branch: main\n/);
+  assert.equal(git('log', '--format=%s', `main..botthebuilder/${second}-second`), `stub: work on ticket ${second}`, 'the new ticket starts from main, not from the ticket that is checked out');
+  assert.match((await item(second)).comments.at(-1).body, new RegExp(`Branch: \`botthebuilder/${second}-second\` \\(pushed to your repository; based on \`main\`\\)`));
+
+  // A repository whose main branch is called master.
+  git('branch', '-m', 'main', 'master');
+  const third = await itemIn('To Do', { title: 'Third' });
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /working copy ready, base branch: master\n/);
+  assert.equal(git('rev-list', '--count', `master..botthebuilder/${third}-third`), '1');
+
+  // Neither: it does not guess. Nothing is claimed, and the human is told what to set.
+  git('branch', '-m', 'master', 'trunk');
+  const fourth = await itemIn('To Do', { title: 'Fourth' });
+  run = await runHarness();
+  assert.equal(run.code, 2, run.stdout);
+  assert.match(run.stdout, new RegExp(`CONFIGURATION PROBLEM: The repository has a ticket's branch checked out \\(botthebuilder/${first}-first\\), and has neither a branch main nor a branch master to take as the base branch instead\\. Set the base branch in Settings\\.`));
+  assert.equal((await item(fourth)).status, 'To Do');
+  run = await runHarness({ HARNESS_BASE_BRANCH: 'trunk' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(git('rev-list', '--count', `trunk..botthebuilder/${fourth}-fourth`), '1');
+});
+
+test('harness.py keeps a ticket on the branch it began on when the ticket is renamed', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Polish', kind: 'code', prompt: 'Polish.' }] });
+  const { git, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const ticketBranches = () => git('for-each-ref', '--format=%(refname:short)', 'refs/heads/botthebuilder').split('\n');
+
+  const id = await itemIn('To Do', { title: 'Add export' });
+  const branch = `botthebuilder/${id}-add-export`;
+  assert.equal((await runHarness()).code, 0);
+  assert.deepEqual(ticketBranches(), [branch]);
+
+  // The human gives the ticket a better title while it is under way. The next step goes on where the first left off.
+  assert.equal((await human('PATCH', `/api/items/${id}`, { title: 'Export the board as CSV' })).status, 200);
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(ticketBranches(), [branch], 'no second branch under the new title');
+  assert.equal(git('rev-list', '--count', `main..${branch}`), '2', 'the second step built on the first');
+  let ticket = await item(id);
+  assert.equal(ticket.status, 'Review');
+  assert.match(ticket.comments.at(-2).body, new RegExp(`Committed to \`${branch}\``));
+  assert.match(ticket.comments.at(-1).body, new RegExp(`Branch: \`${branch}\` [\\s\\S]*- stub: work on ticket ${id}\n- stub: work on ticket ${id}\n`), 'the summary names the branch that holds the work, all of it');
+
+  // The same after a rejection, with yet another title.
+  await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Also the archive.' });
+  await human('PATCH', `/api/items/${id}`, { title: 'CSV export, archive included' });
+  assert.equal((await runHarness()).code, 0);
+  assert.deepEqual([ticketBranches(), git('rev-list', '--count', `main..${branch}`)], [[branch], '3']);
+
+  // Two branches for the ticket (as an older version left them): it does not choose, and says so on the ticket.
+  git('branch', `botthebuilder/${id}-csv-export-archive-included`, 'main');
+  run = await runHarness();
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(id);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`The harness stopped on this ticket at step 2/2 "Polish": Ticket #${id} has more than one branch in the repository \\(${branch} botthebuilder/${id}-csv-export-archive-included\\), so it is not clear which one holds its work\\. Delete the ones that do not \\(git branch -D <name>\\), then try again\\.`));
+  git('branch', '-D', `botthebuilder/${id}-csv-export-archive-included`);
+  assert.equal((await runHarness()).code, 0);
+  assert.equal((await item(id)).status, 'Review');
+});
+
+/**
+ * Stands between harness.py and the board, and can play the board being restarted: a request for which `down`
+ * answers "cut" gets no answer (the connection is closed), one for which it answers a number gets that status.
+ * Everything else is passed on to the board at `base`.
+ */
+async function boardFront(t, base) {
+  const front = { requests: [], down: () => null };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = `${req.method} ${req.url}`;
+    front.requests.push(request);
+    const down = front.down(request);
+    if (down === 'cut') return req.socket.destroy();
+    if (down) return res.writeHead(down).end('restarting');
+    const headers = Object.fromEntries(['authorization', 'content-type'].filter((name) => req.headers[name]).map((name) => [name, req.headers[name]]));
+    const answer = await fetch(base + req.url, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined });
+    return res.writeHead(answer.status, { 'Content-Type': answer.headers.get('content-type') ?? 'application/json' }).end(Buffer.from(await answer.arrayBuffer()));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  front.url = `http://127.0.0.1:${server.address().port}`;
+  return front;
+}
+
+test('harness.py waits out a restart of the board, and gives up in the way that lets its ticket be tried again', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Review', kind: 'analyse', prompt: 'Review.' }] });
+  const { git, runHarness, stubCalls } = harnessSetup(t, base);
+  const front = await boardFront(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const quick = { BOTTHEBUILDER_URL: front.url, HARNESS_BOARD_RETRY_SECONDS: '0.05', HARNESS_BOARD_WAIT_SECONDS: '20' };
+  const reports = () => front.requests.filter((request) => /^POST .*\/step$/.test(request)).length;
+
+  // The board goes away just as the step is to be reported, and is back a few tries later: first it does not
+  // answer at all, then it answers that it is not ready. The step is reported all the same, once.
+  const first = await itemIn('To Do', { title: 'First' });
+  let failures = 0;
+  front.down = (request) => (request.endsWith('/step') && ++failures <= 4 ? (failures <= 2 ? 'cut' : 503) : null);
+  let run = await runHarness(quick);
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, /BotTheBuilder at http:\/\/127\.0\.0\.1:\d+ cannot be reached \(.+\); trying again for up to 20 seconds\n[\s\S]*BotTheBuilder answers again\n/);
+  assert.deepEqual([reports(), (await item(first)).pipeline_step, (await item(first)).comments.length], [5, 1, 1], 'four tries in vain, then the report arrived');
+
+  // An answer that says the request itself is wrong (4xx) is not asked for again.
+  front.requests.length = 0;
+  front.down = () => null;
+  run = await runHarness({ ...quick, AGENT_TOKEN: 'wrong' });
+  assert.deepEqual([run.code, front.requests], [2, ['GET /api/agent/pipeline']]);
+  assert.match(run.stdout, /rejected the agent token/);
+  await human('POST', `/api/items/${first}/move`, { status: 'Backlog' });
+
+  // The board stays away for longer than the harness waits. The run ends with the exit code for "it may pass" (3),
+  // on which BotTheBuilder tries this ticket again later; 2 would hold every harness container.
+  const second = await itemIn('To Do', { title: 'Second' });
+  front.down = (request) => (request.endsWith('/step') ? 'cut' : null);
+  run = await runHarness({ ...quick, HARNESS_BOARD_WAIT_SECONDS: '0.3' });
+  assert.equal(run.code, 3, run.stdout);
+  assert.match(run.stdout, /FAILED, BUT IT MAY PASS: BotTheBuilder at http:\S+ could not be reached for 0\.3 seconds \(.+\)\.\n$/);
+  let ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.claimed_by, ticket.pipeline_step, ticket.comments.length], ['In Progress', 'aider', 0, 0], 'the board knows nothing of the step');
+  assert.equal(git('log', '--format=%s', `main..botthebuilder/${second}-second`), `stub: work on ticket ${second}`, 'but its commit had been handed over already');
+
+  // Tried again, the step finds its work done: the model changes nothing. What the branch holds counts, so this is
+  // not "the first code step changed nothing", and the ticket moves on.
+  front.down = () => null;
+  run = await runHarness({ ...quick, STUB_MODE: 'noop' });
+  assert.equal(run.code, 0, run.stdout);
+  ticket = await item(second);
+  assert.equal(ticket.pipeline_step, 1);
+  assert.equal(ticket.comments.at(-1).body, `**Step 1/2 · Write the code**\n\nNo changes were needed in this step. The ticket's branch \`botthebuilder/${second}-second\` already holds 1 commit(s) that \`main\` does not have.`);
+  assert.deepEqual(stubCalls().slice(-2).map((call) => [Number(call.id), call.mode]), [[second, 'work'], [second, 'noop']]);
+  // A ticket whose branch holds nothing is another matter: there, a first code step without a commit has failed.
+  await human('POST', `/api/items/${second}/move`, { status: 'Backlog' });
+  const third = await itemIn('To Do', { title: 'Third' });
+  run = await runHarness({ ...quick, STUB_MODE: 'noop' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(third)).comments.at(-1).body, /Aider finished without committing any change\./);
+
+  // A board that is not there at all when the harness starts: the same exit code, after the same wait.
+  const closed = http.createServer();
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const nowhere = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  run = await runHarness({ ...quick, BOTTHEBUILDER_URL: nowhere, HARNESS_BOARD_WAIT_SECONDS: '0.2' });
+  assert.equal(run.code, 3, run.stdout);
+  assert.match(run.stdout, /could not be reached for 0\.2 seconds/);
+});
+
+test('harness.py stops a step with everything it started when its time is up, and is not held up by what a tool leaves running', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Tests', kind: 'test', command: 'echo started; (sleep 2.5 && touch "$TMPDIR/mark") & sleep 60' }] });
+  const { dir, runHarness } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The coding tool does not finish, and has started a program of its own. When the time limit is up both are
+  // stopped, and the harness does not wait for either. (Whether the program got to leave its mark is looked at
+  // further down, when it would have had the time to.)
+  const first = await itemIn('To Do', { title: 'Hangs' });
+  const hangBegan = Date.now();
+  let run = await runHarness({ STUB_MODE: 'hang', HARNESS_TIMEOUT_MINUTES: '0.02' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.ok(Date.now() - hangBegan < 20_000, 'stopped at the time limit, not when the stand-in would have finished');
+  assert.match((await item(first)).comments.at(-1).body, /at step 1\/2 "Write the code": The step did not finish within its time limit of 0\.02 minutes, and Aider was stopped\.[\s\S]*thinking, for ever/);
+
+  // The tool does its work and ends, but leaves something running that keeps its output open (a server it started
+  // in the background, say). The step is done when the tool is done.
+  const lingerBegan = Date.now();
+  run = await runHarness({ STUB_MODE: 'linger' });
+  assert.equal(run.code, 0, run.stdout);
+  assert.ok(Date.now() - lingerBegan < 20_000, 'not held up until the program that was left running ends');
+  assert.match(run.stdout, /the program has ended, but something it started keeps its output open; that is not waited for/);
+  assert.equal((await item(first)).pipeline_step, 1);
+  process.kill(Number(readFileSync(join(dir, 'linger.pid'), 'utf8')));
+  await pause(Math.max(0, 4500 - (Date.now() - hangBegan)));
+  assert.equal(existsSync(join(dir, 'still-alive')), false, 'what the tool that hung had started was stopped with it');
+
+  // The command of a test step is stopped the same way, with what it started.
+  const commandBegan = Date.now();
+  run = await runHarness({ HARNESS_TIMEOUT_MINUTES: '0.02', TMPDIR: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(first)).comments.at(-1).body, /at step 2\/2 "Tests": The command `.*` did not finish within 0\.02 minutes and was stopped\.[\s\S]*started/);
+
+  // The time limit is for the step, not for each call of the tool: a step that calls its tool several times (a
+  // summary first, a long diff in parts) has one limit for all of them. Here the first call is quick, the second
+  // is stopped when the limit is up, and the third is not started any more.
+  const code = `
+import json, time, harness
+harness.start_clock()
+runs = []
+for seconds in ("0.2", "30", "30"):
+    began = time.monotonic()
+    code, _, stopped = harness.run_process(["sleep", seconds], "The tool", cwd=".")
+    runs.append([code, stopped, time.monotonic() - began])
+print("RUNS " + json.dumps(runs))
+`;
+  const { stdout } = await promisify(execFile)(python, ['-c', code], { cwd: ROOT, env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', HARNESS_TIMEOUT_MINUTES: '0.03' } });
+  const runs = JSON.parse(stdout.split('RUNS ')[1]);
+  const outOfTime = 'The step did not finish within its time limit of 0.03 minutes, and The tool was stopped.';
+  assert.deepEqual(runs.map(([exit, stopped]) => [exit, stopped]), [[0, null], [null, outOfTime], [null, outOfTime]]);
+  assert.ok(runs[1][2] < 5 && runs[2][2] < 1, `the second call got what was left of the limit, the third nothing: ${runs.map((entry) => entry[2].toFixed(1))}`);
+
+  await pause(Math.max(0, 4500 - (Date.now() - commandBegan)));
+  assert.equal(existsSync(join(dir, 'mark')), false, 'what the command of the test step had started was stopped with it');
+});
+
+test('harness.py says on the ticket why it stopped, also for an error nobody foresaw', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn } = await start(t);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Write the code', kind: 'code', prompt: 'Implement.' }, { name: 'Review', kind: 'analyse', prompt: 'Review.' }] });
+  const { runHarness, stubCalls } = harnessSetup(t, base);
+  const front = await boardFront(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+
+  // The ticket's changes hold a byte that is not UTF-8 (a file in another encoding). The diff is read all the same,
+  // with the byte replaced, and the step that is shown the diff runs.
+  const first = await itemIn('To Do', { title: 'Menu' });
+  assert.equal((await runHarness({ STUB_MODE: 'latin1' })).code, 0);
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(stubCalls().at(-1).prompt, /\n\+caf\ufffd au lait\n/, 'the diff reached the prompt, with the byte it could not read replaced');
+  assert.equal((await item(first)).status, 'Review');
+
+  // Something goes wrong that the harness has no message for: here the tool deletes the working copy, so the git
+  // command after it cannot even be started. The ticket says so, the log has the traceback, and the run ends as a
+  // failed step (exit code 1), which sets the ticket aside.
+  const second = await itemIn('To Do', { title: 'Wrecked' });
+  run = await runHarness({ STUB_MODE: 'wreck' });
+  assert.equal(run.code, 1, run.stdout);
+  let ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 0]);
+  assert.match(
+    ticket.comments.at(-1).body,
+    /^The harness stopped on this ticket at step 1\/2 "Write the code": The harness ran into an error it did not expect \(FileNotFoundError: .*\)\. The log of this run has the details; the fault may well be in BotTheBuilder and not in the ticket\.\n\nLast output:\n```\ntidying up\n```\n\nThe ticket is still In Progress at this step, and BotTheBuilder has set it aside/,
+  );
+  assert.match(run.stdout, /\[harness\] an error the harness did not expect:\nTraceback \(most recent call last\):[\s\S]*FileNotFoundError[\s\S]*\[harness\] FAILED: The harness ran into an error it did not expect/);
+
+  // A step that was done but that the board does not take (anything but "the ticket is gone") is said on the ticket too.
+  front.down = (request) => (request.endsWith('/step') ? 422 : null);
+  run = await runHarness({ BOTTHEBUILDER_URL: front.url });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, new RegExp(`^The harness stopped on this ticket at step 1/2 "Write the code": Reporting step 1/2 "Write the code" of ticket #${second} failed \\(HTTP 422\\)`));
+  front.down = () => null;
+  assert.equal((await runHarness({ BOTTHEBUILDER_URL: front.url, STUB_MODE: 'noop' })).code, 0);
+  // So is a hand-over for review that fails, after the last step was done and reported.
+  front.down = (request) => (request.endsWith('/review') ? 400 : null);
+  run = await runHarness({ BOTTHEBUILDER_URL: front.url });
+  assert.equal(run.code, 1, run.stdout);
+  ticket = await item(second);
+  assert.deepEqual([ticket.status, ticket.pipeline_step], ['In Progress', 2]);
+  assert.match(ticket.comments.at(-1).body, new RegExp(`^The harness stopped on this ticket at the hand-over for review: Submitting ticket #${second} for review failed \\(HTTP 400\\)`));
+  front.down = () => null;
+  assert.equal((await runHarness({ BOTTHEBUILDER_URL: front.url })).code, 0);
+  assert.equal((await item(second)).status, 'Review');
 });
 
 // A pipeline with a shape, used by the tests below. Its stages: Plan; Build; Review and Tests side by side; Fix; QA.
@@ -7756,6 +8450,15 @@ test('harness.py does a screenshot step: it starts the app, takes a picture of e
   run = await runHarness({ HARNESS_SCREENSHOT_CMD: '' });
   assert.equal(run.code, 1, run.stdout);
   assert.match((await item(second)).comments.at(-1).body, /A screenshot step needs a browser: Playwright with Chromium, as the default harness image has it\./);
+  assert.equal(await answering(), false);
+  // A command for the pictures that does not finish is stopped when the step's time is up, and one that cannot be
+  // started is named. Both are said on the ticket, and the app is not left running.
+  run = await runHarness({ HARNESS_SCREENSHOT_CMD: 'sh -c "sleep 30"', HARNESS_TIMEOUT_MINUTES: '0.04' });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /at step 2\/3 "Look at it": The screenshot command did not finish within \d+ seconds for http:\/\/127\.0\.0\.1:\d+\/ and was stopped\./);
+  run = await runHarness({ HARNESS_SCREENSHOT_CMD: join(dir, 'no-such-camera') });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match((await item(second)).comments.at(-1).body, /The screenshot command \(HARNESS_SCREENSHOT_CMD\) could not be started: .*No such file or directory/);
   assert.equal(await answering(), false);
 
   // The project's download cache: if one is mounted, the package managers are pointed at it, also in the commands

@@ -469,13 +469,25 @@ the supervisor acts on it in `settle`, once the run is recorded:
 | --- | --- | --- |
 | 0, step not completed | the run got nowhere (`no_progress`) | the item is put on hold (`stalled`) |
 | 1 | the step failed (`TicketFailed`); the harness has commented | the item is put on hold (`failed`) |
-| 3 | the step failed in a way that may pass (`Transient`) | `db.scheduleRetry`: `retries` + 1 and `retry_at` in 1, 5, 15, 30 or 60 minutes (`RETRY_DELAYS_MS`), while `retries` is below the setting `retry_limit`; after that the item is put on hold (`failed`) |
+| 3 | the step failed in a way that may pass (`Transient`), or the board did not answer the harness for minutes (`Unreachable`) | `db.scheduleRetry`: `retries` + 1 and `retry_at` in 1, 5, 15, 30 or 60 minutes (`RETRY_DELAYS_MS`), while `retries` is below the setting `retry_limit`; after that the item is put on hold (`failed`) |
 | 2 | configuration problem (`ConfigError`) | nothing is settled: the container holds everything until Start |
 | stopped by the human | | the same |
 
 - All of this applies to an item that is In Progress and claimed by the
   harness's agent. A failure that cannot be pinned on such an item (the
   container ended before it claimed) is left to `held`.
+- The board being restarted (`board_request` in `harness.py`): every request
+  of the harness to the board that gets no answer (connection refused or cut
+  off) or a 5xx answer is sent again every `HARNESS_BOARD_RETRY_SECONDS` (5)
+  for up to `HARNESS_BOARD_WAIT_SECONDS` (300), which covers the restart of
+  an update (`docker compose up -d --build`) with room to spare. A 4xx is an
+  answer and is not asked for again. When the wait runs out the run ends
+  with exit code 3, not 2: the ticket the harness holds gets a retry
+  scheduled like after provider trouble, and the other slots go on, where a
+  configuration problem would hold them all. Once given up, the board is not
+  waited for again in that run. If that happens before the ticket was
+  claimed, the first rule above applies and the container holds everything
+  until Start, as any failure before a claim does.
 - What may pass (`failure` and `PROVIDER_TROUBLE` in `harness.py`): when a
   step fails without a result (the tool exited with an error, wrote no
   answer, or the first code step changed nothing), the last output is
@@ -620,6 +632,20 @@ projects (`harness_config`) or for one (`project_config`; `deliveryFor`).
   handed to git by a credential helper defined on the command line, so it is
   in no URL, no command line and no file. What git printed is passed back
   with anything that looks like credentials in an address removed.
+- The push never runs git inside the project's repository, because that
+  repository is written to by harness containers, which run what a model
+  wrote: git would apply its configuration (a `url.<x>.insteadOf` or a
+  `pushurl` that sends the push elsewhere) and run its hooks (a `pre-push`
+  that reads the environment), with the token at hand. Instead the script
+  reads the address of `origin` from `.git/config` as a file (`git config
+  --file`, includes not followed), asks for the branches the way a remote's
+  are asked for (`git ls-remote`, served by `git upload-pack`, which runs
+  nothing a repository configures), and pushes from an empty bare repository
+  of its own in `/tmp` that borrows the project's objects through
+  `objects/info/alternates`, with `core.hooksPath=/dev/null`. The credential
+  helper is bound to the address of the expected host
+  (`credential.<address>.helper`) and every other helper is switched off, so
+  a host the push is redirected to is given nothing.
 
 ### Notes on lines of the changes
 
@@ -1176,6 +1202,17 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
   repository, at `/repo`), network `agent-net`, all capabilities dropped,
   `no-new-privileges`, not privileged, no restart policy, an init process so
   that stop is prompt.
+- Limits: every harness container gets `PidsLimit` 4096 (`HARNESS_PIDS_LIMIT`),
+  far above what a build needs and low enough to stop a fork bomb. Memory
+  and processors are limited only if the host says so: `HARNESS_MEMORY`
+  (`memoryLimit`: a size as `docker run --memory` takes it, at least 6m;
+  sets `Memory`, and `MemorySwap` to the same value, so no swap comes on
+  top) and `HARNESS_CPUS` (`cpuLimit`: a number of processors; sets
+  `NanoCpus`). They are per container. Both are settings of the launcher
+  only: not forwarded to the harness, and refused from a caller. A value
+  that is not a limit refuses every start (HTTP 400, which the board shows
+  as the reason nothing starts) and is printed in the launcher's log at
+  startup; the launcher itself keeps running.
 - What a caller may choose, and nothing more:
   - The repository, by name. The projects folder (`HARNESS_PROJECTS_DIR` on
     the host) is mounted read-only into the launcher at `/projects`.
@@ -1205,6 +1242,19 @@ the unix socket with `node:http` and offers a fixed set of internal routes:
     one commit by "BotTheBuilder". The name reaches the script as an environment
     variable, never as script text. The launcher waits for the container,
     passes on its output if it failed, and removes it. One creation at a time.
+  - One-off containers in general (`runHelper`; they create a repository,
+    merge, read a diff, push): each kind has one fixed container name, so one
+    of a kind runs at a time and a second request of that kind is refused
+    ("busy") until the first is over. Different kinds do not wait for each
+    other. Each kind has a time limit (`HELPER_TIMEOUT_MS`: one minute to
+    create a repository, two to merge and to read a diff, ten to push). A
+    container that is not done by then is removed with force, which kills
+    it, and the request is refused with a message that says so; what it had
+    printed is not passed on. So a helper that stalls, such as a push on a
+    connection that went dead, ends by itself and blocks nothing after it.
+    The push also gives up on its own when the connection carries less than
+    1000 bytes a second for a minute (`http.lowSpeedLimit`,
+    `http.lowSpeedTime`).
   - A request that breaks these rules is refused with HTTP 400 before Docker
     is contacted.
 - Start sequence: remove the previous `botthebuilder-harness` (kept until then for its
@@ -1326,7 +1376,8 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
   The script prints `git diff --numstat` and the patch of
   `base...branch` (three dots: what the branch added since it left the base),
   with `--no-ext-diff --no-textconv`, so nothing configured in the repository
-  is run. The patch is cut off after 400,000 bytes (`truncated`).
+  is run; hooks and the file-system monitor are off as in the merge
+  (`NO_HOOKS`). The patch is cut off after 400,000 bytes (`truncated`).
 - No branch gives `found: false`, not an error. A refusal by the launcher is
   a 409, an unreachable launcher a 502, no launcher a 409.
 - The board renders the patch line by line with `textContent`; the colour of a
@@ -1353,9 +1404,21 @@ the ticket delivers it.
   with the fixed `MERGE_SCRIPT`:
   - The branch is found by ticket number (`botthebuilder/<id>` or `botthebuilder/<id>-*`), so no
     branch name comes from the caller, and nothing but a ticket branch can be
-    merged. No such branch means there is nothing to deliver.
+    merged. No such branch means there is nothing to deliver. Two such
+    branches are a refusal that names both (`FIND_BRANCH`, exit code 3; the
+    diff and the push refuse in the same words): which one holds the work
+    cannot be told, and the wrong one would be recorded as delivered.
   - The base branch is the one given (`base_branch` from the settings), else
-    the branch checked out in the repository.
+    the branch checked out in the repository. A ticket's own branch
+    (`botthebuilder/...`) is never taken that way: with one checked out and
+    no base branch set, the base is `main` if that branch exists, else
+    `master`, else the request is refused with a message that says to set
+    the base branch in Settings. Otherwise checking a ticket's branch out to
+    try it would make it the base: Done would "merge" it into itself, its
+    changes would be empty, and new tickets would start from it. The rule is
+    one snippet, `FIND_BASE`, in `MERGE_SCRIPT` and `DIFF_SCRIPT`;
+    `PUSH_SCRIPT` and `prepare_clone` in `harness.py` apply the same rule in
+    their own way, and say the same thing.
   - If the base branch is checked out, `git merge` runs in the working tree,
     so the files appear in the folder. Git refuses if that would overwrite
     uncommitted changes; on any failure the merge is aborted.
@@ -1363,6 +1426,14 @@ the ticket delivers it.
     with `git update-ref`, or, if it has diverged, a merge commit is built
     with `git merge-tree --write-tree` and `git commit-tree`. A conflict is a
     refusal.
+  - The script notes at its start which commits the base branch and the
+    ticket's branch stand at, and works with those two. The base branch is
+    moved with `git update-ref <ref> <new> <old>`, which git carries out only
+    if the branch still stands at `<old>`. If a commit arrived on it
+    meanwhile (the human committed, a pull was made), the merge is refused
+    with exit code 5 and "The base branch ... was changed by something else
+    while the merge was being made", instead of the branch being set to a
+    commit that does not contain what arrived. Asking again merges.
   - A conflict has its own exit code, 6, and the last line names the
     conflicting files. `mergeTicket` marks the refusal (`conflict` on the
     `Refused` error and in the launcher's HTTP answer), and the server passes
@@ -1371,7 +1442,16 @@ the ticket delivers it.
     to To Do with the message as the comment and `restart_step` set to the
     first code step). Every other refusal stays a plain message.
   - After a merge the ticket's branch is deleted (it is fully contained in the
-    base branch); if it is the branch checked out, it stays.
+    base branch); if it is the branch checked out, it stays. So it does if a
+    harness delivered another commit to it while the merge was made: only a
+    branch that still is what was merged is removed.
+  - No hook of the repository is run, by the merge or by anything else in
+    the script, and the file-system monitor its configuration can name is
+    not started: the script begins by setting `core.hooksPath=/dev/null` and
+    `core.fsmonitor=false` for all its git commands (`NO_HOOKS`, through
+    `GIT_CONFIG_COUNT`, which wins over the repository's own configuration).
+    A `post-merge` hook of your own therefore does not run for these merges
+    either. See "Security model" for what that does and does not cover.
 - On success `merged_at` is set and a comment by `BotTheBuilder` records what was
   merged where.
 
@@ -1555,10 +1635,18 @@ comments.
 
 Per step:
 
-- Branch `botthebuilder/<id>-<slug of the title>`. If that branch already exists in the
-  repository (an earlier step or an earlier, rejected round) it is continued;
-  otherwise it starts from the base branch (`HARNESS_BASE_BRANCH`, default the
-  branch checked out in the repository at harness start).
+- Branch `botthebuilder/<id>-<slug of the title>`. The harness first looks
+  for a branch the repository already has for the ticket, by its number
+  (`ticket_branches`: `botthebuilder/<id>` or `botthebuilder/<id>-*`), and
+  continues on it (an earlier step or an earlier, rejected round pushed it);
+  the name is worked out from the title only when there is none. So the
+  branch keeps the title the ticket had when its work began, and renaming a
+  ticket under way does not start a second branch and leave the work behind
+  on the first. Two branches for one ticket fail the step with a comment
+  that names them. A new branch starts from the base branch (`HARNESS_BASE_BRANCH`, default the
+  branch checked out in the repository at harness start; if that is a
+  ticket's branch, `main`, else `master`, else a configuration problem: see
+  "Delivery").
 - The prompt holds the step's number, name and instructions, the ticket's
   title, description and acceptance criteria, the conversation on the ticket
   and what was changed for it so far. The last two are bounded; see "Long
@@ -1635,7 +1723,10 @@ Per step:
   step reports `send_back` with what the app printed. A missing browser, an
   upload that fails, and exit codes 126 and 127 fail the run instead.
   `HARNESS_SCREENSHOT_CMD` (host only) replaces the browser with a command
-  that is given an address and a file name.
+  that is given an address and a file name. It runs in a process group of
+  its own with a limit of two minutes a page, or what the step has left if
+  that is less; one that does not finish in time, or cannot be started,
+  fails the step with a comment that says so.
 - Screenshots reach later steps like any attached image (`fetch_attachments`;
   the prompt says which pictures the harness took, and in which step).
 - A `test` step (`run_command`): the command runs with `sh -c` in the clone,
@@ -1664,11 +1755,19 @@ Per step:
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
-  produce at least one commit, otherwise it fails (unless it sends the ticket
+  leave work on the ticket's branch, otherwise it fails (unless it sends the ticket
   back, in which case what the model wrote is reported as the reason); later `code` steps may
   find nothing to do ("fix the review findings" after a clean review). "No
   commit" is treated as failure on purpose: Aider 0.86 exits with code 0 even
-  when the model provider rejects the API key.
+  when the model provider rejects the API key. What is counted is what the
+  branch holds against the base branch (`git rev-list --count
+  origin/<base>..HEAD`), not what this run added: a run that pushed its
+  commits and then could not report the step (the board was away for longer
+  than the harness waits) is done again, finds nothing more to do, and must
+  not fail for it. The same holds for the first code step of a later round
+  after a rejection, whose branch holds the earlier round's work: it may
+  find nothing to do, and its result says how many commits the branch
+  already holds.
 - Runaway guard: while Aider runs, the harness reads its output line by line.
   If the last 200 substantial lines (20 characters or more) contain at most
   30 different ones, the model is repeating itself and Aider is stopped; so
@@ -1685,6 +1784,18 @@ Per step:
   and Aider's last output, leaves the ticket In Progress at that step and
   exits with code 1. Starting again retries the same step; completed steps
   are kept.
+- Every failure of a step leaves that comment (`failed_on_ticket`), not only
+  the ones the harness has a message for. `run_step` catches whatever is
+  raised between checking out the branch and reporting the step, except a
+  configuration problem and an unreachable board. An error nobody foresaw (a
+  fault of the harness itself, a file it cannot write, output of a tool in a
+  form it does not know) is reported as such with its type and text, its
+  traceback goes to the log of the run, and the run ends like any failed
+  step, with exit code 1. The same holds when the board does not take the
+  step's report (anything but 200 and 409) and when the hand-over for review
+  fails. A planning run reports such an error as the plan's error.
+- What git prints is decoded with `errors="replace"` (`git`): a diff shows
+  the bytes of the files, which need not be UTF-8.
 - After the last step: the summary says whether the ticket was sent back on
   the way and, if `pipeline_unresolved` is set, carries a warning that not
   every step was satisfied. It names the branch, its commits and changed
@@ -1692,12 +1803,29 @@ Per step:
   derived from those changed files: paths under `docs/`, Markdown and similar,
   or OpenAPI files count as documentation; if there are none, `docs_updated`
   is false with that as the reason.
-- `HARNESS_TIMEOUT_MINUTES` applies to each step.
+- `HARNESS_TIMEOUT_MINUTES` applies to each step, as one deadline for
+  everything the step runs (`start_clock`, `time_left`). A step can call its
+  coding tool many times (a summary of the conversation first, a long diff
+  part by part, then the step itself): each call gets what is left of the
+  limit, and a call for which nothing is left is not started. The command of
+  a test step has the same deadline.
+- Stopping (`run_process`, `run_command`): the tool or command is started in
+  a session of its own, so it heads a process group, and stopping it kills
+  the group (`kill_group`): the tool and what it started. The group is also
+  killed when the tool ends by itself, so nothing it left running outlives
+  its call. Its output is read by `read_output`, straight from the pipe with
+  `select` and never waited on for longer than half a second: once the tool
+  itself is gone, reading goes on for 3 seconds (`PIPE_GRACE_SECONDS`) and
+  then stops, even if something the tool started (a server in the
+  background, a process that moved to another session and escaped the kill)
+  still holds the pipe open. A plain line-by-line read would wait for that
+  process to end.
 
 Exit codes: 0 the step was completed or there was nothing to do, 1 the step
-failed, 2 configuration problem (no token, BotTheBuilder unreachable, no pipeline,
+failed, 2 configuration problem (no token or a wrong one, no pipeline,
 `/repo` not a git repository, no base branch), 3 the step failed because the
-model provider had trouble, so it may work later.
+model provider had trouble, or the board did not answer for
+`HARNESS_BOARD_WAIT_SECONDS`, so it may work later.
 
 ## Workflow state machine
 
@@ -1850,6 +1978,31 @@ Aider harness:
   never returned by any route, and is not given to the harness container.
   Anyone who can reach the board's API can publish a ticket's branch to its
   repository that way, which is what the feature is.
+- **The token and what is in the repository.** The repository the push
+  reads is one a harness container could write to, hooks and configuration
+  included, and code a model wrote runs there. The push helper is therefore
+  built so that nothing in the repository is executed or obeyed while the
+  token is in reach: no git command runs inside it, its hooks are never
+  looked at, its configuration is read only for the one value
+  `remote.origin.url` (as a file), and the credential helper answers for the
+  expected GitHub address alone. What is protected: the token cannot be
+  read by a planted hook, sent to an address a planted setting names, or
+  handed to a host the push is redirected to. What is not: the content of
+  the pushed branch is whatever the harness left on it, and the token is in
+  the helper container's environment, where anyone with access to Docker on
+  the machine can read it while the push runs.
+- **The helpers without a network** (merge, diff, creating a repository)
+  hold no secret and reach nothing but the one repository (the diff
+  read-only). Hooks and the file-system monitor are switched off in the merge
+  and the diff all the same, so that approving a ticket does not run a
+  planted `post-merge`. Still obeyed there, because git has no single switch
+  for them: clean/smudge filters and merge drivers that the repository's
+  configuration defines, which the merge into a checked-out base branch can
+  run. Such a program would run in the helper container, without network,
+  without credentials, as the harness's user, with write access to that one
+  repository only: nothing the code that planted it did not already have.
+  The helper that creates a repository works in a folder that did not exist
+  before, so there is nothing planted for it to meet.
 - **The board key.** Every route under `/api` except `/api/agent/...` and
   `/api/unlock` is answered only with the board key (the middleware in
   `createApp`; `resolveBoardKey`): `BOARD_KEY`, else a 192-bit random value
@@ -1917,6 +2070,12 @@ Aider harness:
   anyone who can reach it replace or remove them, but never returns them.
   They are handed to the harness container as environment variables, where
   code running in that container can read them.
+- **What the harness can use up.** A harness container may have at most
+  4096 processes. Its memory and processors are limited only if
+  `HARNESS_MEMORY` and `HARNESS_CPUS` are set in `.env`; without them, code
+  running there can use as much of both as Docker itself has. Disk is not
+  limited: the container writes to its own filesystem, to the repository
+  and, if switched on, to the download cache.
 - **What the harness can reach.** The `botthebuilder-harness` container has no Docker
   socket, no capabilities and no published ports. It has read-write access to
   the selected repository (it must push branches into it), the model
@@ -1932,8 +2091,14 @@ Aider harness:
   container against code the model wrote.
 - **Repository write access.** Because `/repo` is writable, code running in
   the harness container could in principle alter the repository beyond adding
-  branches, including its git hooks. The harness script itself only clones
-  from it and pushes ticket branches.
+  branches, including its git hooks and its configuration. The harness
+  script itself only clones from it and pushes ticket branches. BotTheBuilder's
+  own helpers do not run such hooks (above), but nothing protects your own
+  use of the folder: a hook planted in `.git/hooks` runs when you commit,
+  merge or check out there yourself, with your rights. This is the price of
+  letting an agent write to a repository you also work in; a model that is
+  merely wrong does not do it, one that was talked into it by what it read
+  could.
 
 Known limits, accepted for a local tool:
 
@@ -1992,17 +2157,23 @@ The `harness-launcher` service runs `node launcher.js` from the same image:
   build `botthebuilder-harness:local` from `Dockerfile.harness`; its container runs
   `true` and exits (no network, read-only, no capabilities). The Dockerfile
   takes the Aider image (`HARNESS_BASE_IMAGE`, default
-  `paulgauthier/aider-full:latest`) and copies the `node` binary and npm from
+  `paulgauthier/aider-full:v0.86.2`: a version and not `latest`, because
+  `harness.py` reads Aider's chat history file and its "Tokens:" lines, and
+  a rebuild must not change their form unnoticed; the same default stands in
+  `Dockerfile.harness` and `docker-compose.yml`, and a test keeps them
+  equal) and copies the `node` binary and npm from
   `node:26.13.1-slim` into it (both are Debian 12), then installs pytest at
   a fixed version with pip, as the image's unprivileged user, into the Python
   environment Aider and `python3` use. At that version pytest adds three
   packages and changes none of Aider's; the build ends with `aider --version`
   so that it fails if Aider no longer starts. pytest is the one thing the
   build downloads (from PyPI). The launcher is given `HARNESS_IMAGE=botthebuilder-harness:local`
-  unless `.env` names another image. If that local image is missing, the
+  unless `.env` names another image, and uses that same name if it is given
+  none at all (`readConfig`). If that local image is missing, the
   launcher does not try to pull it (it exists on no registry): the start fails
   with a message that says to build it.
-- Its environment is `.env` (optional) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
+- Its environment is `.env` (optional, and where `HARNESS_MEMORY` and
+  `HARNESS_CPUS` come from) plus `HARNESS_REPO`, `HARNESS_IMAGE`,
   `HARNESS_NETWORK`, `BOTTHEBUILDER_URL`, `AGENT_NAME` and `PORT=8001`. The image's
   healthcheck works for it unchanged, because it calls `/healthz` on `PORT`.
 - The `botthebuilder-harness` container is created through the Docker API, not by

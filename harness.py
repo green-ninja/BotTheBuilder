@@ -39,16 +39,19 @@ the mounted repository.
 Exit codes: 0 = the step was completed (or there was nothing to do), 1 = the
 step failed (the ticket stays In Progress at that step, with a comment that
 says why), 2 = configuration problem, 3 = the step failed in a way that may
-pass by itself (the model provider had trouble), so it is worth trying again
-later.
+pass by itself (the model provider had trouble, or BotTheBuilder did not
+answer for minutes), so it is worth trying again later.
 
 Python standard library only; it must run on the Python of the Aider image.
 """
 
+import codecs
 import collections
+import http.client
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -56,6 +59,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -122,6 +126,9 @@ LOOP_WINDOW = 200
 LOOP_DISTINCT = 30
 LOOP_MIN_LINE = 20
 OUTPUT_TAIL_LINES = 40
+# How long the output of a program is still read after the program itself has ended or was stopped. Something it
+# started may hold the output open for much longer (a server left running in the background); that is not waited for.
+PIPE_GRACE_SECONDS = 3
 MAX_FOLLOW_UPS = 3  # how many follow-up tickets one step may suggest
 MAX_LESSONS = 2  # how many lessons one step may propose
 COMMAND_TAIL_LINES = 120  # how much of a test step's output is kept for the ticket
@@ -151,6 +158,11 @@ SHOTS_DIR = os.path.join(WORK_DIR, "screenshots")
 # given an address and a file name and writes a PNG picture of the page there. A setting of the host only.
 SHOT_CMD = shlex.split(os.environ.get("HARNESS_SCREENSHOT_CMD", ""))
 CHECK_KINDS = ("test", "screenshot")  # steps without a model, which send the ticket back to a code step
+# BotTheBuilder is restarted when it is updated ("docker compose up -d --build"), which takes it away for a
+# minute or so in the middle of whatever step is running. A request it does not answer is therefore tried again
+# for this long, with this pause between two tries, before the harness gives up.
+BOARD_WAIT_SECONDS = float(os.environ.get("HARNESS_BOARD_WAIT_SECONDS", "300"))
+BOARD_RETRY_SECONDS = float(os.environ.get("HARNESS_BOARD_RETRY_SECONDS", "5"))
 DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
 DOC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml")
 
@@ -165,6 +177,16 @@ class TicketFailed(Exception):
 
 class Transient(TicketFailed):
     """The step failed, but for a reason that may pass: the model provider had trouble (exit code 3)."""
+
+
+class Unreachable(Exception):
+    """BotTheBuilder did not answer for as long as the harness waits for it (exit code 3).
+
+    Not a TicketFailed: there is nobody to report the failure to. The exit
+    code is the one for "it may pass", so that the supervisor tries this
+    ticket's step again later instead of holding every harness container, as
+    it does for a configuration problem.
+    """
 
 
 # What a coding tool prints when the model provider, not the task, is the problem: too many requests, an
@@ -194,6 +216,41 @@ def log(message):
 # --- BotTheBuilder API -------------------------------------------------------------
 
 
+BOARD = {"lost": False}  # set once BotTheBuilder was given up on, so that nothing after that waits for it all over again
+
+
+def board_request(request, timeout=30):
+    """Sends one request to BotTheBuilder. Returns (status, the body as bytes).
+
+    No answer at all (the connection is refused or breaks off: the board is
+    being restarted) and an answer that says the server itself has trouble
+    (5xx) are waited out: the request is sent again after a pause, for up to
+    BOARD_WAIT_SECONDS. Any other answer is the answer, also a 4xx: asking
+    again would not change it. Raises Unreachable when the wait is over.
+    """
+    deadline = time.monotonic() + BOARD_WAIT_SECONDS
+    waiting = False
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if waiting:
+                    log("BotTheBuilder answers again")
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            if error.code < 500:
+                return error.code, error.read()
+            problem = "it answered HTTP %d" % error.code
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            problem = str(getattr(error, "reason", "") or error)
+        if BOARD["lost"] or time.monotonic() + BOARD_RETRY_SECONDS > deadline:
+            BOARD["lost"] = True
+            raise Unreachable("BotTheBuilder at %s could not be reached for %g seconds (%s)." % (BOTTHEBUILDER_URL, BOARD_WAIT_SECONDS, problem))
+        if not waiting:
+            log("BotTheBuilder at %s cannot be reached (%s); trying again for up to %g seconds" % (BOTTHEBUILDER_URL, problem, BOARD_WAIT_SECONDS))
+            waiting = True
+        time.sleep(BOARD_RETRY_SECONDS)
+
+
 def api(method, path, body=None):
     """Calls the agent API. Returns (status, parsed JSON or None)."""
     data = None if body is None else json.dumps(body).encode()
@@ -201,28 +258,16 @@ def api(method, path, body=None):
     request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
     if data is not None:
         request.add_header("Content-Type", "application/json")
-    last_error = None
-    for attempt in range(5):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, parse_json(response.read())
-        except urllib.error.HTTPError as error:
-            return error.code, parse_json(error.read())
-        except (urllib.error.URLError, OSError) as error:
-            last_error = error
-            time.sleep(2 * (attempt + 1))
-    raise ConfigError("Cannot reach BotTheBuilder at %s: %s" % (BOTTHEBUILDER_URL, last_error))
+    status, raw = board_request(request)
+    return status, parse_json(raw)
 
 
 def download(path):
     """Fetches a file from the agent API. Returns its bytes, or None if the server does not hand it out."""
     request = urllib.request.Request(BOTTHEBUILDER_URL + "/api/agent" + path)
     request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return response.read()
-    except (urllib.error.URLError, OSError):
-        return None
+    status, raw = board_request(request, timeout=120)
+    return raw if status == 200 else None
 
 
 def fetch_attachments(item):
@@ -268,7 +313,9 @@ def comment(item_id, text):
 
 
 def git(*args, cwd=CLONE, check=True):
-    result = subprocess.run(["git"] + list(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # What git prints is not always UTF-8: a diff shows the bytes of the files, whatever their encoding. A byte that
+    # cannot be decoded is replaced, never an error: the text is for prompts and comments.
+    result = subprocess.run(["git"] + list(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if check and result.returncode != 0:
         raise TicketFailed("git %s failed:\n%s" % (" ".join(args), result.stdout.strip()))
     return result.stdout.strip()
@@ -279,17 +326,27 @@ def prepare_clone():
     global BASE_BRANCH
     # The mounted repository usually belongs to another user id.
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=False)
-    inside = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--git-dir"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    inside = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--git-dir"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if inside.returncode != 0:
         raise ConfigError("%s is not a git repository (HARNESS_REPO must point at one): %s" % (REPO_DIR, inside.stdout.strip()))
     if not BASE_BRANCH:
         BASE_BRANCH = git("rev-parse", "--abbrev-ref", "HEAD", cwd=REPO_DIR, check=False)
         if BASE_BRANCH in ("", "HEAD"):
             raise ConfigError("The repository is not on a branch. Check out a branch or set HARNESS_BASE_BRANCH.")
+        if BASE_BRANCH.startswith("botthebuilder/"):
+            # The human has a ticket's branch checked out, to try the work. That is never the branch tickets start
+            # from and are merged into (the same rule as FIND_BASE in launcher.js).
+            found = [name for name in ("main", "master") if git("rev-parse", "--verify", "--quiet", "refs/heads/" + name, cwd=REPO_DIR, check=False)]
+            if not found:
+                raise ConfigError(
+                    "The repository has a ticket's branch checked out (%s), and has neither a branch main nor a branch master to take as the base branch instead. "
+                    "Set the base branch in Settings." % BASE_BRANCH
+                )
+            BASE_BRANCH = found[0]
 
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)
-    cloned = subprocess.run(["git", "clone", "--quiet", REPO_DIR, CLONE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cloned = subprocess.run(["git", "clone", "--quiet", REPO_DIR, CLONE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if cloned.returncode != 0:
         raise ConfigError("Could not clone %s: %s" % (REPO_DIR, cloned.stdout.strip()))
     if git("rev-parse", "--verify", "--quiet", "origin/" + BASE_BRANCH, check=False) == "":
@@ -303,18 +360,41 @@ def prepare_clone():
 
 
 def branch_name(item):
+    """The name a ticket's branch is given when its work begins: the ticket's number and its title of that moment."""
     slug = re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")[:40].strip("-")
     return "botthebuilder/%d-%s" % (item["id"], slug) if slug else "botthebuilder/%d" % item["id"]
 
 
-def checkout_ticket_branch(branch):
-    """Continues the ticket's branch if an earlier round pushed it, else starts it from the base branch."""
+def ticket_branches(item_id):
+    """The branches the mounted repository has for a ticket (after a fetch): botthebuilder/<id> and botthebuilder/<id>-..."""
+    prefix = "refs/remotes/origin/"
+    listed = git("for-each-ref", "--format=%(refname)", "%sbotthebuilder/%d" % (prefix, item_id), "%sbotthebuilder/%d-*" % (prefix, item_id))
+    return [name[len(prefix):] for name in listed.splitlines() if name.startswith(prefix)]
+
+
+def checkout_ticket_branch(item):
+    """Continues the ticket's branch if an earlier step or round pushed one, else starts it from the base branch.
+
+    Returns (the branch, whether it was there already). The branch is found by
+    the ticket's number, not worked out from its title: the name holds the
+    title the ticket had when the work began, and the human may have changed
+    the title since. A name worked out anew would start a second branch from
+    the base branch and leave the work so far behind on the first. Two
+    branches for one ticket are not chosen between (the same rule as
+    FIND_BRANCH in launcher.js).
+    """
     git("fetch", "--quiet", "--prune", "origin")
     git("reset", "--quiet", "--hard")
     git("clean", "-fdq")
-    existing = git("rev-parse", "--verify", "--quiet", "origin/" + branch, check=False) != ""
-    git("checkout", "--quiet", "-B", branch, "origin/" + (branch if existing else BASE_BRANCH))
-    return existing
+    found = ticket_branches(item["id"])
+    if len(found) > 1:
+        raise TicketFailed(
+            "Ticket #%d has more than one branch in the repository (%s), so it is not clear which one holds its work. "
+            "Delete the ones that do not (git branch -D <name>), then try again." % (item["id"], " ".join(found))
+        )
+    branch = found[0] if found else branch_name(item)
+    git("checkout", "--quiet", "-B", branch, "origin/" + (branch if found else BASE_BRANCH))
+    return branch, bool(found)
 
 
 def push_branch(branch):
@@ -325,7 +405,7 @@ def push_branch(branch):
     instant. That passes, so the push is tried a few times.
     """
     for attempt in range(4):
-        pushed = subprocess.run(["git", "push", "--quiet", "origin", branch], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        pushed = subprocess.run(["git", "push", "--quiet", "origin", branch], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         if pushed.returncode == 0:
             return
         if attempt < 3 and re.search(r"lock|another git process", pushed.stdout, flags=re.IGNORECASE):
@@ -345,7 +425,7 @@ def merge_base(branch):
     behind = int(git("rev-list", "--count", "HEAD..origin/" + BASE_BRANCH) or 0)
     if behind == 0:
         return 0, []
-    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + BASE_BRANCH], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + BASE_BRANCH], cwd=CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if merged.returncode == 0:
         log("merged %s into %s (it was %d commit(s) ahead)" % (BASE_BRANCH, branch, behind))
         return behind, []
@@ -1188,19 +1268,102 @@ def aider_command(prompt_file, kind, files=(), images=(), step_model="", bare=Fa
     return command + AIDER_ARGS + ["--file=" + path for path in files]
 
 
+# When the step this container does has to be over. One deadline for everything the step runs: a step can call its
+# coding tool many times (a summary of the conversation first, a long diff part by part, then the step itself),
+# and with a time limit for each call it could take many times the limit the human set.
+DEADLINE = {"at": None}
+
+
+def start_clock():
+    """Starts the time limit of the step (HARNESS_TIMEOUT_MINUTES) now."""
+    DEADLINE["at"] = time.monotonic() + TIMEOUT_MINUTES * 60
+
+
+def time_left():
+    """How many seconds the step has left before its time limit."""
+    if DEADLINE["at"] is None:
+        start_clock()
+    return DEADLINE["at"] - time.monotonic()
+
+
+def kill_group(process):
+    """Kills a program that was started in a process group of its own, and everything it started that is still in that group."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass  # nothing of it is left
+
+
+def feed(pipe, text):
+    """Writes `text` to the standard input of a program and closes it. Meant for a thread of its own: a program that does not read must not hold the harness up."""
+    data = text.encode("utf-8", errors="replace")
+    try:
+        while data:
+            data = data[os.write(pipe.fileno(), data):]
+        pipe.close()
+    except (OSError, ValueError):
+        pass  # the program ended without reading all of it
+
+
+def read_output(process, take):
+    """Hands what a program prints to `take`, line by line, until the program has ended.
+
+    The pipe is read directly and never waited on for longer than a moment,
+    instead of line by line through a file object. A program can end, or be
+    killed, while something it started still holds its output open: a server
+    left running in the background, a process that moved to a session of its
+    own and so escaped the kill of the group. A plain read would wait for
+    that to close the pipe, possibly for ever. Here, once the program itself
+    is gone, reading goes on for PIPE_GRACE_SECONDS (enough for what it had
+    printed) and then stops. Line ends are treated as in text mode.
+    """
+    fd = process.stdout.fileno()
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending, gone_at = "", None
+    while True:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        if ready:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break  # everything that could write to the pipe has closed it
+            text = pending + decoder.decode(chunk)
+            held = "\r" if text.endswith("\r") else ""  # may be the first half of a line end that is still coming
+            lines = text[: len(text) - len(held)].replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            pending = lines.pop() + held
+            for line in lines:
+                take(line + "\n")
+        if process.poll() is not None:
+            gone_at = gone_at or time.monotonic()
+            if time.monotonic() - gone_at > PIPE_GRACE_SECONDS:
+                log("the program has ended, but something it started keeps its output open; that is not waited for")
+                break
+    if pending.strip("\r"):
+        take(pending.rstrip("\r"))
+    process.wait()
+    process.stdout.close()
+
+
 def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
     """Runs a coding tool in the working copy (or in `cwd`) and passes what it prints on to the log.
 
     Returns (exit code or None if it was stopped, last lines of what was
-    logged, reason it was stopped or None). It is stopped when it exceeds the
-    time limit, when it keeps printing the same lines, or when it prints far
-    too much. `show`, if given, turns a line the tool printed into the text
-    to log, or None to log nothing for it.
+    logged, reason it was stopped or None). It is stopped when the step's time
+    limit is over (time_left: one limit for all the calls of a step), when it
+    keeps printing the same lines, or when it prints far too much. Stopping
+    kills the tool's whole process group, so also what the tool started.
+    `show`, if given, turns a line the tool printed into the text to log, or
+    None to log nothing for it.
     """
+    out_of_time = "The step did not finish within its time limit of %g minutes, and %s was stopped." % (TIMEOUT_MINUTES, name)
+    left = time_left()
+    if left <= 0:
+        return None, "", out_of_time  # an earlier call of this step used the time up
     log("running: " + " ".join(shlex.quote(part) for part in command))
     try:
+        # A session of its own makes the tool the head of a process group, which can be killed as a whole. No
+        # buffering: the pipes are read and written directly (read_output, feed).
         process = subprocess.Popen(
-            command, cwd=cwd or CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            command, cwd=cwd or CLONE, env=env, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, start_new_session=True
         )
     except OSError as error:
         raise TicketFailed(
@@ -1211,43 +1374,39 @@ def run_process(command, name, stdin_text=None, show=None, env=None, cwd=None):
     def stop(reason):
         if not stopped:
             stopped.append(reason)
-            process.kill()
-
-    def feed():
-        try:
-            process.stdin.write(stdin_text)
-            process.stdin.close()
-        except (OSError, ValueError):
-            pass  # the tool ended without reading all of it
+            kill_group(process)
 
     if stdin_text is not None:
-        threading.Thread(target=feed, daemon=True).start()
-    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop, ["%s did not finish within %g minutes and was stopped." % (name, TIMEOUT_MINUTES)])
+        threading.Thread(target=feed, args=(process.stdin, stdin_text), daemon=True).start()
+    timer = threading.Timer(left, stop, [out_of_time])
     timer.start()
     tail = []
     recent = collections.deque(maxlen=LOOP_WINDOW)
-    printed = 0
+    printed = [0]
+
+    def take(raw):
+        line = raw if show is None else show(raw)
+        if line is None:
+            return
+        if not line.endswith("\n"):
+            line += "\n"
+        print(line, end="", flush=True)
+        tail.extend(line.rstrip().splitlines())
+        del tail[:-OUTPUT_TAIL_LINES]
+        printed[0] += len(line)
+        text = line.strip()
+        if len(text) >= LOOP_MIN_LINE:
+            recent.append(text)
+        if len(recent) == LOOP_WINDOW and len(set(recent)) <= LOOP_DISTINCT:
+            stop("The model got stuck repeating the same lines over and over and was stopped.")
+        elif MAX_OUTPUT_CHARS and printed[0] > MAX_OUTPUT_CHARS:
+            stop("The model wrote more than %d characters without finishing and was stopped." % MAX_OUTPUT_CHARS)
+
     try:
-        for raw in process.stdout:
-            line = raw if show is None else show(raw)
-            if line is None:
-                continue
-            if not line.endswith("\n"):
-                line += "\n"
-            print(line, end="", flush=True)
-            tail.extend(line.rstrip().splitlines())
-            del tail[:-OUTPUT_TAIL_LINES]
-            printed += len(line)
-            text = line.strip()
-            if len(text) >= LOOP_MIN_LINE:
-                recent.append(text)
-            if len(recent) == LOOP_WINDOW and len(set(recent)) <= LOOP_DISTINCT:
-                stop("The model got stuck repeating the same lines over and over and was stopped.")
-            elif MAX_OUTPUT_CHARS and printed > MAX_OUTPUT_CHARS:
-                stop("The model wrote more than %d characters without finishing and was stopped." % MAX_OUTPUT_CHARS)
-        process.wait()
+        read_output(process, take)
     finally:
         timer.cancel()
+        kill_group(process)  # nothing the tool started outlives its call
     return (None if stopped else process.returncode), "\n".join(tail).strip(), (stopped[0] if stopped else None)
 
 
@@ -1534,31 +1693,33 @@ def run_command(command):
     """Runs the command of a test step in the working copy.
 
     Returns (exit code, or None if it ran out of time and was stopped; the
-    last lines it printed).
+    last lines it printed). The command runs in a process group of its own,
+    which is killed as a whole when the time is up and when the command ends.
     """
     env = command_env()
-    process = subprocess.Popen(
-        ["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
-    )
+    left = time_left()
+    if left <= 0:
+        return None, ""
+    process = subprocess.Popen(["sh", "-c", command], cwd=CLONE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, start_new_session=True)
     stopped = []
 
     def stop():
         stopped.append(True)
-        try:
-            os.killpg(process.pid, signal.SIGKILL)  # the command and everything it started
-        except OSError:
-            pass
+        kill_group(process)  # the command and everything it started
 
-    timer = threading.Timer(TIMEOUT_MINUTES * 60, stop)
+    timer = threading.Timer(left, stop)
     timer.start()
     tail = collections.deque(maxlen=COMMAND_TAIL_LINES)
+
+    def take(line):
+        print(line, end="" if line.endswith("\n") else "\n", flush=True)
+        tail.append(line.rstrip())
+
     try:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            tail.append(line.rstrip())
-        process.wait()
+        read_output(process, take)
     finally:
         timer.cancel()
+        kill_group(process)  # a server the command left running, say
     return (None if stopped else process.returncode), "\n".join(tail).strip()
 
 
@@ -1586,10 +1747,20 @@ def take_pictures(urls):
     if SHOT_CMD:
         for number, url in enumerate(urls, 1):
             path = os.path.join(SHOTS_DIR, "%d.png" % number)
-            done = subprocess.run(SHOT_CMD + [url, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=SHOT_PAGE_SECONDS * 4)
-            if done.returncode != 0 or not os.path.isfile(path):
-                raise TicketFailed("The screenshot command failed for %s (exit code %d):\n%s" % (url, done.returncode, done.stdout.strip()[-1500:]))
-            shots.append((path, url, [line for line in done.stdout.strip().splitlines() if line][:10]))
+            limit = max(1, min(SHOT_PAGE_SECONDS * 4, time_left()))  # its own limit, within what the step has left
+            try:
+                process = subprocess.Popen(SHOT_CMD + [url, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as error:
+                raise TicketFailed("The screenshot command (HARNESS_SCREENSHOT_CMD) could not be started: %s" % error)
+            try:
+                printed = process.communicate(timeout=limit)[0].decode("utf-8", errors="replace").strip()
+            except subprocess.TimeoutExpired:
+                raise TicketFailed("The screenshot command did not finish within %d seconds for %s and was stopped." % (limit, url))
+            finally:
+                kill_group(process)  # the command and whatever it started (a browser, say)
+            if process.returncode != 0 or not os.path.isfile(path):
+                raise TicketFailed("The screenshot command failed for %s (exit code %d):\n%s" % (url, process.returncode, printed[-1500:]))
+            shots.append((path, url, [line for line in printed.splitlines() if line][:10]))
         return shots
     try:
         from playwright.sync_api import sync_playwright  # not part of Python: it comes with the Aider image
@@ -1662,10 +1833,7 @@ def run_screenshots(item, step, index):
         shots = take_pictures(urls)
     finally:
         if process and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)  # the app and everything it started
-            except OSError:
-                pass
+            kill_group(process)  # the app and everything it started
     lines = []
     for number, (path, url, problems) in enumerate(shots, 1):
         name = "step-%d-page-%d.png" % (index + 1, number)
@@ -1676,13 +1844,9 @@ def run_screenshots(item, step, index):
         )
         request.add_header("Authorization", "Bearer " + AGENT_TOKEN)
         request.add_header("Content-Type", "image/png")
-        try:
-            with urllib.request.urlopen(request, timeout=120):
-                pass
-        except urllib.error.HTTPError as error:
-            raise TicketFailed("The screenshot of %s could not be attached to the ticket (HTTP %s): %s" % (url, error.code, (parse_json(error.read()) or {}).get("error")))
-        except (urllib.error.URLError, OSError) as error:
-            raise TicketFailed("The screenshot of %s could not be attached to the ticket: %s" % (url, error))
+        status, raw = board_request(request, timeout=120)
+        if status >= 300:
+            raise TicketFailed("The screenshot of %s could not be attached to the ticket (HTTP %s): %s" % (url, status, (parse_json(raw) or {}).get("error")))
         lines.append("- `%s`: %s" % (name, url))
         lines += ["  - " + problem[:300] for problem in problems]
     log("took %d screenshot(s)" % len(shots))
@@ -1786,6 +1950,58 @@ AFTER_TRANSIENT = (
 )
 
 
+def failed_on_ticket(item_id, where, caught, output=""):
+    """Says on the ticket why the harness stopped on it, and returns the TicketFailed the run is to end with.
+
+    `caught` is whatever was raised. A TicketFailed says itself what went
+    wrong. Anything else is an error nobody foresaw: a fault of the harness
+    itself, a file it could not read or write, a tool that printed something
+    in a form it does not know. It is reported on the ticket all the same,
+    because a run that ends without a word there leaves the human with a
+    ticket that stopped for no reason they can see; the traceback goes to the
+    log of the run.
+    """
+    failed = caught
+    if not isinstance(caught, TicketFailed):
+        log("an error the harness did not expect:\n" + "".join(traceback.format_exception(type(caught), caught, caught.__traceback__)).rstrip())
+        failed = TicketFailed(
+            "The harness ran into an error it did not expect (%s: %s). The log of this run has the details; the fault may well be in BotTheBuilder and not in the ticket."
+            % (type(caught).__name__, str(caught)[:500])
+        )
+    detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
+    comment(item_id, "The harness stopped on this ticket at %s: %s%s\n\n%s" % (where, failed, detail, AFTER_TRANSIENT if isinstance(failed, Transient) else AFTER_FAILURE))
+    return failed
+
+
+def report_step(item_id, label, index, result, send_back):
+    """Tells BotTheBuilder what a step concluded and logs what follows from it. Returns like run_step."""
+    report = {"step": index, "output": result[:60000], "result": "send_back" if send_back else "done", "agent": AGENT_NAME}
+    status, body = api("POST", "/items/%d/step" % item_id, report)
+    if status == 409:
+        # The human moved or archived the ticket meanwhile. Nothing more to do here.
+        log("ticket #%d: %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
+        return "gone"
+    if status != 200:
+        raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
+    POSITION["step"] = body.get("pipeline_step") or 0
+    if body.get("stage_waiting"):
+        log("ticket #%d: %s %s; the ticket waits for the steps that run beside it" % (item_id, label, "was not satisfied" if send_back else "done"))
+        return "waits"
+    if body.get("sent_back"):
+        if send_back:
+            log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, POSITION["step"] + 1))
+        else:
+            log("ticket #%d: %s done, but a step beside it was not satisfied: the ticket goes back to step %d" % (item_id, label, POSITION["step"] + 1))
+        return "back"
+    if body.get("moved_on"):
+        log("ticket #%d: %s %s: the ticket goes on to step %d" % (item_id, label, "was not satisfied" if send_back else "done, but a step beside it was not satisfied", POSITION["step"] + 1))
+    elif body.get("limit_reached"):
+        log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
+    else:
+        log("ticket #%d: %s done" % (item_id, label))
+    return "next"
+
+
 def run_step(item, steps, index, max_returns, questions=False, general="", lessons=()):
     """Runs one pipeline step for a claimed ticket and reports it.
 
@@ -1794,19 +2010,20 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     beside it), "asked" (the step asked the human a question; the ticket
     waits) or "gone" (the human took the ticket away meanwhile). POSITION
     says where the ticket stands afterwards. Raises TicketFailed if the
-    step could not be completed.
+    step could not be completed, whatever the reason, after it has said so
+    on the ticket (failed_on_ticket).
     """
     item_id = item["id"]
     step = steps[index]
     label = 'step %d/%d "%s"' % (index + 1, len(steps), step["name"])
-    branch = branch_name(item)
     # A step may be "not satisfied" if that leads somewhere: back to an earlier step, unless the human switched
     # send-backs off, or on to a later one.
     target = send_back_target(steps, index)
     may_send_back = target >= 0 and (target > index or max_returns > 0)
     output = ""
+    start_clock()
     try:
-        checkout_ticket_branch(branch)
+        branch, _ = checkout_ticket_branch(item)
         start = git("rev-parse", "HEAD")
         log("ticket #%d: %s, %s (branch %s)" % (item_id, item["title"], label, branch))
 
@@ -1879,9 +2096,16 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
                 )
             commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
-            if not commits and index == first_code_step and not send_back and not behind:
-                raise failure("%s finished without committing any change." % tool_name, output)
             result = "No changes were needed in this step."
+            if not commits and index == first_code_step and not send_back and not behind:
+                # The first code step has to leave work on the ticket's branch. What counts is what the branch holds
+                # against the base branch, not what this run added: a run of this step that had pushed its commits
+                # and then could not report them (the board was being restarted) is done again, and rightly finds
+                # nothing more to do.
+                held = int(git("rev-list", "--count", "origin/%s..HEAD" % BASE_BRANCH) or 0)
+                if not held:
+                    raise failure("%s finished without committing any change." % tool_name, output)
+                result = "No changes were needed in this step. The ticket's branch `%s` already holds %d commit(s) that `%s` does not have." % (branch, held, BASE_BRANCH)
             if commits:
                 changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
                 result = "Committed to `%s`:\n%s\n\nFiles changed in this step:\n%s" % (branch, commits, "\n".join("- " + path for path in changed))
@@ -1895,46 +2119,17 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             if send_back:
                 # The reason for sending back is what the model wrote; that is what the previous step needs to read.
                 result = "%s\n\n%s" % (answer[-6000:], result if commits else "No code was changed in this step.")
-    except TicketFailed as error:
-        detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
-        comment(
-            item_id,
-            "The harness stopped on this ticket at %s: %s%s\n\n%s" % (label, error, detail, AFTER_TRANSIENT if isinstance(error, Transient) else AFTER_FAILURE),
-        )
-        raise
-
-    report = {"step": index, "output": result[:60000], "result": "send_back" if send_back else "done", "agent": AGENT_NAME}
-    status, body = api("POST", "/items/%d/step" % item_id, report)
-    if status == 409:
-        # The human moved or archived the ticket meanwhile. Nothing more to do here.
-        log("ticket #%d: %s was not accepted: %s" % (item_id, label, (body or {}).get("error")))
-        return "gone"
-    if status != 200:
-        raise TicketFailed("Reporting %s of ticket #%d failed (HTTP %s): %s" % (label, item_id, status, (body or {}).get("error")))
-    POSITION["step"] = body.get("pipeline_step") or 0
-    if body.get("stage_waiting"):
-        log("ticket #%d: %s %s; the ticket waits for the steps that run beside it" % (item_id, label, "was not satisfied" if send_back else "done"))
-        return "waits"
-    if body.get("sent_back"):
-        if send_back:
-            log("ticket #%d: %s was not satisfied and sent the ticket back to step %d" % (item_id, label, POSITION["step"] + 1))
-        else:
-            log("ticket #%d: %s done, but a step beside it was not satisfied: the ticket goes back to step %d" % (item_id, label, POSITION["step"] + 1))
-        return "back"
-    if body.get("moved_on"):
-        log("ticket #%d: %s %s: the ticket goes on to step %d" % (item_id, label, "was not satisfied" if send_back else "done, but a step beside it was not satisfied", POSITION["step"] + 1))
-    elif body.get("limit_reached"):
-        log("ticket #%d: %s was not satisfied, but the send-back limit is used up; moving on" % (item_id, label))
-    else:
-        log("ticket #%d: %s done" % (item_id, label))
-    return "next"
+        return report_step(item_id, label, index, result, send_back)
+    except (ConfigError, Unreachable):
+        raise  # not this ticket's failure, or nobody to tell
+    except Exception as caught:  # on purpose everything: see failed_on_ticket
+        raise failed_on_ticket(item_id, label, caught, output)
 
 
 def submit_for_review(item, steps):
     """After the last step: hands the ticket to the human with a summary and the docs checklist."""
     item_id = item["id"]
-    branch = branch_name(item)
-    existing = checkout_ticket_branch(branch)
+    branch, existing = checkout_ticket_branch(item)
     base = "origin/" + BASE_BRANCH
     commits = git("log", "--format=- %s", "%s..HEAD" % base) if existing else ""
     changed = [path for path in git("diff", "--name-only", "%s...HEAD" % base).splitlines() if path] if existing else []
@@ -2067,6 +2262,7 @@ def make_plan():
     git("checkout", "--quiet", "--detach", "origin/" + BASE_BRANCH)
     tool = TOOL if TOOL in TOOL_NAMES else "aider"
     prompt = plan_prompt(plan, tool)
+    start_clock()
     log("plan %s: writing tickets for the goal with %s" % (PLAN, TOOL_NAMES[tool]))
     result = {}
     try:
@@ -2086,8 +2282,13 @@ def make_plan():
             except ValueError:
                 shown = answer[-2000:] or output[-2000:] or "(nothing)"
                 result["error"] = "The model did not end its answer with the tickets as a JSON list. The end of what it wrote:\n\n%s" % shown
+    except (ConfigError, Unreachable):
+        raise
     except TicketFailed as error:
         result["error"] = str(error)
+    except Exception as error:  # an error nobody foresaw: the plan must not stay "being written" for it
+        log("an error the harness did not expect:\n" + traceback.format_exc().rstrip())
+        result["error"] = "The harness ran into an error it did not expect (%s: %s). The log of the run has the details." % (type(error).__name__, str(error)[:500])
     if USAGE["tokens_sent"] or USAGE["tokens_received"] or USAGE["cost_usd"] is not None:
         result["usage"] = USAGE
     status, body = api("POST", "/plans/%s/result" % PLAN, result)
@@ -2189,7 +2390,12 @@ def main():
             return
         index = POSITION["step"]
     if index >= len(steps):
-        submit_for_review(item, steps)
+        try:
+            submit_for_review(item, steps)
+        except (ConfigError, Unreachable):
+            raise
+        except Exception as caught:  # as in run_step: the ticket says why it was not handed over
+            raise failed_on_ticket(item["id"], "the hand-over for review", caught)
         log("Done with ticket #%d." % item["id"])
     # One step per container, on purpose: nothing from this step (files, Aider's
     # conversation, caches) can reach the next one except through the ticket.
@@ -2199,6 +2405,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Unreachable as error:
+        log("FAILED, BUT IT MAY PASS: %s" % error)
+        sys.exit(3)
     except Transient as error:
         log("FAILED, BUT IT MAY PASS: %s" % error)
         sys.exit(3)
