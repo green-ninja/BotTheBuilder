@@ -522,14 +522,11 @@ function closePanel() {
   // The cursor does not stay behind in a field that is no longer there: the next key is a shortcut again.
   if (panel.contains(document.activeElement)) document.activeElement.blur();
   panel.hidden = true;
-  document.body.classList.remove('panel-open');
   markSelected();
 }
 
 function showPanel() {
   panel.hidden = false;
-  // The toolbar of the board ends where the inspector begins (see style.css).
-  document.body.classList.add('panel-open');
   markSelected();
 }
 

@@ -45,17 +45,22 @@ What changed:
   field and "New Ticket") stood above the open ticket. The human: "when 'New
   ticket' is clicked and the side panel opens, the search bar remains fully
   visible and on top. That is not correct." The inspector is now a pane of
-  its own from the top of the window, the toolbar ends where it begins, and
-  its items drop their words by the toolbar's own width. In a window of
-  1280 pixels or less the inspector lies over the board and over the end of
-  the toolbar. The pipeline editor follows the same rule; its settings go
-  under the blocks at 1100 pixels or less (was 900).
+  its own from the top of the window that lies over the end of the toolbar.
+  The toolbar of the pipeline editor ends at the settings of the chosen
+  step, which go under the blocks at 1100 pixels or less (was 900). Toolbar
+  items drop their words by the toolbar's own width.
+- **Nothing moves when a ticket opens.** For a while the board made room
+  for the inspector, so every column and toolbar item shifted with each
+  ticket opened and closed. The human: "it's not good that the whole board
+  and everything shifts left and right as you open the side view of
+  tickets. It's too much moving around." The inspector now lies over the
+  right of the board; what is under it stays where it is.
 - **Filters.** The search field is always in the toolbar; the other filters
   are in a popover. Filters in force are named in a line under the toolbar
   and mark the Filters button. The bar that could be hidden, and the
   preference for it, are gone.
-- **The ticket as an inspector.** A ticket opens beside the board, which
-  makes room for it, with its title above four tabs: Details, Work (changes,
+- **The ticket as an inspector.** A ticket opens in a pane at the right,
+  over the board, with its title above four tabs: Details, Work (changes,
   delivery, harness runs, replay), Comments (with their number) and
   Activity. Delete, Archive and Save are at its foot; a ticket in Review also
   has Reject and Approve there, and Approve is then the marked button (it

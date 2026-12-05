@@ -761,9 +761,10 @@ body.resizing-sidebar {
   padding-top: 60px;
 }
 
-/* The toolbar floats across the top of the board. It never lies over a pane at the right (the inspector of a
-   ticket, the settings of a step): it ends where that pane begins, and its items make do with the room that is
-   left. Which words they drop for that goes by its own width (a container query), not by that of the window. */
+/* The toolbar floats across the top of the board. It never lies over a pane at the right: the inspector of a
+   ticket lies over the end of the toolbar as it lies over the board, and the toolbar of the pipeline editor ends
+   where the settings of a step begin. Which words its items drop when there is little room goes by its own width
+   (a container query), not by that of the window. */
 .toolbar {
   position: fixed;
   z-index: 4;
@@ -888,8 +889,9 @@ body.resizing-sidebar {
 }
 
 .search {
-  flex: 0 1 240px;
+  flex: 0 1 auto;
   gap: 6px;
+  width: 240px;
   min-width: 120px;
   padding: 0 12px;
   color: var(--label-2);
@@ -924,25 +926,6 @@ button.tb-primary {
   font-weight: 600;
 }
 
-/* With an inspector beside the board, the toolbar of the board ends at it. */
-@media (min-width: 1281px) {
-  body.panel-open .page > .toolbar {
-    right: var(--panel-width);
-  }
-}
-
-/* In a smaller window the inspector lies over the board, and over the end of the toolbar with it. */
-@media (max-width: 1280px) {
-  .panel {
-    position: fixed;
-    z-index: 6;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    box-shadow: -12px 0 40px var(--shadow-2);
-  }
-}
-
 /* The toolbar of the pipeline editor ends at the settings of the chosen step, while those stand beside the blocks. */
 @media (min-width: 1101px) {
   .pipeline-view > .toolbar {
@@ -968,7 +951,7 @@ button.tb-primary {
   }
 
   .search {
-    flex-basis: 150px;
+    width: 150px;
   }
 
   button.tb-primary {
@@ -1330,15 +1313,29 @@ p.docs span {
 
 /* --- The inspector: the ticket you chose, beside the board ---------------------------------------- */
 
+/* It lies over the right of the board and of the toolbar, from the top of the window to its foot. Nothing under
+   it moves when it comes and goes: the board, the toolbar and the lines under it stay where they are. */
 .panel {
-  flex: none;
+  position: fixed;
+  z-index: 6;
+  top: 0;
+  right: 0;
+  bottom: 0;
   width: min(var(--panel-width), 100vw);
   display: flex;
   flex-direction: column;
-  /* A pane of its own from the top of the window to its foot: nothing of the toolbar is above it. */
   padding-top: 12px;
   border-left: 1px solid var(--separator);
   background: var(--pane);
+  box-shadow: -12px 0 40px var(--shadow-2);
+  animation: pane-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
 }
 
 .panel-head {

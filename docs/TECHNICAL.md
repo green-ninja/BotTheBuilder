@@ -871,13 +871,15 @@ step. Its look follows Apple's Human Interface Guidelines for macOS 26.
   tickets, forms. The board scrolls under the panel, so its left padding
   comes from `--sidebar-space`, which follows `--sidebar-width`; `app.js`
   sets that one on the root element when the panel is resized or minimised.
-  The inspector (`#panel`) is in the flow of the page at the right, so the
-  board makes room for it; in a window of 1280 pixels or less it lies over
-  the board instead. The toolbar never lies over a pane at the right: while
-  the inspector stands beside the board the toolbar ends where it begins
-  (`body.panel-open`), and so does the toolbar of the pipeline editor at the
-  settings of the chosen step; where the inspector lies over the board, it
-  lies over the end of the toolbar too. The toolbar is a query container:
+  The inspector (`#panel`) is fixed at the right of the window, so the
+  board and the end of the toolbar lie under it. Nothing under it moves when
+  it comes and goes: a board that made room for it had every column and
+  every toolbar item shift with each ticket opened, which the human found
+  "too much moving around". The price is that the columns at the right are
+  covered while a ticket is open. The toolbar never lies over a pane at the
+  right: the inspector covers its end, and the toolbar of the pipeline
+  editor ends at the settings of the chosen step, which are always there.
+  The toolbar is a query container:
   which words its items drop, and when the search field goes, depends on the
   toolbar's own width (`@container toolbar`), not on the window's. What the
   harness is doing is cut short first.

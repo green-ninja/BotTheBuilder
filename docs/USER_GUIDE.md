@@ -87,10 +87,11 @@ contrast or less motion, the board follows.
   - A card without a background, with a thin outline and an `archived` badge,
     is an archived ticket. You only see these when the **Show** filter
     includes archived tickets.
-- **Inspector:** click a card to open the ticket at the right, beside the
-  board; the board makes room for it (in a narrow window the inspector lies
-  over the board). The card is outlined while its ticket is open. Close the
-  inspector with the × at its top or the Escape key. See "The inspector"
+- **Inspector:** click a card to open the ticket in a pane at the right. It
+  lies over the right of the board and of the toolbar; nothing under it
+  moves, and the columns it covers are back when you close it. The card is
+  outlined while its ticket is open. Close the inspector with the × at its
+  top or the Escape key. See "The inspector"
   below.
 - **Messages:** short notices appear at the top right. Those with a warning
   sign are errors, for example when a move was refused.

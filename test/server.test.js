@@ -2221,9 +2221,10 @@ test('the page asks in its own alerts and sheets, shows a ticket in an inspector
   }
   assert.equal(script.match(/danger: true/g).length, 5, 'deleting a ticket or an attachment, resetting or removing a pipeline, and dropping changes');
 
-  // The inspector: a pane beside the board, the title above four tabs, and the actions at its foot.
+  // The inspector: a pane over the right of the board, the title above four tabs, and the actions at its foot.
   assert.match(page, /<aside id="panel" class="panel" aria-label="Ticket" hidden>/);
-  assert.match(style, /\n\.panel \{\n {2}flex: none;\n {2}width: min\(var\(--panel-width\), 100vw\);/, 'in the flow of the page: the board makes room for it');
+  assert.match(style, /\n\.panel \{\n {2}position: fixed;\n {2}z-index: 6;\n {2}top: 0;\n {2}right: 0;\n {2}bottom: 0;\n {2}width: min\(var\(--panel-width\), 100vw\);/, 'over the board and the end of the toolbar');
+  assert.doesNotMatch(script + style, /panel-open/, 'nothing under it moves when it comes and goes');
   assert.deepEqual([...page.match(/<div id="panel-tabs"[\s\S]*?<\/div>\s*<\/div>/)[0].matchAll(/data-pane="(\w+)"/g)].map((match) => match[1]), ['details', 'work', 'comments', 'activity']);
   assert.deepEqual([...page.match(/<div class="panel-body">[\s\S]*?<footer/)[0].matchAll(/\n {6}<div data-pane="(\w+)"( hidden)?>/g)].map((match) => [match[1], match[2] === undefined]), [['details', true], ['work', false], ['comments', false], ['activity', false]]);
   // The title and Save stand outside the form they belong to, and say so.
