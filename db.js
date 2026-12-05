@@ -971,11 +971,6 @@ export function openDb(path = './data.db') {
   }
 
   /**
-   * The human takes an item off hold. An item that was held because its
-   * budget was used up is given that budget once more. Returns the item, or
-   * undefined if it was not on hold.
-   */
-  /**
    * Keeps a summary of the item's conversation up to and including comment `upto`. Undefined if that is not a
    * comment of the item, or lies before what an earlier summary covers.
    */
@@ -1011,6 +1006,11 @@ export function openDb(path = './data.db') {
     });
   }
 
+  /**
+   * The human takes an item off hold. An item that was held because its
+   * budget was used up is given that budget once more. Returns the item, or
+   * undefined if it was not on hold.
+   */
   function resumeItem(id, actor = 'human') {
     return tx(() => {
       const item = getItem(id);

@@ -283,8 +283,8 @@ Full reference: `openapi.json`, rendered at `/docs`.
 - Status codes: 400 malformed request (bad id, invalid JSON), 401 missing or
   wrong agent token or board key, 403 a request that changes something and
   was sent by a page other than the board's own (see the security model),
-  404 unknown item or route, 409 the workflow does not allow the move, 422 a
-  field is missing or invalid.
+  404 unknown item or route, 409 the workflow does not allow the move, 413 a
+  request body over its limit, 422 a field is missing or invalid.
 - Two surfaces with different rights:
   - `/api/items` for the human and the UI: CRUD, `import`, `move`, `reorder`,
     `merge`, `archive`, `unarchive`, `comments`. Behind the board key (see the security model). Comments and moves are attributed to `human`.
@@ -1790,7 +1790,9 @@ This is a single-user tool for a trusted machine. The protections are:
   text, not rendered. A Content-Security-Policy (`default-src 'self'`, no
   inline script) backs this up. `/docs` has its own policy that allows its
   inline script and style, and it only renders `openapi.json`.
-- **Input limits.** JSON bodies up to 1 MB; titles up to 200 characters; text
+- **Input limits.** JSON bodies up to 1 MB (a larger one is answered with 413
+  and a message that names this limit, as an attachment and a screenshot
+  that are too large are answered with theirs); titles up to 200 characters; text
   fields up to 100,000 characters; 1000 rows per CSV import.
 - **Requests from other pages.** Only the board's own page may change
   anything through the human's side of the API. A middleware in `createApp`,
@@ -1873,10 +1875,11 @@ Aider harness:
   host path or run a different image.
 - **Approval now changes code.** Moving a ticket to Done merges its branch
   into the base branch and, if that branch is checked out, into the working
-  folder. The move is a human endpoint without authentication, so the known
-  limit below carries more weight than before: an agent that ignored its
-  instructions and called the human API could approve its own ticket and
-  thereby put its work on the base branch without review. The merge stays
+  folder. The move is a human route, behind the board key. With the lock
+  switched off (`BOARD_KEY=off`) the known limit below carries this weight:
+  an agent that ignored its instructions and called the human API could
+  approve its own ticket and thereby put its work on the base branch
+  without review. The merge stays
   local (nothing is pushed), is refused when it would overwrite uncommitted
   changes, and can be switched off with `merge_on_done`; with it off, Done is
   only a label again and merging is a deliberate act.
@@ -1885,8 +1888,8 @@ Aider harness:
   that holds the projects you want Aider to work on; do not point it at your
   home directory.
 - **Probing the LLM address.** BotTheBuilder itself sends requests to the
-  configured `llm_url`, and that address can be set through the
-  unauthenticated API. The probe is limited to two fixed `GET` paths
+  configured `llm_url`, and that address can be set through the human's
+  routes (by anyone, if the lock is switched off). The probe is limited to two fixed `GET` paths
   (`/api/tags`, `/v1/models`), a 4-second timeout, and returns only model
   names (single-line strings, at most 100) or a short error, so it cannot be
   used to read arbitrary content from another service. The address must be

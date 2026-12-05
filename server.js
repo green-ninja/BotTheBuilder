@@ -40,6 +40,7 @@ const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME = 120;
 const MAX_SCREENSHOTS = 8; // pictures the harness may attach to one item
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024; // a request body that is JSON: every route but the two that take a file
 const MAX_SHOT_URLS = 5; // pages one screenshot step may take a picture of
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How long the harness waits before it tries a step again that failed because the model provider had trouble:
@@ -635,8 +636,8 @@ export function validatePipeline(steps) {
   }
   const checked = steps.map((step, i) => {
     const where = `step ${i + 1}`;
-    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step)`);
-    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code) or "test" (runs a command)`);
+    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new HttpError(422, `${where} must be an object with name, kind and prompt (or command, for a test step; or url, for a screenshot step)`);
+    if (!STEP_KINDS.includes(step.kind)) throw new HttpError(422, `${where}: kind must be "analyse" (writes a report), "code" (changes the code), "test" (runs a command) or "screenshot" (takes pictures of the running app)`);
     const name = singleLine(requiredText(step.name, `${where}: name`, 80), `${where}: name`, 80);
     // The shape: whether the step runs side by side with the one before it, and where the ticket goes from its stage.
     const shape = {};
@@ -2381,7 +2382,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.set({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
     next();
   });
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: MAX_JSON_BYTES }));
 
   // --- System -------------------------------------------------------------
 
@@ -2566,6 +2567,8 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     // lesson: with a rejection, the rule behind it, to be kept for every later ticket of the project.
     const lesson = body.lesson === undefined || body.lesson === null || body.lesson === '' ? null : requiredText(body.lesson, 'lesson', MAX_LESSON).replace(/\s+/g, ' ');
     if (lesson && !(item.status === 'Review' && body.status === 'To Do')) throw new HttpError(422, 'lesson can only be given with a rejection ("Review" -> "To Do")');
+    // Checked before anything is moved: a rejection whose lesson cannot be kept is not made half.
+    if (lesson) assertRoomForLesson(item.project);
     assertNotArchived(item, HUMAN_ARCHIVED_HINT);
     assertTransition('human', item.status, body.status, { comment });
     // Done means delivered: the work the harness did on the ticket's branch is
@@ -2766,7 +2769,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     pipeline(createReadStream(file), res, () => rmSync(file, { force: true }));
   });
 
-  // --- Suggestions for follow-up tickets (human, no auth) -----------------------
+  // --- Suggestions for follow-up tickets (human: the board key) -----------------
 
   function pendingSuggestion(req) {
     const suggestion = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getSuggestion(Number(req.params.id)) : undefined;
@@ -2789,7 +2792,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(204).end();
   });
 
-  // --- Lessons: what a project has learned from rejected work (human, no auth) ----
+  // --- Lessons: what a project has learned from rejected work (human: the board key) ----
 
   const lessonText = (value) => requiredText(value, 'text', MAX_LESSON).replace(/\s+/g, ' ');
   function existingLesson(req) {
@@ -2824,7 +2827,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.json(db.updateLesson(lesson.id, { text: body.text === undefined ? undefined : lessonText(body.text), status: body.status }));
   });
 
-  // --- Replays: the same ticket done again another way (human, no auth) ----------
+  // --- Replays: the same ticket done again another way (human: the board key) ----
 
   app.post('/api/items/:id/replay', (req, res) => {
     const item = existingItem(req);
@@ -2858,7 +2861,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     );
   });
 
-  // --- Plans: a goal broken down into tickets (human, no auth) ------------------
+  // --- Plans: a goal broken down into tickets (human: the board key) ------------
 
   function existingPlan(req) {
     const plan = /^[1-9]\d{0,14}$/.test(req.params.id) ? db.getPlan(Number(req.params.id)) : undefined;
@@ -2910,7 +2913,7 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     res.status(204).end();
   });
 
-  // --- Harness control (human, no auth) ---------------------------------------
+  // --- Harness control (human: the board key) ---------------------------------
 
   app.get('/api/harness', (req, res) => {
     res.json(harness.view());
@@ -3289,7 +3292,12 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
     let message = err.message;
     if (unexpected) message = 'Internal server error';
     else if (err.type === 'entity.parse.failed') message = 'Request body is not valid JSON';
-    else if (err.type === 'entity.too.large') message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
+    else if (err.type === 'entity.too.large') {
+      // Three parsers have a limit, and the error says whose it was: an attachment, a screenshot, or a JSON body.
+      if (err.limit === MAX_VIDEO_BYTES) message = `The file is too large: at most ${MAX_VIDEO_BYTES / 1024 / 1024} MB for a video and ${MAX_IMAGE_BYTES / 1024 / 1024} MB for an image.`;
+      else if (err.limit === MAX_SCREENSHOT_BYTES) message = `The screenshot is too large: at most ${MAX_SCREENSHOT_BYTES / 1024 / 1024} MB.`;
+      else message = `The request body is too large: at most ${MAX_JSON_BYTES / 1024 / 1024} MB of JSON.`;
+    }
     // conflict: true marks a merge refused because of conflicts, which the board offers to hand back to the agent.
     // locked: true marks an answer that only the board key changes, so that the board can ask for it.
     res.status(status).json({ error: message, ...(err.conflict === true ? { conflict: true } : {}), ...(err.locked === true ? { locked: true } : {}) });

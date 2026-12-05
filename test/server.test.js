@@ -5179,7 +5179,8 @@ test('the pipeline is the default six steps until the human defines their own', 
     [{ steps: 'plan, code' }, /list of 1 to 12 steps/],
     [{ steps: Array(13).fill(step) }, /list of 1 to 12 steps/],
     [{ steps: ['plan'] }, /step 1 must be an object/],
-    [{ steps: [step, { ...step, kind: 'review' }] }, /step 2: kind must be/],
+    [{ steps: [step, { ...step, kind: 'review' }] }, /^step 2: kind must be "analyse" \(writes a report\), "code" \(changes the code\), "test" \(runs a command\) or "screenshot" \(takes pictures of the running app\)$/],
+    [{ steps: [step, 'a step'] }, /^step 2 must be an object with name, kind and prompt \(or command, for a test step; or url, for a screenshot step\)$/],
     [{ steps: [{ ...step, name: ' ' }] }, /step 1: name/],
     [{ steps: [{ ...step, name: 'x'.repeat(81) }] }, /step 1: name/],
     [{ steps: [{ ...step, name: 'two\nlines' }] }, /step 1: name/],
@@ -7868,6 +7869,38 @@ test('a project learns from rejections: lessons the human keeps are given to eve
   for (let n = 0; n < 27; n++) assert.equal((await human('POST', '/api/lessons', { text: `Rule number ${n}.`, project: 'alpha' })).status, 201, String(n));
   const full = await human('POST', '/api/lessons', { text: 'One too many.', project: 'alpha' });
   assert.deepEqual([full.status, /30 lessons in force/.test(full.data.error)], [409, true]);
+  // A lesson given with a rejection counts like any other: with no room for it, the rejection is not made, so that
+  // the human can decide what to do about the lesson.
+  await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  await human('POST', `/api/items/${id}/notes`, { path: 'a.js', line: 1, body: 'A note.' });
+  const over = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Again.', lesson: 'One too many, with a rejection.' });
+  assert.deepEqual([over.status, /30 lessons in force/.test(over.data.error)], [409, true]);
+  const still = (await human('GET', `/api/items/${id}`)).data;
+  assert.deepEqual([still.status, still.notes.length, still.comments.at(-1).body === 'Again.'], ['Review', 1, false], 'nothing was moved, sent or said');
+  assert.equal((await agent('GET', '/pipeline?project=alpha')).data.lessons.length, 30);
+  // With room made, it is taken.
+  const drop = (await human('GET', '/api/lessons?project=alpha')).data.find((lesson) => lesson.text === 'Rule number 0.');
+  await human('PATCH', `/api/lessons/${drop.id}`, { status: 'discarded' });
+  const taken = await human('POST', `/api/items/${id}/move`, { status: 'To Do', comment: 'Again.', lesson: 'One too many, with a rejection.' });
+  assert.deepEqual([taken.status, taken.data.status], [200, 'To Do']);
+  assert.equal((await agent('GET', '/pipeline?project=alpha')).data.lessons.at(-1), 'One too many, with a rejection.');
+});
+
+test('a request that is too large is told which limit it went over', async (t) => {
+  const { human, agent, base, itemIn } = await start(t);
+  const id = await itemIn('To Do');
+  // A JSON body: one megabyte. It used to be answered with the limits for videos and images.
+  const big = await human('POST', '/api/items', { title: 'Too much', description: 'x'.repeat(1024 * 1024) });
+  assert.deepEqual([big.status, big.data.error], [413, 'The request body is too large: at most 1 MB of JSON.']);
+  assert.equal((await human('POST', `/api/items/${id}/comments`, { body: 'y'.repeat(1024 * 1024 + 10) })).data.error, 'The request body is too large: at most 1 MB of JSON.');
+  assert.equal((await agent('POST', `/items/${id}/comment`, { body: 'z'.repeat(1024 * 1024 + 10) })).data.error, 'The request body is too large: at most 1 MB of JSON.');
+  assert.equal((await human('POST', '/api/items', { title: 'Fits', description: 'x'.repeat(90_000) })).status, 201);
+  // A file for a ticket, and a screenshot from the harness, have limits of their own and are told those.
+  const video = await fetch(`${base}/api/items/${id}/attachments?name=film.mp4`, { method: 'POST', body: Buffer.concat([MEDIA.mp4, Buffer.alloc(100 * 1024 * 1024)]) });
+  assert.deepEqual([video.status, (await video.json()).error], [413, 'The file is too large: at most 100 MB for a video and 20 MB for an image.']);
+  await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+  const shot = await fetch(`${base}/api/agent/items/${id}/screenshots?step=0`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: Buffer.concat([MEDIA.png, Buffer.alloc(8 * 1024 * 1024)]) });
+  assert.deepEqual([shot.status, (await shot.json()).error], [413, 'The screenshot is too large: at most 8 MB.']);
 });
 
 test('a ticket can be replayed with another model or coding tool, and the results compared', async (t) => {
