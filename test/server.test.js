@@ -1,6 +1,7 @@
 // End-to-end tests: a real server on a random port with an in-memory database.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -122,20 +123,11 @@ test('agent endpoints require the bearer token; human endpoints do not', async (
   assert.equal(instructions.data, readFileSync(join(ROOT, 'AGENT_API.md'), 'utf8'));
 });
 
-test('the human\'s side of the API is locked with a board key, so that an agent cannot act as the human', async (t) => {
-  // The key: from the environment, else generated once and kept; "off" switches the lock off.
-  const store = openDb(':memory:');
-  assert.deepEqual(resolveBoardKey(store, 'my-own-key'), { key: 'my-own-key', source: 'env' });
-  assert.deepEqual(resolveBoardKey(store, 'off'), { key: null, source: 'off' });
-  const generated = resolveBoardKey(store, undefined);
-  assert.deepEqual([generated.source, /^[0-9a-f]{48}$/.test(generated.key)], ['generated', true]);
-  assert.deepEqual(resolveBoardKey(store, ''), { key: generated.key, source: 'db' }, 'the same one at every later start');
-  store.close();
-
-  const KEY = 'board-key-for-the-test';
+/** A server whose human side is locked with `key`. `call` follows no redirect, so that the answer to the link can be looked at. */
+async function lockedBoard(t, key) {
   const db = openDb(':memory:');
   const server = await new Promise((resolve) => {
-    const s = createApp({ db, token: TOKEN, boardKey: KEY }).listen(0, '127.0.0.1', () => resolve(s));
+    const s = createApp({ db, token: TOKEN, boardKey: key }).listen(0, '127.0.0.1', () => resolve(s));
   });
   t.after(() => {
     server.closeAllConnections();
@@ -152,6 +144,21 @@ test('the human\'s side of the API is locked with a board key, so that an agent 
     } catch {}
     return { status: res.status, data, headers: res.headers };
   };
+  return { db, base, call };
+}
+
+test('the human\'s side of the API is locked with a board key, so that an agent cannot act as the human', async (t) => {
+  // The key: from the environment, else generated once and kept; "off" switches the lock off.
+  const store = openDb(':memory:');
+  assert.deepEqual(resolveBoardKey(store, 'my-own-key'), { key: 'my-own-key', source: 'env' });
+  assert.deepEqual(resolveBoardKey(store, 'off'), { key: null, source: 'off' });
+  const generated = resolveBoardKey(store, undefined);
+  assert.deepEqual([generated.source, /^[0-9a-f]{48}$/.test(generated.key)], ['generated', true]);
+  assert.deepEqual(resolveBoardKey(store, ''), { key: generated.key, source: 'db' }, 'the same one at every later start');
+  store.close();
+
+  const KEY = 'board-key-for-the-test';
+  const { call } = await lockedBoard(t, KEY);
   const asAgent = { Authorization: `Bearer ${TOKEN}` };
   const asHuman = { 'X-Board-Key': KEY };
 
@@ -174,9 +181,18 @@ test('the human\'s side of the API is locked with a board key, so that an agent 
   const unlocked = await call('POST', '/api/unlock', { body: { key: KEY } });
   assert.deepEqual([unlocked.status, unlocked.data], [200, { locked: false }]);
   const cookie = unlocked.headers.get('set-cookie');
-  assert.match(cookie, /^btb_key=board-key-for-the-test; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Strict$/, 'kept for a year, out of reach of scripts and of other sites');
-  assert.equal((await call('GET', '/api/items', { headers: { Cookie: 'other=1; btb_key=board-key-for-the-test' } })).status, 200);
+  assert.match(cookie, /^btb_key=[0-9a-f]{64}; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Strict$/, 'kept for a year, out of reach of scripts and of other sites');
+  // The cookie does not hold the key but a value made from it, which opens the board as a cookie and as nothing else.
+  const made = cookie.split(';')[0].split('=')[1];
+  assert.equal(made, createHmac('sha256', KEY).update('botthebuilder board cookie v1').digest('hex'));
+  const withCookie = await call('GET', '/api/items', { headers: { Cookie: `other=1; btb_key=${made}` } });
+  assert.deepEqual([withCookie.status, withCookie.headers.get('set-cookie')], [200, null]);
+  assert.equal((await call('GET', '/api/items', { headers: { 'X-Board-Key': made } })).status, 401);
+  assert.equal((await call('GET', '/api/items', { headers: { Authorization: `Bearer ${made}` } })).status, 401);
   assert.equal((await call('GET', '/api/items', { headers: { Cookie: 'btb_key=nope' } })).status, 401);
+  // A browser that was unlocked by an earlier version has the key itself in its cookie: it stays unlocked and gets the new cookie.
+  const old = await call('GET', '/api/items', { headers: { Cookie: 'other=1; btb_key=board-key-for-the-test' } });
+  assert.deepEqual([old.status, old.headers.get('set-cookie')], [200, cookie]);
   // The link from the log does the same and takes the key out of the address.
   const link = await call('GET', `/?key=${KEY}`);
   assert.deepEqual([link.status, link.headers.get('location'), link.headers.get('set-cookie')], [302, '/', cookie]);
@@ -202,6 +218,81 @@ test('the human\'s side of the API is locked with a board key, so that an agent 
   const open = await start(t);
   assert.equal((await open.human('GET', '/api/items')).status, 200);
   assert.deepEqual((await open.human('POST', '/api/unlock', { key: 'anything' })).data, { locked: false });
+});
+
+test('only the board\'s own page may change anything through the human\'s side of the API, with or without the lock', async (t) => {
+  const KEY = 'board-key-for-the-test';
+  const locked = await lockedBoard(t, KEY);
+  const open = await start(t); // as with BOARD_KEY=off
+  const unlocked = await locked.call('POST', '/api/unlock', { body: { key: KEY } });
+  const cookie = unlocked.headers.get('set-cookie').split(';')[0];
+  const openBoard = { base: open.base, call: (method, path, { body, headers } = {}) => open.human(method, path, body, headers) };
+
+  for (const [board, auth, name] of [[locked, { Cookie: cookie }, 'locked'], [openBoard, {}, 'lock off']]) {
+    const own = new URL(board.base).origin;
+    const port = Number(new URL(board.base).port);
+    const send = (method, path, headers, body) => board.call(method, path, { body, headers: { ...auth, ...headers } });
+    const id = (await send('POST', '/api/items', {}, { title: 'A ticket' })).data.id;
+
+    // A page served from another port of the same computer is the same "site" for the cookie, and still another page.
+    const foreign = [
+      { Origin: `http://127.0.0.1:${port + 1}` },
+      { Origin: 'http://localhost:3000' },
+      { Origin: `http://localhost:${port}` }, // another name for this computer is another origin
+      { Origin: 'https://evil.example' },
+      { Origin: 'null' }, // a sandboxed frame, a file
+      { Origin: 'not an origin' },
+      { 'Sec-Fetch-Site': 'same-site' },
+      { 'Sec-Fetch-Site': 'cross-site' },
+      { 'Sec-Fetch-Site': 'same-site', Origin: own }, // the browser's own word counts
+      { 'Sec-Fetch-Site': 'same-origin', Origin: 'http://localhost:3000' },
+    ];
+    // Among them the routes that need no JSON body: the ones a plain form or a fetch without preflight could reach.
+    const changing = [
+      ['POST', `/api/items/${id}/archive`],
+      ['POST', `/api/items/${id}/move`, { status: 'Done' }],
+      ['POST', `/api/items/${id}/replay`],
+      ['POST', `/api/items/${id}/resume`],
+      ['POST', '/api/harness/start'],
+      ['POST', '/api/harness/stop'],
+      ['POST', '/api/unlock', { key: KEY }],
+      ['PATCH', '/api/harness/config', { merge_on_done: false }],
+      ['PUT', '/api/harness/pipeline', { steps: null }],
+      ['DELETE', `/api/items/${id}`],
+    ];
+    for (const headers of foreign) {
+      for (const [method, path, body] of changing) {
+        const res = await send(method, path, headers, body);
+        assert.equal(res.status, 403, `${name}: ${method} ${path} with ${JSON.stringify(headers)}`);
+        assert.match(res.data.error, /^This request was sent by (a page of \S+|a page of not an origin|another page), not by the board's own page, so it was refused\. Only the board itself \(http:\/\/127\.0\.0\.1:\d+\) may change anything through this API from a browser\.$/);
+        assert.equal(res.headers.get('set-cookie'), null);
+      }
+    }
+    assert.match((await send('POST', `/api/items/${id}/archive`, { Origin: 'http://localhost:3000' })).data.error, /^This request was sent by a page of http:\/\/localhost:3000, /);
+    const still = (await send('GET', `/api/items/${id}`, {})).data;
+    assert.deepEqual([still.status, still.archived_at], ['Backlog', null], `${name}: nothing happened`);
+    assert.equal((await send('GET', '/api/items?archived=all', {})).data.length, 1, `${name}: and no replay was made`);
+
+    // The board's own page: the browser says same-origin, and names this server as the origin.
+    for (const headers of [{ Origin: own }, { 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'same-origin', Origin: own }, { 'Sec-Fetch-Site': 'none' }]) {
+      assert.equal((await send('POST', `/api/items/${id}/archive`, headers)).status, 200, `${name}: ${JSON.stringify(headers)}`);
+      assert.equal((await send('POST', `/api/items/${id}/unarchive`, headers)).status, 200);
+    }
+    // No browser at all (curl, a script): as before.
+    assert.equal((await send('POST', `/api/items/${id}/archive`, {})).status, 200, `${name}: neither header`);
+    // Reading changes nothing, so it is not refused here; what protects the data is the key.
+    assert.equal((await send('GET', '/api/items', { Origin: 'http://localhost:3000', 'Sec-Fetch-Site': 'same-site' })).status, 200);
+    assert.equal((await send('GET', '/healthz', { Origin: 'http://localhost:3000' })).status, 200);
+
+    // The agent's side has its own token and is no browser's business: it is left as it was.
+    const todo = (await send('POST', '/api/items', {}, { title: 'For the agent' })).data.id;
+    await send('POST', `/api/items/${todo}/move`, {}, { status: 'To Do' });
+    const claim = await board.call('POST', `/api/agent/items/${todo}/claim`, { body: { agent: 'aider' }, headers: { Authorization: `Bearer ${TOKEN}`, Origin: 'http://localhost:3000', 'Sec-Fetch-Site': 'cross-site' } });
+    assert.deepEqual([claim.status, claim.data.claimed_by], [200, 'aider'], name);
+  }
+
+  // On a locked board, a request from the board's own page still needs the key.
+  assert.equal((await locked.call('POST', '/api/items', { body: { title: 'x' }, headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 401);
 });
 
 test('agent token: env wins, otherwise generated once and persisted', () => {

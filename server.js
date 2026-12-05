@@ -1,6 +1,6 @@
 // HTTP layer: routes, validation, agent auth and the workflow rules.
 // Storage and the atomic state changes live in db.js.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
@@ -149,6 +149,11 @@ export function resolveBoardKey(db, envKey) {
 }
 
 const BOARD_COOKIE = 'btb_key';
+// What the cookie holds is made from the board key and this label, not the key itself: a cookie that is read
+// somewhere (a browser profile, a proxy log) then gives away no key that also works in a header.
+const COOKIE_LABEL = 'botthebuilder board cookie v1';
+// Requests with these methods change nothing, so it does not matter which page sent them.
+const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
 function sha256(text) {
   return createHash('sha256').update(text).digest();
@@ -2151,9 +2156,15 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
   const app = express();
   const expectedToken = sha256(token);
   const expectedKey = boardKey ? sha256(boardKey) : null;
-  const isKey = (value) => typeof value === 'string' && value !== '' && expectedKey !== null && timingSafeEqual(sha256(value), expectedKey);
+  // Compared as hashes, so that the comparison takes the same time whatever was presented.
+  const matches = (value, expected) => typeof value === 'string' && value !== '' && expected !== null && timingSafeEqual(sha256(value), expected);
+  const isKey = (value) => matches(value, expectedKey);
+  const cookieValue = boardKey ? createHmac('sha256', boardKey).update(COOKIE_LABEL).digest('hex') : null;
+  const expectedCookie = cookieValue ? sha256(cookieValue) : null;
+  const isCookie = (value) => matches(value, expectedCookie);
   // A year: the human unlocks a browser once.
-  const keyCookie = () => `${BOARD_COOKIE}=${boardKey}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+  const keyCookie = () => `${BOARD_COOKIE}=${cookieValue}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+  const forAgent = (req) => req.path.startsWith('/agent/') || req.path === '/agent'; // paths as seen under /api
   app.disable('x-powered-by');
 
   /** Merges a ticket's branch and records it on the ticket. `consequence` completes the error message if it fails. */
@@ -2201,6 +2212,26 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   // --- The lock on the human's side ---------------------------------------------
 
+  // Only the board's own page may change anything through the human's side of the API. The cookie alone does not
+  // say that: it is SameSite, and a "site" ignores the port, so a page served from another port of this computer
+  // (an app an agent built, opened in the same browser) would send its requests with the cookie. And with the
+  // lock off there is no cookie to begin with. So a request that changes something is refused when the browser
+  // says that another page sent it. A request that carries neither header is no browser's (curl, a script): it
+  // is let through here and has to show the key like any other.
+  app.use('/api', (req, res, next) => {
+    if (SAFE_METHODS.includes(req.method) || forAgent(req)) return next();
+    // Sec-Fetch-Site is the browser's own word on it ("none": the human typed the address or used a bookmark).
+    // Origin names the page; it has to be this server as the browser addressed it, port included.
+    const site = req.get('sec-fetch-site');
+    const origin = req.get('origin');
+    const host = String(req.get('host') ?? '').toLowerCase();
+    const otherSite = site !== undefined && !['same-origin', 'none'].includes(site.toLowerCase());
+    const otherOrigin = origin !== undefined && URL.parse(origin)?.host.toLowerCase() !== host;
+    if (!otherSite && !otherOrigin) return next();
+    const from = origin && origin !== 'null' ? `a page of ${origin.slice(0, 200)}` : 'another page';
+    throw new HttpError(403, `This request was sent by ${from}, not by the board's own page, so it was refused. Only the board itself (${req.protocol}://${req.get('host') ?? 'this server'}) may change anything through this API from a browser.`);
+  });
+
   // The link from the server's log unlocks the browser it is opened in: the key becomes a cookie and leaves the address.
   app.get('/', (req, res, next) => {
     if (!isKey(req.query.key)) return next();
@@ -2216,13 +2247,15 @@ export function createApp({ db, token, harness = createHarnessControl({ db, toke
 
   // Everything under /api that is not the agent's needs the key: as the cookie the board has, or in a header for scripts.
   app.use('/api', (req, res, next) => {
-    if (expectedKey === null || req.path.startsWith('/agent/') || req.path === '/agent') return next();
+    if (expectedKey === null || forAgent(req)) return next();
     const cookie = (req.get('cookie') ?? '')
       .split(';')
       .map((part) => part.trim().split('='))
       .find(([name]) => name === BOARD_COOKIE)?.[1];
     const [scheme, bearer] = (req.get('authorization') ?? '').split(' ');
-    if (isKey(cookie) || isKey(req.get('x-board-key')) || (scheme?.toLowerCase() === 'bearer' && isKey(bearer))) return next();
+    // Earlier versions put the key itself into the cookie. A browser that was unlocked then stays unlocked, and is given the new cookie.
+    if (!isCookie(cookie) && isKey(cookie)) res.set('Set-Cookie', keyCookie());
+    if (isCookie(cookie) || isKey(cookie) || isKey(req.get('x-board-key')) || (scheme?.toLowerCase() === 'bearer' && isKey(bearer))) return next();
     throw Object.assign(new HttpError(401, 'This board is locked. Open the link that the server printed when it started (see "docker compose logs botthebuilder"), or send the board key in the header X-Board-Key.'), { locked: true });
   });
 

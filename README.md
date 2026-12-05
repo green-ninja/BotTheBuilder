@@ -203,9 +203,14 @@ call those routes could approve its own work.
   Open the board with this link once per browser: http://127.0.0.1:8000/?key=5d0e...
   ```
 
-- Opening the link stores the key in that browser as a cookie (for a year,
-  not readable by scripts, not sent from other sites) and removes it from the
-  address. A browser without it is shown a sheet that asks for the key.
+- Opening the link unlocks that browser with a cookie (for a year, not
+  readable by scripts, not sent from other sites; it holds a value made from
+  the key, not the key) and removes the key from the address. A browser
+  without it is shown a sheet that asks for the key.
+- Only the board's own page may change anything from a browser. A request
+  that another page sends, also one served from another port of this
+  computer such as an app you are previewing, is refused with 403, with the
+  lock on or off.
 - Scripts send it in a header: `curl -H "X-Board-Key: $BOARD_KEY" ...`
   (`Authorization: Bearer <key>` works too).
 - `BOARD_KEY=off` switches the lock off. Then anything that can reach the

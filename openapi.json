@@ -3,7 +3,7 @@
   "info": {
     "title": "BotTheBuilder API",
     "version": "1.38.0",
-    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token, 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
+    "description": "Local-only Kanban board between a human programmer and an AI coding agent.\n\nColumns: Backlog, To Do, In Progress, Review, Done.\n\nAn item has an assignee: the agent that claimed it. The assignee stays on the item through Review and Done, every harness run records the agent and the model that did it, and `assignments` lists every agent that has taken the item, so that it can be traced who did what.\n\nEvery item belongs to a project, which is a git repository folder inside the projects folder. The board shows the items of one project at a time (the current project); new items go into it. See GET /api/projects.\n\nThe human (the /api/items endpoints, no auth) is the admin and may make any move; rejecting an item (Review -> To Do) requires a comment.\nThe agent (the /api/agent endpoints, bearer token) may only claim an item (To Do -> In Progress) and submit it for review (In Progress -> Review).\n\nBotTheBuilder can run an Aider harness container that plays the agent: one is started automatically while To Do has tickets, each ticket gets its own fresh container, and only one runs at a time (see the Harness endpoints).\n\nThe human can archive items. An archived item is not deleted: it keeps its column, comments and history, but it is left out of the item lists by default, is never offered to the agent, and cannot be moved, claimed or submitted until it is unarchived.\n\nErrors are always JSON: {\"error\": \"message\"}. 400 = malformed request, 401 = missing or wrong agent token or board key, 403 = a request that changes something was sent by a page other than the board's own (see POST /api/unlock), 404 = unknown item or route, 409 = the workflow does not allow this move, 422 = a field is missing or invalid."
   },
   "servers": [
     { "url": "http://127.0.0.1:8000", "description": "From the host (the UI and API are published on loopback only)" },
@@ -11,7 +11,7 @@
   ],
   "tags": [
     { "name": "System", "description": "Health check and API documentation. No auth." },
-    { "name": "Items (human)", "description": "Used by the board UI. The human is the admin of the board. These routes need the board key (see POST /api/unlock), unless the lock is switched off." },
+    { "name": "Items (human)", "description": "Used by the board UI. The human is the admin of the board. These routes need the board key (see POST /api/unlock), unless the lock is switched off. Those that change something answer 403 to a request that a browser sends from another page than the board's own." },
     { "name": "Harness", "description": "Used by the board UI to watch and control the Aider harness: one container at a time by default, several side by side if the setting `max_parallel` allows it. No auth. BotTheBuilder does not touch Docker itself: it asks the launcher sidecar. Available when BotTheBuilder runs with docker compose; otherwise the state is not_configured and the actions answer 409." },
     { "name": "Agent", "description": "Used by the coding agent. Every request needs the header Authorization: Bearer <AGENT_TOKEN>." }
   ],
@@ -20,7 +20,7 @@
       "get": {
         "tags": ["System"],
         "summary": "The board",
-        "description": "The board's page. With `?key=<board key>` (the link the server prints when it starts) the answer is a redirect to `/` that sets the board key as a cookie, which unlocks the browser; with a wrong key, or none, the page is served as it is and asks for the key itself if the board is locked.",
+        "description": "The board's page. With `?key=<board key>` (the link the server prints when it starts) the answer is a redirect to `/` that sets the cookie which unlocks the browser (a value made from the key, not the key); with a wrong key, or none, the page is served as it is and asks for the key itself if the board is locked.",
         "parameters": [{ "name": "key", "in": "query", "required": false, "description": "The board key", "schema": { "type": "string" } }],
         "responses": { "200": { "description": "The page", "content": { "text/html": {} } }, "302": { "description": "The key was right: the cookie is set, and the browser is sent to the page without the key in the address" } }
       }
@@ -29,11 +29,12 @@
       "post": {
         "tags": ["System"],
         "summary": "Unlock a browser with the board key",
-        "description": "Every route under /api that is not the agent's (`/api/agent/...`) needs the board key, unless the lock is switched off (BOARD_KEY=off): agent containers can reach the server too, and without the key they cannot act as the human, for example approve their own work. The key is generated on first run, kept in the database and printed in the server's log on every start (or set with BOARD_KEY). It is accepted as the cookie `btb_key`, which this route sets, in the header `X-Board-Key`, or as `Authorization: Bearer <key>`. A request without it is answered with 401 and `\"locked\": true`. The agent token is not a board key, and the board key does not open the agent's routes.",
+        "description": "Every route under /api that is not the agent's (`/api/agent/...`) needs the board key, unless the lock is switched off (BOARD_KEY=off): agent containers can reach the server too, and without the key they cannot act as the human, for example approve their own work. The key is generated on first run, kept in the database and printed in the server's log on every start (or set with BOARD_KEY). It is accepted in the header `X-Board-Key` or as `Authorization: Bearer <key>`; a browser is unlocked with the cookie `btb_key`, which this route sets and which holds a value made from the key, not the key. A request without any of them is answered with 401 and `\"locked\": true`. The agent token is not a board key, and the board key does not open the agent's routes.\n\nWhere a request comes from: whether or not the lock is on, a request to a human route that changes something (any method but GET, HEAD and OPTIONS) is answered with 403 when a browser says that another page sent it: the header `Sec-Fetch-Site` is present and neither `same-origin` nor `none`, or the header `Origin` is present and its host and port are not those of the request's `Host`. So a page served from another port of the same computer cannot act as the human. A request with neither header (curl, a script) is not affected, and neither are the agent's routes.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } }, "example": { "key": "3f1c..." } } } },
         "responses": {
           "200": { "description": "Unlocked: the cookie is set (or the lock is off)", "content": { "application/json": { "schema": { "type": "object", "properties": { "locked": { "type": "boolean" } } }, "example": { "locked": false } } } },
-          "401": { "description": "Not the board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "That is not the board key. It is printed when the server starts: see \"docker compose logs botthebuilder\".", "locked": true } } } }
+          "401": { "description": "Not the board key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "That is not the board key. It is printed when the server starts: see \"docker compose logs botthebuilder\".", "locked": true } } } },
+          "403": { "$ref": "#/components/responses/OtherPage" }
         }
       }
     },
@@ -2343,6 +2344,10 @@
             "example": { "error": "Missing or invalid agent token. Send \"Authorization: Bearer <AGENT_TOKEN>\"." }
           }
         }
+      },
+      "OtherPage": {
+        "description": "The request changes something and a browser says that a page other than the board's own sent it (see POST /api/unlock). Every route for the human that is not a GET can answer this",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "This request was sent by a page of http://localhost:3000, not by the board's own page, so it was refused. Only the board itself (http://127.0.0.1:8000) may change anything through this API from a browser." } } }
       },
       "NotFound": {
         "description": "No item with this id",

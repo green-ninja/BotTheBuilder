@@ -251,8 +251,10 @@ Full reference: `openapi.json`, rendered at `/docs`.
 
 - JSON in and out. Errors are always `{"error": "message"}`.
 - Status codes: 400 malformed request (bad id, invalid JSON), 401 missing or
-  wrong agent token, 404 unknown item or route, 409 the workflow does not
-  allow the move, 422 a field is missing or invalid.
+  wrong agent token or board key, 403 a request that changes something and
+  was sent by a page other than the board's own (see the security model),
+  404 unknown item or route, 409 the workflow does not allow the move, 422 a
+  field is missing or invalid.
 - Two surfaces with different rights:
   - `/api/items` for the human and the UI: CRUD, `import`, `move`, `reorder`,
     `merge`, `archive`, `unarchive`, `comments`. Behind the board key (see the security model). Comments and moves are attributed to `human`.
@@ -1705,9 +1707,24 @@ This is a single-user tool for a trusted machine. The protections are:
   inline script and style, and it only renders `openapi.json`.
 - **Input limits.** JSON bodies up to 1 MB; titles up to 200 characters; text
   fields up to 100,000 characters; 1000 rows per CSV import.
-- **Cross-site requests.** Write requests need a JSON body with
-  `Content-Type: application/json` or a non-simple method, and the server sends
-  no CORS headers, so another website cannot make them from the browser.
+- **Requests from other pages.** Only the board's own page may change
+  anything through the human's side of the API. A middleware in `createApp`,
+  in front of the board key, refuses every request to `/api` (other than
+  `/api/agent/...`) whose method is not `GET`, `HEAD` or `OPTIONS` with 403
+  when the browser says another page sent it: `Sec-Fetch-Site` is present
+  and neither `same-origin` nor `none`, or `Origin` is present and its host
+  and port differ from the request's `Host`. The cookie alone would not do:
+  `SameSite` looks at the site, which ignores the port, so a page served
+  from another port of the same computer (an app an agent built, previewed
+  in the same browser) sends its requests with the cookie, and several
+  routes that change something need no JSON body (merge, archive, resume,
+  replay, harness start and stop, the upload of an attachment), so no
+  preflight stands in the way either. The check does not depend on the board
+  key and holds with `BOARD_KEY=off` too. A request with neither header is
+  not a browser's (curl, a script, the tests) and is let through to the key
+  check. Reading is not refused here: the server sends no CORS headers, so
+  another page cannot read an answer. A reverse proxy in front of the board
+  has to pass `Host` on unchanged.
 - **Container.** Non-root user, read-only root filesystem, all capabilities
   dropped, `no-new-privileges`, no Docker socket, not privileged.
 
@@ -1735,9 +1752,14 @@ Aider harness:
   `createApp`; `resolveBoardKey`): `BOARD_KEY`, else a 192-bit random value
   generated on first run and stored in `settings` (`board_key`), printed in
   the startup log on every start together with a link `/?key=...`. It is
-  accepted as the cookie `btb_key` (set by `POST /api/unlock` and by the
-  link; `HttpOnly`, `SameSite=Strict`, one year), in the header
-  `X-Board-Key`, or as a bearer token, and compared in constant time. A
+  accepted in the header `X-Board-Key` or as a bearer token, and a browser
+  shows it has been given the key with the cookie `btb_key` (set by `POST
+  /api/unlock` and by the link; `HttpOnly`, `SameSite=Strict`, one year).
+  The cookie does not hold the key but an HMAC-SHA-256 of a fixed label
+  under the key, so that reading the cookie gives away no key that works in
+  a header; a cookie that still holds the key itself, as earlier
+  versions set it, is accepted and replaced by the new one in the same answer.
+  All of them are compared in constant time. A
   request without it gets 401 with `locked: true`, which makes the board ask
   for the key. Static files, `/healthz`, `/docs` and `/openapi.json` need no
   key; they hold nothing secret. The key is never sent to the launcher or
@@ -1815,7 +1837,9 @@ Known limits, accepted for a local tool:
 - **With `BOARD_KEY=off`** the human endpoints have no auth: anything that
   can reach port 8000 can use them, including a container on `agent-net`,
   and the usual DNS-rebinding caveat for unauthenticated localhost services
-  applies. The agent-side workflow rules are then a guarantee only for
+  applies (a page that is made to resolve to this server is, to the browser,
+  the server's own page; the check of where a request comes from cannot
+  tell, only the key does). The agent-side workflow rules are then a guarantee only for
   requests made through `/api/agent`.
 - The token is static and shared by all agents; agent names are self-declared,
   so one agent can sign as another. It cannot sign as the human or the board:
@@ -1898,7 +1922,7 @@ README.
 | Rejection without a comment answers 409, not 422 | Whether a comment is needed depends on the item's current column, so it is a workflow conflict like any other refused move. |
 | Docs checklist stored on the item | The card in Review shows the latest submission without reading comments. Earlier submissions remain visible in the activity log. |
 | Stored token printed on every start | Otherwise it would be unrecoverable once the first-run log is gone. |
-| CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. A JSON body also keeps the cross-site protection described above. |
+| CSV import as pasted text in a JSON body, parsed on the server | No upload handling or multipart parsing is needed, the endpoint is easy to call from scripts, and the parser is covered by the test suite. It is also a body that no HTML form of another page can send. |
 | CSV import is all or nothing | A partial import would leave the human guessing which rows to paste again; fixing the reported lines and re-importing can never create duplicates. |
 | A launcher sidecar holds the Docker socket, not BotTheBuilder | Starting containers needs the socket, and the socket is root on the host. BotTheBuilder has an unauthenticated API that agent containers can reach, so it must not hold it. The launcher offers only start, stop, status and log of one fixed container. |
 | The repository is chosen by name from one projects folder | The board has no login and agents can reach it, so a free path field would let an agent have any host directory mounted read-write. A name checked against a directory listing inside the launcher cannot express a path, and skipping symbolic links closes the indirect route. |
