@@ -1215,6 +1215,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   let notifyError = null; // why the last notification could not be sent
   let saidStopped = false; // whether the human has been told that the harness is held
   let primed = false; // whether the containers left over from before this process started have been looked at
+  let folders = null; // the names of the project folders the launcher lists, as last heard; null while nothing is known
 
   // --- One thing at a time ----------------------------------------------------
 
@@ -1277,7 +1278,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const thin = (item) => loadConfig().require_ready && readyProblems(item).length > 0;
   const ready = (item) => item.blockers_open.length === 0 && !thin(item);
   // How many To Do tickets could be taken now.
-  const waiting = () => db.listItems({ status: 'To Do' }).filter(ready).length;
+  const waiting = () => db.listItems({ status: 'To Do' }).filter((item) => ready(item) && runnable(item)).length;
   // The tickets the harness is in the middle of: In Progress and claimed by the
   // harness's agent name. Between two pipeline steps no container runs, and
   // this is what tells the supervisor that there is still work to continue.
@@ -1288,10 +1289,18 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const holds = () => db.listItems({ status: 'In Progress' }).filter((item) => item.hold_reason).map((item) => ({ id: item.id, title: item.title, project: item.project, kind: item.hold_kind, reason: item.hold_reason }));
   // The tickets on which an agent is waiting for the human's answer.
   const questions = () => db.listItems({ status: 'In Progress' }).filter((item) => item.question_at).map((item) => ({ id: item.id, title: item.title, project: item.project }));
-  // A ticket is worked on in its own project's folder. It can be worked on if
-  // it has a project, or if a repository is pinned on the host for tickets
-  // that have none.
-  const runnable = (item) => item.project !== '' || Boolean(last.default_repo);
+  // A ticket is worked on in its own project's folder, so that folder has to be there: among the repositories
+  // the launcher lists. A ticket without a project can be worked on if a repository is pinned on the host for such
+  // tickets. A ticket that has no folder is left out, and the others go on; without this check its start would be
+  // refused by the launcher, which stops everything, and the same ticket would be tried again after every Start.
+  // Nothing is ruled out while the launcher has not been heard, nor when it lists no folder at all: then the
+  // projects folder itself is missing, which is not one ticket's trouble, and the launcher's refusal says so.
+  const runnable = (item) => (item.project === '' ? !reachable() || Boolean(last.default_repo) : !folders || folders.length === 0 || folders.includes(item.project));
+  // Why such a ticket is not worked on, in a sentence for the human.
+  const noFolder = (item) => (item.project === '' ? 'It belongs to no project, so there is no folder to work on it in.' : `Its project "${item.project}" has no folder in the projects folder (any more).`);
+  // The To Do tickets that would be taken if they had a folder, in all projects.
+  const stranded = () => db.listItems({ status: 'To Do' }).filter((item) => ready(item) && !runnable(item));
+  const strandedView = () => stranded().map((item) => ({ id: item.id, title: item.title, project: item.project, reason: `${noFolder(item)} ${item.project === '' ? 'Open it and choose its project.' : 'Put the folder back, or open the ticket and choose another project.'}` }));
   // The tickets a harness container is at work on right now (or is being started for).
   const busy = () => new Set([...db.openRuns().map((run) => run.item_id), ...slots().filter(active).map((slot) => slot.ticket).filter(Boolean)]);
   /**
@@ -1398,10 +1407,13 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   // The project the board shows and new tickets go to: a repository name, or '' for none.
   const currentProject = () => loadConfig().repo;
   // Tickets are waiting, but none of them has a folder to be worked on in.
-  const homeless = () =>
-    waiting() > 0 && workers().length === 0 && !db.listItems({ status: 'To Do' }).some((item) => ready(item) && runnable(item))
-      ? 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.'
-      : null;
+  function homeless() {
+    const left = stranded();
+    if (left.length === 0 || waiting() > 0 || workers().length > 0) return null;
+    if (left.every((item) => item.project === '')) return 'The tickets in To Do do not belong to a project, so there is no folder to work on them in. Open each one and choose its project.';
+    const names = left.map((item) => `#${item.id} (${item.project === '' ? 'no project' : `project "${item.project}"`})`).join(', ');
+    return `The tickets in To Do cannot be worked on, because there is no folder for them in the projects folder (any more): ${names}. Put the folder back, or open each ticket and choose its project.`;
+  }
   // What keeps a free harness from being started: a start the launcher refused,
   // a run that got nowhere, tickets without a project, or a local LLM server
   // that cannot be used right now.
@@ -1532,7 +1544,7 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const llmView = () => (llm ? { url: llm.url, ok: llm.ok, kind: llm.kind, model: llm.model, models: llm.models, vision: llm.vision, error: llm.problem } : null);
 
   function view() {
-    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions(), holds: holds() };
+    if (!launcher) return { configured: false, state: 'not_configured', auto_start: autoStart(), held: false, todo: waiting(), pipeline: pipelineView(), questions: questions(), holds: holds(), no_folder: [] };
     // What is said about "the" harness is said about one of its containers; the launcher's list is not passed on.
     const { slots: all, max_slots: maxSlots, ...shared } = last;
     const { slot: shown, ticket, ...state } = focus() ?? {};
@@ -1566,6 +1578,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
         .listItems({ status: 'To Do' })
         .filter(thin)
         .map((item) => ({ id: item.id, title: item.title, project: item.project })),
+      // The To Do tickets the harness leaves alone because there is no folder to work on them in, each with the reason.
+      no_folder: strandedView(),
       // The goals that are waiting to be, or are being, broken down into tickets.
       planning: db
         .listPlans()
@@ -1598,6 +1612,32 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     if (reachable() && !primed) {
       primed = true;
       settled();
+    }
+  }
+
+  /** Asks the launcher which project folders there are. If it cannot say, what was heard before stands. */
+  async function checkFolders() {
+    if (!reachable()) return;
+    try {
+      const { repos } = await launcher.repos();
+      if (Array.isArray(repos)) folders = repos;
+    } catch {
+      // The next tick asks again.
+    }
+  }
+
+  /**
+   * A ticket the harness is in the middle of whose folder is gone cannot go
+   * on, and would keep its place among the tickets under way for ever. It is
+   * put on hold, with the reason, so that the others go on; the human
+   * resumes it when the folder is back.
+   */
+  function holdStranded() {
+    const atWork = busy();
+    for (const item of workers()) {
+      if (runnable(item) || atWork.has(item.id)) continue;
+      const reason = `${noFolder(item)} ${item.project === '' ? 'Choose a project for it' : 'Put the folder back'}, then press Resume.`;
+      if (db.holdItem(item.id, 'folder', reason)) notify('hold', item, `Ticket #${item.id} is on hold. ${reason}`);
     }
   }
 
@@ -1712,8 +1752,15 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       refusal = null;
       openRun(item, slot, step);
     } catch (err) {
-      if (err.refused) refusal = err.message;
-      else last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+      if (!err.refused) {
+        last = { state: 'unreachable', detail: `The harness launcher did not answer: ${err.message}` };
+        return;
+      }
+      // If the ticket's folder went away between the look at the folders and this start, that is why: the ticket
+      // is left out from now on, and nothing is held up for the others.
+      await checkFolders();
+      if (runnable(item)) refusal = err.message;
+      else launched.delete(unit(item, step)); // nothing was started for it: when its folder is back, taking it is not "the same work again"
     }
   }
 
@@ -1786,7 +1833,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
 
   async function tickNow() {
     await refresh();
+    await checkFolders();
     await recordRuns();
+    holdStranded();
     await recordPlans();
     await syncPulls();
     await checkLlm();
@@ -1837,7 +1886,9 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
     stalled = null;
     launched.clear();
     await refresh();
+    await checkFolders();
     await recordRuns();
+    holdStranded();
     if (reachable()) {
       await checkLlm({ force: true });
       if (llm?.problem) throw new HttpError(409, llm.problem);
@@ -2000,7 +2051,8 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
       throw new HttpError(422, 'name is required: 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit');
     }
     try {
-      await launcher.createRepo(name);
+      const made = await launcher.createRepo(name);
+      if (Array.isArray(made?.repos)) folders = made.repos; // the new folder is known at once, not at the next tick
     } catch (err) {
       if (err.refused) throw new HttpError(409, err.message);
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);

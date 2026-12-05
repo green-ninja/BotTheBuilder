@@ -4675,6 +4675,128 @@ test('tickets belong to a project: the board shows one project, the harness work
   assert.equal((await human('PATCH', '/api/harness/config', { repo: 'never-existed' })).status, 422);
 });
 
+test('a ticket whose project folder is gone is left out and reported, and the harness goes on with the others', async (t) => {
+  const launcher = fakeLauncher();
+  launcher.defaultRepo = null;
+  launcher.available = ['alpha', 'beta', 'gamma'];
+  // Like the real launcher: a repository that is not in the projects folder is refused.
+  const accept = launcher.start;
+  const strict = async (payload) => {
+    if (!launcher.available.includes(payload.repo)) throw Object.assign(new Error(`"${payload.repo}" is not a git repository directly inside the projects folder.`), { refused: true });
+    return accept(payload);
+  };
+  launcher.start = strict;
+  const told = [];
+  let clock = 1_000_000;
+  const { human, agent, harness, db } = await start(t, { launcher, now: () => clock, notifier: async (url, payload) => told.push(payload.message) });
+  await human('PATCH', '/api/harness/config', { notify_url: 'http://127.0.0.1:9/hook' });
+  const ticket = async (project, priority) => {
+    const { id } = (await human('POST', '/api/items', { title: `In ${project}`, project, priority })).data;
+    await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+    return id;
+  };
+  const next = () => {
+    clock += 60_000;
+    return harness.tick();
+  };
+  const started = () => launcher.starts.map((payload) => [payload.repo, Number(payload.env.HARNESS_TICKET)]);
+  /** Plays the container that is running: it does the first step of its ticket and ends. */
+  const finish = async (id, { done = true } = {}) => {
+    if (db.getItem(id).status === 'To Do') await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    if (done) await human('POST', `/api/items/${id}/move`, { status: 'Done' });
+    else await agent('POST', `/items/${id}/step`, { step: db.getItem(id).pipeline_step, output: 'Done.' });
+    launcher.state = { state: 'exited', exit_code: 0 };
+  };
+
+  // The most urgent ticket is of a project whose folder has been deleted since.
+  const gone = await ticket('gamma', 1);
+  const first = await ticket('alpha', 2);
+  const second = await ticket('beta', 3);
+  launcher.available = ['alpha', 'beta'];
+
+  let view = await next();
+  assert.deepEqual(started(), [['alpha', first]], 'it is passed over, and the next one is taken');
+  assert.deepEqual([view.state, view.detail ?? null, view.todo], ['running', null, 2], 'nothing is held up, and it is not counted among those that can be taken');
+  assert.deepEqual(view.no_folder, [{ id: gone, title: 'In gamma', project: 'gamma', reason: 'Its project "gamma" has no folder in the projects folder (any more). Put the folder back, or open the ticket and choose another project.' }]);
+  await finish(first);
+  view = await next();
+  assert.deepEqual(started(), [['alpha', first], ['beta', second]], 'and so on with the others');
+  assert.deepEqual(view.no_folder.map((entry) => entry.id), [gone]);
+  assert.equal(db.getItem(gone).status, 'To Do', 'the ticket itself stays where it is');
+
+  // When nothing else is left, the status says what is the matter, and so does Start.
+  await finish(second);
+  view = await next();
+  assert.equal(launcher.starts.length, 2);
+  assert.deepEqual([view.state, view.detail], ['needs_config', `The tickets in To Do cannot be worked on, because there is no folder for them in the projects folder (any more): #${gone} (project "gamma"). Put the folder back, or open each ticket and choose its project.`]);
+  const pressed = await human('POST', '/api/harness/start');
+  assert.deepEqual([pressed.status, pressed.data.error], [409, view.detail]);
+  assert.equal(launcher.starts.length, 2, 'Start does not try it either');
+
+  // A ticket without a project, where no repository is pinned for those, is in the same position.
+  const orphan = (await human('POST', '/api/items', { title: 'Nobody\'s', project: '' })).data.id;
+  await human('POST', `/api/items/${orphan}/move`, { status: 'To Do' });
+  view = await next();
+  assert.deepEqual(view.no_folder.map((entry) => [entry.id, entry.reason]), [[gone, view.no_folder[0].reason], [orphan, 'It belongs to no project, so there is no folder to work on it in. Open it and choose its project.']]);
+  assert.match(view.detail, new RegExp(`#${gone} \\(project "gamma"\\), #${orphan} \\(no project\\)\\.`));
+  await human('PATCH', `/api/items/${orphan}`, { project: 'beta' });
+  view = await next();
+  assert.deepEqual(started().at(-1), ['beta', orphan], 'given a project, it is taken');
+  await finish(orphan);
+
+  // The folder is back: the ticket is taken like any other.
+  launcher.available = ['alpha', 'beta', 'gamma'];
+  view = await next();
+  assert.deepEqual(started().at(-1), ['gamma', gone]);
+  assert.deepEqual(view.no_folder, []);
+
+  // The folder goes while the ticket is part-way through the pipeline: its next step cannot be run. The ticket is
+  // put on hold, which says why and frees its place, and the harness goes on.
+  const other = await ticket('alpha', 3);
+  await finish(gone, { done: false });
+  launcher.available = ['alpha', 'beta'];
+  told.length = 0;
+  view = await next();
+  const reason = 'Its project "gamma" has no folder in the projects folder (any more). Put the folder back, then press Resume.';
+  assert.deepEqual([db.getItem(gone).status, db.getItem(gone).hold_kind, db.getItem(gone).hold_reason], ['In Progress', 'folder', reason]);
+  assert.deepEqual(view.holds, [{ id: gone, title: 'In gamma', project: 'gamma', kind: 'folder', reason }]);
+  assert.deepEqual(told, [`Ticket #${gone} is on hold. ${reason}`]);
+  assert.deepEqual(started().at(-1), ['alpha', other], 'in the same tick, the next ticket is started in its place');
+  // Resumed while the folder is still gone, it is on hold again; resumed when it is back, it goes on.
+  await finish(other);
+  assert.equal((await human('POST', `/api/items/${gone}/resume`)).status, 200);
+  view = await next();
+  assert.equal(db.getItem(gone).hold_kind, 'folder');
+  assert.equal(launcher.starts.length, 5);
+  launcher.available = ['alpha', 'beta', 'gamma'];
+  await human('POST', `/api/items/${gone}/resume`);
+  view = await next();
+  assert.deepEqual([started().at(-1), launcher.starts.length, view.state], [['gamma', gone], 6, 'running']);
+  await finish(gone);
+
+  // The folder goes between the look at the folders and the start: the launcher refuses. That is this ticket's
+  // trouble alone; the refusal does not stop everything, as a refusal for another reason does.
+  const late = await ticket('gamma', 1);
+  const fine = await ticket('beta', 2);
+  launcher.start = async (payload) => {
+    if (payload.repo === 'gamma') launcher.available = ['alpha', 'beta']; // deleted just now
+    return strict(payload);
+  };
+  view = await next();
+  assert.deepEqual([view.state, view.detail ?? null, view.no_folder.map((entry) => entry.id)], ['exited', null, [late]], 'no refusal is shown, and the ticket is reported');
+  view = await next();
+  assert.deepEqual([started().at(-1), view.state], [['beta', fine], 'running'], 'the others go on by themselves');
+  await finish(fine);
+
+  // No folder at all means the projects folder itself is missing (not mounted). That is not one ticket's trouble:
+  // no ticket is ruled out or put on hold for it, and the launcher's refusal is shown, as before.
+  launcher.start = strict;
+  launcher.available = [];
+  view = await next();
+  assert.deepEqual([view.state, view.detail, view.no_folder], ['needs_config', '"gamma" is not a git repository directly inside the projects folder.', []]);
+  assert.equal(db.getItem(late).status, 'To Do');
+});
+
 test('a project can have its own base branch, context files, Aider arguments and pipeline', async (t) => {
   const launcher = fakeLauncher();
   launcher.defaultRepo = null;

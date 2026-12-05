@@ -120,7 +120,7 @@ new database.
 | `question_at` | TEXT | nullable | When the agent asked the human a question that is still unanswered; set only while the item is In Progress |
 | `blocked_by` | TEXT | NOT NULL, default `'[]'` | JSON array of the ids of the items this item waits for |
 | `project` | TEXT | NOT NULL, default `''` | The project the item belongs to: the name of a repository folder, or `''` for none |
-| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
+| `hold_kind`, `hold_reason` | TEXT | | Set while the item is on hold: why (`budget`, `failed`, `stalled` or `folder`), and the reason in words. Only an In Progress item is ever on hold; see "Cost, budgets and holds" |
 | `round_run` | INTEGER | NOT NULL DEFAULT 0 | The id of the item's newest harness run that had ended when it was last claimed; its budget counts the runs after that one |
 | `pull` | TEXT | nullable | The pull request the item's work was published as: a JSON object `{number, url, repo, state, ci, note, commit, review, rejected}`; see "Pull requests and issues on GitHub" |
 | `github_issue` | INTEGER | nullable | The number of the GitHub issue the item was imported from |
@@ -1056,9 +1056,23 @@ and decides whether to start a container, and for which ticket.
   said about one container (`focus`): one that is running, else one that is
   starting, else one that holds, else the one that finished last. `workers`
   lists every ticket under way with its slot.
-- Readiness: if tickets wait in To Do but none of them has a folder (no
-  project, and nothing pinned in `.env`), or after the launcher refused a
-  start, the state is `needs_config` with the reason and nothing is started.
+- Tickets without a folder (`runnable`): a ticket is worked on in its
+  project's folder, so each tick asks the launcher which repositories there
+  are (`checkFolders`). A To Do ticket whose project is not among them, or
+  that has no project while nothing is pinned in `.env`, is left out of the
+  queue and of `todo` and listed in the status under `no_folder` with the
+  reason; the others go on, and it is taken by itself once its folder is
+  there. A ticket the harness is in the middle of when its folder goes is
+  put on hold (`holdStranded`, `hold_kind` `folder`), which frees its place
+  under `max_parallel`. If the launcher refuses a start and the look at the
+  folders right after shows that the ticket's folder has just gone, that
+  refusal holds up nothing. Before this check, such a start was refused by
+  the launcher, which stopped everything, and the same ticket was tried
+  again after every Start. An empty list rules nothing out: then the
+  projects folder itself is missing, and the launcher's refusal says so.
+- Readiness: if tickets wait in To Do but none of them has a folder
+  (`homeless`), or after the launcher refused a start for another reason,
+  the state is `needs_config` with the reason and nothing is started.
   Saving settings or pressing Start clears a refusal.
 - New projects: `POST /api/harness/repos {name}` validates the name, asks the
   launcher to create the repository and makes it the current project.
