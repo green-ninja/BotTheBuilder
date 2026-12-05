@@ -10,12 +10,12 @@ the [README](../README.md).
   [Opening the board](#opening-the-board) and
   [the board key](#the-board-key),
   [A tour of the screen](#a-tour-of-the-screen), [Projects](#projects).
-- **Tickets:** [Creating an item](#creating-an-item),
+- **Tickets:** [Creating a ticket](#creating-a-ticket),
   [Attaching images and videos](#attaching-images-and-videos),
-  [Importing many items at once](#importing-many-items-at-once),
-  [Grooming](#grooming-getting-an-item-ready),
+  [Importing many tickets at once](#importing-many-tickets-at-once),
+  [Grooming](#grooming-getting-a-ticket-ready),
   [Planning tickets from a goal](#planning-tickets-from-a-goal),
-  [Which item the agent takes next](#which-item-the-agent-takes-next),
+  [Which ticket the agent takes next](#which-ticket-the-agent-takes-next),
   [Tickets that depend on each other](#tickets-that-depend-on-each-other),
   [Moving and ordering cards](#moving-and-ordering-cards),
   [Filtering the board](#filtering-the-board),
@@ -41,7 +41,7 @@ the [README](../README.md).
   [Follow-up tickets the agent suggests](#follow-up-tickets-the-agent-suggests),
   [Reviewing](#reviewing) (approving, notes on lines, rejecting, lessons,
   replays),
-  [Taking an item back from the agent](#taking-an-item-back-from-the-agent).
+  [Taking a ticket back from the agent](#taking-a-ticket-back-from-the-agent).
 - **Running the tool:**
   [Keeping a copy of your data](#keeping-a-copy-of-your-data) and
   [upgrading](#upgrading),
@@ -55,7 +55,7 @@ You write tickets and decide which are ready. The agent takes ready tickets
 one at a time, does the work and hands each one back for review. You approve
 it or send it back with a comment. Nothing reaches Done without you.
 
-| Column | What it means | Who moves items out |
+| Column | What it means | Who moves tickets out |
 | --- | --- | --- |
 | Backlog | Ideas and drafts. The agent ignores this column. | You |
 | To Do | Ready for the agent. | The agent (or you) |
@@ -315,7 +315,7 @@ shows the git repositories that sit directly inside it.
   `HARNESS_PROJECTS_DIR` in `.env` (see "Configuration" in the README) and
   run `docker compose up -d`.
 
-## Creating an item
+## Creating a ticket
 
 1. Click **New Ticket** in the toolbar, or press **N**. The inspector opens
    with the fields of a ticket and nothing else.
@@ -324,7 +324,7 @@ shows the git repositories that sit directly inside it.
 3. Set the priority. Lower numbers are done sooner; `0` is the most urgent. The
    default is 3.
 4. Add images or videos if they help (see "Attaching images and videos").
-5. Click **Create**. The item appears at the bottom of Backlog, and stays
+5. Click **Create**. The ticket appears at the bottom of Backlog, and stays
    open in the inspector.
 
 ## Attaching images and videos
@@ -368,7 +368,7 @@ What the agent does with them:
 - The files are kept in the board's database, so that one file is still the
   one thing to back up (see "Keeping a copy of your data").
 
-## Importing many items at once
+## Importing many tickets at once
 
 If you already have a list of tickets, for example in a spreadsheet, you can
 create them all in one go.
@@ -378,7 +378,7 @@ create them all in one go.
    - copy the cells straight from a spreadsheet (Excel, Google Sheets,
      Numbers), including the header row, or
    - paste CSV text.
-3. Click **Import**. Every row becomes an item at the bottom of Backlog, in
+3. Click **Import**. Every row becomes a ticket at the bottom of Backlog, in
    the order of your list.
 
 The first line must name the columns. You can use these, in any order:
@@ -411,13 +411,13 @@ Rules for CSV text:
   quotes, as in the example. To write a double quote inside such a value,
   type it twice (`""`).
 - Blank lines are ignored.
-- You can import up to 1000 items at a time.
+- You can import up to 1000 tickets at a time.
 
 The import is all or nothing. If any line has a problem, nothing is created
 and the box shows which lines to fix, for example "Line 3: title is required".
 Correct them and click **Import** again; your text stays in the box.
 
-Imported items are ordinary items: groom them and move them to To Do like any
+Imported tickets are ordinary tickets: groom them and move them to To Do like any
 other.
 
 A script can import the same way, with the CSV as text in a JSON body and the
@@ -429,7 +429,7 @@ curl -s -X POST -H 'Content-Type: application/json' -H "X-Board-Key: $BOARD_KEY"
   http://127.0.0.1:8000/api/items/import
 ```
 
-## Grooming: getting an item ready
+## Grooming: getting a ticket ready
 
 The agent works from what the ticket says, so make it specific before you
 release it.
@@ -483,7 +483,7 @@ A good goal says what should be possible afterwards and anything that must
 not change. It does not need to say how: finding the files is the agent's
 part.
 
-## Which item the agent takes next
+## Which ticket the agent takes next
 
 The agent always takes the To Do card with the lowest priority number. Among
 cards with the same priority it takes the one highest in the column. The
@@ -1644,7 +1644,7 @@ Open a card and look at its tabs:
 
 To tell the agent something, write in the field on the Comments tab and click
 **Comment** (or press Command-Return; Control-Return on other systems).
-The agent reads all comments when it picks up or re-reads the item. This is
+The agent reads all comments when it picks up or re-reads the ticket. This is
 also how you answer a question the agent asked in a comment.
 
 ## When the agent asks you a question
@@ -1758,7 +1758,7 @@ Enter). The note stays under its line, and you can remove it again.
 ### Rejecting
 
 1. Click **Reject…** at the foot of the inspector, or drag the card to To Do.
-2. Write what needs to change. A comment is required; the item cannot be
+2. Write what needs to change. A comment is required; the ticket cannot be
    rejected without one.
 3. If the ticket went through a pipeline, choose under **Start again from**
    where the next round begins. "Step 1" runs the whole pipeline again, plan
@@ -1861,7 +1861,7 @@ While a ticket is archived:
 
 - It cannot be dragged or moved to another column. Unarchive it first.
 - You can still open it, read it, edit it, add comments and delete it.
-- The agent does not see it: it is never offered as the next item and the
+- The agent does not see it: it is never offered as the next ticket and the
   agent cannot claim it, comment on it or submit it.
 
 You can archive a ticket in any column. If you archive one the agent is
@@ -1869,7 +1869,7 @@ working on (In Progress), the agent is told to stop when it next reports in,
 and it cannot submit that work. When you unarchive the ticket it is In
 Progress again with the same agent, which can then continue.
 
-## Taking an item back from the agent
+## Taking a ticket back from the agent
 
 If the agent is stuck or working on the wrong thing, drag the card out of In
 Progress (for example back to To Do or Backlog). The agent's claim is removed.
@@ -2081,7 +2081,7 @@ The API has an interactive reference at <http://127.0.0.1:8000/docs>
 | Steps I put side by side run one after the other | Each needs a harness container, and "Tickets worked on at the same time" in Settings is the limit for all of them. Raise it to 2 or more. |
 | A step in my pipeline never runs | No arrow leads to it. Open **Pipeline**: the list under the blocks names it. Point another step's "When satisfied" or "When not satisfied" at it, or remove it. |
 | A step's comment looks cut off or odd | Open the ticket and read the step comments in order; each later step builds on them. You can add your own comment with corrections and press **Start**, or reject the ticket later with guidance. |
-| A card stays In Progress forever | The agent may have stopped. Take the item back (see above) so it can be claimed again. |
+| A card stays In Progress forever | The agent may have stopped. Take the ticket back (see "Taking a ticket back from the agent") so it can be claimed again. |
 | Import says "The first line must be a header row" | Add a first line that names your columns, for example `title,description,priority`, and remove columns the import does not know. |
 | Import says a line "has 4 fields but the header has 2" | A value on that line contains the separator (often a comma). Put the value in double quotes. |
 | A card disappeared | First look for a line under the toolbar that says "Showing ... of ..." and click **Clear Filters**; a filter may be hiding it. If it is still missing it was probably archived: press **Filters** and set **Show** to "Archived Tickets" to find it, then open it and click **Unarchive**. If it is not there either, it was deleted; deleted cards cannot be restored. |
