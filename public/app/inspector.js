@@ -40,6 +40,17 @@ function markSelected() {
   }
 }
 
+/** What the Details tab says about the tickets a ticket waits for: whether they hold it back, or it is built on their work. */
+function blockedText(detail) {
+  const list = (ids) => ids.map((id) => `#${id}`).join(', ');
+  const verb = (ids) => (ids.length === 1 ? 'is' : 'are');
+  const { blockers_open: open, builds_on: on } = detail;
+  if (open.length > 0) return `Blocked: the agent will not take this ticket until ${list(open)} ${verb(open)} Done.`;
+  if (on.length === 0) return 'Not blocked any more: every ticket it waited for is Done.';
+  if (['Backlog', 'To Do'].includes(detail.status)) return `Not blocked: ${list(on)} ${verb(on)} in Review, and the agent starts this ticket on top of that work.`;
+  return `Built on the work of ${list(on)}, which ${verb(on)} not Done yet. Approve ${list(on)} first: this ticket's branch holds that work too. The changes shown for this ticket leave it out.`;
+}
+
 /**
  * Whether the inspector holds something the human typed and has not saved or
  * sent: changes to the fields of a ticket, a new ticket that was begun, or a
@@ -216,11 +227,8 @@ function renderPanel(detail) {
   $('#comment-submit').textContent = asked ? 'Answer' : 'Comment';
 
   const blockedStatus = $('#blocked-status');
-  blockedStatus.hidden = detail.blocked_by.length === 0;
-  blockedStatus.textContent =
-    detail.blockers_open.length > 0
-      ? `Blocked: the agent will not take this ticket until ${detail.blockers_open.map((id) => `#${id}`).join(', ')} ${detail.blockers_open.length === 1 ? 'is' : 'are'} Done.`
-      : 'Not blocked any more: every ticket it waited for is Done.';
+  blockedStatus.hidden = detail.blocked_by.length === 0 && detail.builds_on.length === 0;
+  blockedStatus.textContent = blockedText(detail);
 
   // Changes: what the ticket's branch changes. Only a ticket an agent can have worked on has any.
   $('#changes-box').hidden = !state.harnessConfigured || !['In Progress', 'Review', 'Done'].includes(detail.status);

@@ -13,7 +13,7 @@ from . import config
 from .answers import propose_lessons, report_usage, step_verdict, suggest_follow_ups
 from .base import ConfigError, TicketFailed, Transient, Unreachable, failure, log
 from .board import api, comment, fetch_attachments
-from .gitrepo import checkout_ticket_branch, git, is_doc, merge_base, prepare_clone, push_branch, unresolved_conflicts
+from .gitrepo import built_on, checkout_ticket_branch, git, is_doc, merge_started_from, own_commits, own_diff, prepare_clone, push_branch, unresolved_conflicts
 from .pipeline import send_back_target, stage_of, stages_of, use as use_shape
 from .plan import make_plan
 from .process import start_clock
@@ -55,6 +55,14 @@ def failed_on_ticket(item_id, where, caught, output=""):
     detail = "\n\nLast output:\n```\n%s\n```" % output[-3000:] if output else ""
     comment(item_id, "The harness stopped on this ticket at %s: %s%s\n\n%s" % (where, failed, detail, AFTER_TRANSIENT if isinstance(failed, Transient) else AFTER_FAILURE))
     return failed
+
+
+def in_words(sources):
+    """What was merged into the ticket's branch, as the start of a sentence: "The base branch `main`", "The base
+    branch `main` and the work of ticket #3 (`botthebuilder/3-...`)"."""
+    names = [source["name"] for source in sources]
+    names = names[:1] + [name[0].lower() + name[1:] for name in names[1:]]
+    return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
 
 
 def report_step(item_id, label, index, result, send_back):
@@ -107,9 +115,14 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
     output = ""
     start_clock()
     try:
-        branch, _ = checkout_ticket_branch(item)
+        branch, existing = checkout_ticket_branch(item)
         start = git("rev-parse", "HEAD")
         log("ticket #%d: %s, %s (branch %s)" % (item_id, item["title"], label, branch))
+        # A step that changes code first brings the branch up to date with what it is started from: the base
+        # branch and the work of the tickets it is built on. Every other step only makes sure that this work is
+        # in its working copy, which it is not before the first step that writes code.
+        sources, conflicts = merge_started_from(branch, step["kind"] == "code")
+        behind = sum(source["behind"] for source in sources) if step["kind"] == "code" else 0
 
         if step["kind"] == "test":
             # No model here: a command decides. Passing moves the ticket on, failing sends it back to the code step.
@@ -135,8 +148,6 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             send_back, result = run_screenshots(item, step, index)
             answer = ""
         else:
-            # A step that changes code first brings the branch up to date with the base branch.
-            behind, conflicts = merge_base(branch) if step["kind"] == "code" else (0, [])
             merged = git("rev-parse", "HEAD")
             images, unseen = fetch_attachments(item)
             tool_name = config.TOOL_NAMES[step_tool(step, item)]
@@ -175,26 +186,31 @@ def run_step(item, steps, index, max_returns, questions=False, general="", lesso
             left = unresolved_conflicts(conflicts)
             if left:
                 raise TicketFailed(
-                    "The base branch `%s` was merged into the ticket's branch, but %s left conflict markers in: %s. Nothing was pushed."
-                    % (config.BASE_BRANCH, tool_name, ", ".join(left))
+                    "%s %s merged into the ticket's branch, but %s left conflict markers in: %s. Nothing was pushed."
+                    % (in_words(sources), "was" if len(sources) == 1 else "were", tool_name, ", ".join(left))
                 )
             commits = git("log", "--format=- %s", "%s..HEAD" % merged)
             first_code_step = next(i for i, other in enumerate(steps) if other["kind"] == "code")
             result = "No changes were needed in this step."
-            if not commits and index == first_code_step and not send_back and not behind:
+            if not commits and index == first_code_step and not send_back and not (existing and behind):
                 # The first code step has to leave work on the ticket's branch. What counts is what the branch holds
-                # against the base branch, not what this run added: a run of this step that had pushed its commits
-                # and then could not report them (the board was being restarted) is done again, and rightly finds
-                # nothing more to do.
-                held = int(git("rev-list", "--count", "origin/%s..HEAD" % config.BASE_BRANCH) or 0)
+                # of its own (against the base branch, and against the work it is built on, which was merged in
+                # above and is not the ticket's), not what this run added: a run of this step that had pushed its
+                # commits and then could not report them (the board was being restarted) is done again, and rightly
+                # finds nothing more to do.
+                held = int(git("rev-list", "--count", "--no-merges", *own_commits()) or 0)
                 if not held:
                     raise failure("%s finished without committing any change." % tool_name, output)
                 result = "No changes were needed in this step. The ticket's branch `%s` already holds %d commit(s) that `%s` does not have." % (branch, held, config.BASE_BRANCH)
             if commits:
                 changed = [path for path in git("diff", "--name-only", "%s..HEAD" % merged).splitlines() if path]
                 result = "Committed to `%s`:\n%s\n\nFiles changed in this step:\n%s" % (branch, commits, "\n".join("- " + path for path in changed))
-            if behind:
-                note = "The base branch `%s` had moved on by %d commit(s) and was merged into `%s` first." % (config.BASE_BRANCH, behind, branch)
+            if sources:
+                note = " ".join(
+                    ("%s had moved on by %d commit(s) and was merged into `%s` first." if source["ticket"] is None else "%s holds %d commit(s) that this ticket's branch did not have yet and was merged into `%s` first.")
+                    % (source["name"], source["behind"], branch)
+                    for source in sources
+                )
                 if conflicts:
                     note += " That gave conflicts in %s, which were resolved in this step." % ", ".join("`%s`" % path for path in conflicts)
                 result = "%s\n\n%s" % (note, result)
@@ -214,13 +230,20 @@ def submit_for_review(item, steps):
     """After the last step: hands the ticket to the human with a summary and the docs checklist."""
     item_id = item["id"]
     branch, existing = checkout_ticket_branch(item)
-    base = "origin/" + config.BASE_BRANCH
-    commits = git("log", "--format=- %s", "%s..HEAD" % base) if existing else ""
-    changed = [path for path in git("diff", "--name-only", "%s...HEAD" % base).splitlines() if path] if existing else []
+    # What the ticket itself did: the work it is built on is on its branch too, and is another ticket's.
+    commits = git("log", "--format=- %s", *own_commits()) if existing else ""
+    changed = [path for path in git(*(own_diff() + ["--name-only"])).splitlines() if path] if existing else []
     docs = [path for path in changed if is_doc(path)]
     if commits:
+        others = sorted({source["ticket"] for source in built_on()})
+        numbers = ", ".join("#%d" % other for other in others)
+        stacked = [
+            "Built on the work of %s, which is in Review and not on `%s` yet. The branch holds that work too; what is" % (numbers, config.BASE_BRANCH),
+            "listed here, and the changes shown for this ticket, leave it out. Approve %s first." % numbers,
+        ] if others else []
         delivered = [
             "Branch: `%s` (pushed to your repository; based on `%s`)" % (branch, config.BASE_BRANCH),
+        ] + stacked + [
             "",
             "Commits on the branch:",
             commits,

@@ -44,6 +44,7 @@ const REPO_PUSH_CONTAINER = 'botthebuilder-repo-push';
 // The harness image that docker compose builds from Dockerfile.harness. It exists only on this machine.
 const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
+const MAX_BUILT_ON = 50; // how many tickets a caller may name as the ones a ticket was built on (as many as it can wait for)
 // How long each kind of one-off container may take before it is stopped, in milliseconds. They do small, local
 // things, except the push, which talks to GitHub and may have a large branch to send. Without a limit, one that
 // stalls (a push on a connection that went dead) would never end, and nothing of its kind could be done again.
@@ -198,12 +199,29 @@ echo "RESULT: merged $branch into $base"
 `;
 
 /**
- * What the one-off container runs to show a ticket's changes: the diff of the
- * ticket's branch against the base branch (what the branch added since it
- * left the base), for the repository mounted read-only at /repo. It prints
- * "RESULT: nothing" if the ticket has no branch, otherwise "RESULT: diff
- * <branch> against <base>", one line per changed file (added, removed, path;
- * tab-separated), the line "PATCH:" and the patch, cut off after a fixed size.
+ * What the one-off container runs to show a ticket's changes, for the
+ * repository mounted read-only at /repo: the diff of the ticket's branch
+ * against what it was started from, so that only the ticket's own work shows.
+ *
+ * What it was started from is the base branch and, for a ticket that was
+ * built on work still in Review, the branches of those tickets (BUILT_ON:
+ * their numbers; the branches are found by number, as the ticket's own is).
+ * Of each of them the ticket's branch holds everything up to the newest
+ * commits the two share (one, unless each was merged into the other at some
+ * time). Usually one of these commits holds the others, and
+ * the diff is against that one: for a ticket built on nothing, exactly
+ * \`git diff base...branch\`. If several stand side by side (two tickets it
+ * is built on; a base branch that moved on and was merged in), the diff is
+ * against their merge, which is made here only to compare with.
+ *
+ * Nothing is written to the repository: the commits made to compare with go
+ * to a folder of the container. It prints "RESULT: nothing" if the ticket
+ * has no branch, otherwise "RESULT: diff <branch> against <base>", a line
+ * "NOTE: <word>" for each thing to know about the diff, one line per changed
+ * file (added, removed, path; tab-separated), the line "PATCH:" and the
+ * patch, cut off after a fixed size. The one note there is: "base-conflict"
+ * (the work the ticket is built on does not merge cleanly, so some of it
+ * may show).
  */
 export const DIFF_SCRIPT = `
 ${NO_HOOKS}
@@ -212,10 +230,40 @@ git config --global --add safe.directory '*'
 ${FIND_BASE}
 if ! git rev-parse --verify --quiet "refs/heads/$base" >/dev/null; then echo "The base branch '$base' does not exist in the repository."; exit 3; fi
 ${FIND_BRANCH}
+head=$(git rev-parse --verify "refs/heads/$branch^{commit}")
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+objects=$(cd "$(git rev-parse --git-path objects)" && pwd)
+export GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
+export GIT_AUTHOR_NAME=BotTheBuilder GIT_AUTHOR_EMAIL=botthebuilder@localhost GIT_COMMITTER_NAME=BotTheBuilder GIT_COMMITTER_EMAIL=botthebuilder@localhost
+started="refs/heads/$base"
+for id in \${BUILT_ON:-}; do
+  case "$id" in ''|*[!0-9]*) continue ;; esac
+  started="$started $(git for-each-ref --format='%(refname)' "refs/heads/botthebuilder/$id" "refs/heads/botthebuilder/$id-*" | tr '\\n' ' ')"
+done
+shared=""
+for ref in $started; do
+  shared="$shared $(git merge-base --all "$ref" "$head" | tr '\\n' ' ')"
+done
+shared=$(echo $shared)
+if [ -z "$shared" ]; then echo "The branch $branch has no commit in common with $base."; exit 3; fi
+notes=""
+own=""
+for part in $(git merge-base --independent $shared); do
+  if [ -z "$own" ]; then own=$part; continue; fi
+  if ! tree=$(git merge-tree --write-tree "$own" "$part" 2>/dev/null); then
+    tree=$(printf '%s\\n' "$tree" | head -n 1)
+    notes="base-conflict"
+    if ! git cat-file -e "$tree^{tree}" 2>/dev/null; then break; fi
+  fi
+  own=$(git commit-tree "$tree" -p "$own" -p "$part" -m "What ticket $TICKET_ID was started from")
+done
+from=$own
 echo "RESULT: diff $branch against $base"
-git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "refs/heads/$base...refs/heads/$branch"
+for note in $notes; do echo "NOTE: $note"; done
+git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "$from" "$head"
 echo "PATCH:"
-git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "refs/heads/$base...refs/heads/$branch" | head -c ${MAX_DIFF_BYTES}
+git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv "$from" "$head" | head -c ${MAX_DIFF_BYTES}
 `;
 /**
  * What the one-off container runs to publish a ticket's branch: it pushes the
@@ -543,11 +591,13 @@ export function mergeSpec(config, { image, repoPath, ticket, base }) {
  * The one-off container that reads a ticket's diff: like the one that merges,
  * but the repository is mounted read-only, so it cannot change anything.
  */
-export function diffSpec(config, { image, repoPath, ticket, base }) {
+export function diffSpec(config, { image, repoPath, ticket, base, builtOn = [] }) {
   const spec = mergeSpec(config, { image, repoPath, ticket, base });
   return {
     ...spec,
     Entrypoint: ['sh', '-euc', DIFF_SCRIPT],
+    // BUILT_ON: the numbers of the tickets whose work the ticket was started on.
+    Env: [...spec.Env, `BUILT_ON=${builtOn.join(' ')}`],
     Labels: { 'botthebuilder.role': 'repo-diff' },
     HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`] },
   };
@@ -826,21 +876,27 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
   }
 
   /**
-   * What the branch of one ticket changes compared with the base branch. The
+   * What the branch of one ticket changes: its own work, compared with the
+   * base branch and with the work of the tickets it was built on. The
    * caller names the repository, the ticket and optionally the base branch,
-   * exactly as for a merge. Returns { found: false } if the ticket has no
-   * branch, else { found, branch, base, files: [{ path, added, removed }],
-   * patch, truncated }; added and removed are null for a binary file.
+   * exactly as for a merge; \`built_on\` are the numbers of those tickets
+   * (their branches are found by number, like the ticket's own; see
+   * DIFF_SCRIPT). Returns { found: false }
+   * if the ticket has no branch, else { found, branch, base, files: [{ path,
+   * added, removed }], patch, truncated, notes }; added and removed
+   * are null for a binary file, and \`notes\` says what else there is to
+   * know about the diff.
    */
-  async function diffTicket({ repo, ticket, base = '' } = {}) {
+  async function diffTicket({ repo, ticket, base = '', built_on: builtOn = [] } = {}) {
     if (!Number.isInteger(ticket) || ticket < 1) throw new Refused('ticket must be the number of a ticket');
     if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
+    if (!Array.isArray(builtOn) || builtOn.length > MAX_BUILT_ON || builtOn.some((id) => !Number.isInteger(id) || id < 1)) throw new Refused(`built_on must be a list of at most ${MAX_BUILT_ON} ticket numbers`);
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base }), { tail: 'all', what: 'Reading the changes' });
+    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base, builtOn }), { tail: 'all', what: 'Reading the changes' });
     if (exitCode !== 0) throw new Refused(output.slice(-2000) || `Reading the changes failed with exit code ${exitCode}.`);
     const result = output.match(/^RESULT: diff (.+) against (.+)$/m);
-    if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false };
+    if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false, notes: [] };
     const rest = output.slice(result.index + result[0].length + 1);
     const split = rest.match(/^PATCH:$/m);
     const stats = split ? rest.slice(0, split.index) : rest;
@@ -851,7 +907,8 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       .map((line) => line.split('\t'))
       .filter((parts) => parts.length >= 3)
       .map(([added, removed, ...path]) => ({ path: path.join('\t'), added: count(added), removed: count(removed) }));
-    return { found: true, branch: result[1], base: result[2], files, patch, truncated: Buffer.byteLength(patch) >= MAX_DIFF_BYTES - 4 };
+    const notes = [...stats.matchAll(/^NOTE: (\S+)$/gm)].map((match) => match[1]);
+    return { found: true, branch: result[1], base: result[2], files, patch, truncated: Buffer.byteLength(patch) >= MAX_DIFF_BYTES - 4, notes };
   }
 
   /**

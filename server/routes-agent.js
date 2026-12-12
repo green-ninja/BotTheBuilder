@@ -94,7 +94,7 @@ export function agentRoutes(app, { db, token, harness, existingItem, sendAttachm
     const agent = agentName(bodyOf(req).agent);
     assertNotArchived(item, AGENT_ARCHIVED_HINT);
     if (item.status === 'To Do' && item.blockers_open.length > 0) {
-      throw new HttpError(409, `Item #${item.id} cannot be claimed yet: it is blocked by ${item.blockers_open.map((id) => `#${id}`).join(', ')}, which must be Done first. Poll for the next item.`);
+      throw new HttpError(409, `Item #${item.id} cannot be claimed yet: it is blocked by ${item.blockers_open.map((id) => `#${id}`).join(', ')}, which must be Done first${harness.buildsOnReview() ? ' (or in Review with work that can be built on)' : ''}. Poll for the next item.`);
     }
     // A rejected ticket may start at a later step than the first; the pipeline may have become shorter since.
     const step = startStep(loadPipeline(db, item.project).steps, item.resume_step);

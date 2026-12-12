@@ -32,6 +32,7 @@ import {
   statusFilter,
   withoutTickets,
 } from './validation.js';
+import { assertBaseApproved, sendBackBuiltOn } from './stacking.js';
 import { HUMAN_ARCHIVED_HINT, assertNotArchived, assertTransition } from './workflow.js';
 
 /**
@@ -198,6 +199,8 @@ export function humanRoutes(app, { db, harness, existingItem, sendAttachment }) 
     if (lesson) assertRoomForLesson(item.project);
     assertNotArchived(item, HUMAN_ARCHIVED_HINT);
     assertTransition('human', item.status, body.status, { comment });
+    // Work that is built on work still in Review is approved after it, never before.
+    if (body.status === 'Done' && item.status !== 'Done') assertBaseApproved(item);
     // Done means delivered: the work the harness did on the ticket's branch is
     // merged into the base branch first. If that fails the ticket stays where
     // it is, and the error says why.
@@ -226,6 +229,8 @@ export function humanRoutes(app, { db, harness, existingItem, sendAttachment }) 
     }
     // The review of this round is over, whichever way: its notes were sent, or are no longer needed.
     if (item.status === 'Review' && body.status !== 'Review') db.clearNotes(item.id);
+    // Work that leaves Review without being approved is going to change: what was built on it goes back to wait for it.
+    if (item.status === 'Review' && !['Review', 'Done'].includes(moved.status)) sendBackBuiltOn(db, item);
     if (lesson) db.addLesson({ project: item.project, text: lesson, source: 'human', item_id: item.id });
     res.json(moved);
   });

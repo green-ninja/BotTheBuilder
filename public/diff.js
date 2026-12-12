@@ -1,5 +1,6 @@
 // Reads a unified diff (what `git diff` prints) line by line and says, for
 // every line, which file it belongs to and which line of that file it is.
+// Also words what the page says about a ticket's changes as a whole.
 // No DOM here: the diff viewer uses it to let the human attach a note to a
 // line, and node:test tests it.
 
@@ -49,4 +50,28 @@ export function parsePatch(patch) {
     lines.push(entry);
   }
   return lines;
+}
+
+/**
+ * What the page says about a ticket's changes as the server gave them
+ * (`changes`, which was found; `detail` is the ticket). Returns { status:
+ * the sentence above the list of files; note: what else there is to know
+ * about this diff, or ''; heading and compared: the title and the first
+ * sentence of the diff viewer }.
+ */
+export function changesText(changes, detail) {
+  const count = changes.files.length;
+  const files = `${count} file${count === 1 ? '' : 's'}`;
+  const on = (changes.built_on ?? []).map((id) => `#${id}`).join(', ');
+  // The work of the tickets it is built on is on the branch as well, and is not the ticket's: it is left out.
+  const against = `${changes.base}${on ? ` and the work of ${on}, which this ticket is built on` : ''}`;
+  const notes = changes.notes ?? [];
+  const said = [];
+  if (notes.includes('base-conflict')) said.push('The work this ticket is built on does not merge cleanly, so some of it may be shown as changed by this ticket.');
+  return {
+    status: count === 0 ? `The branch ${changes.branch} does not differ from ${against}.` : `The branch ${changes.branch} changes ${files} compared with ${against}:`,
+    note: said.join(' '),
+    heading: `Changes of #${detail?.id ?? ''}`,
+    compared: `${changes.branch} compared with ${against}`,
+  };
 }

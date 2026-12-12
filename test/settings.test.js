@@ -67,6 +67,7 @@ test('harness settings are edited in the board, keys are write-only, and they re
     diff_chars: 20000,
     diff_parts: 8,
     require_ready: false,
+    build_on_review: false,
     retry_limit: 2,
     notify_url_set: false,
     notify_events: ['question', 'review', 'hold', 'stopped'],

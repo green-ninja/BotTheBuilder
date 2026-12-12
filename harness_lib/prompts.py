@@ -4,6 +4,7 @@ import os
 
 from . import config
 from .diffparts import branch_changes, changes_section
+from .gitrepo import built_on
 from .pipeline import send_back_target, stage_exits, stage_of, stages_of
 from .summary import conversation, kept
 
@@ -101,6 +102,28 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             "was rejected and the comment says what to fix: address every point of it in this step.",
             'The same goes for comments by "github": they pass on what a reviewer or a failed check said about the',
             "pull request of this ticket.",
+            'Comments by "BotTheBuilder" are the board\'s own: they say what happened to the ticket. If one says that a',
+            "ticket this one is built on was sent back, that work has changed since: check what was done for this",
+            "ticket against it and adapt it where it no longer fits.",
+        ]
+    stacked = built_on()
+    if stacked:
+        # The ticket was started while tickets it waits for were still in Review: their work is on its branch.
+        lines += [
+            "",
+            "# Work this ticket is built on",
+            "This ticket waits for other tickets whose work is finished and in review, but not on the base branch",
+            "`%s` yet:" % config.BASE_BRANCH,
+        ]
+        lines += [
+            "- ticket #%d, branch `%s`%s" % (source["ticket"], source["ref"][len("origin/"):], " (NOT in the working copy of this step: it conflicts with the rest, and is merged in by the next step that writes code)" if source["skipped"] else "")
+            for source in stacked
+        ]
+        lines += [
+            "That work has been merged into this ticket's branch, so it is in the working copy: build on it. It is not",
+            "part of this ticket. Do not redo, rework or revert it, and do not report it as a change of this ticket;",
+            "what is shown below as changed for this ticket leaves it out. If something in it is wrong for this",
+            "ticket, say so in your answer.",
         ]
     lines += changes_section(changes or branch_changes(), analyse, agentic, reading, notes)
     if images:
@@ -122,16 +145,21 @@ def build_prompt(item, steps, index, may_send_back, may_ask=False, conflicts=(),
             "ticket cannot be done properly without them.",
         ]
     if conflicts:
-        lines += [
-            "",
-            "# Merge conflicts to resolve first",
-            "The base branch `%s` has changed since this ticket was started. It has been merged into the ticket's" % config.BASE_BRANCH,
-            "branch, and these files have conflicts:",
-        ]
+        lines += ["", "# Merge conflicts to resolve first"]
+        if stacked:
+            lines += [
+                "The base branch `%s`, or the work this ticket is built on, has changed since this ticket's branch last" % config.BASE_BRANCH,
+                "took it in. It has been merged into the ticket's branch, and these files have conflicts:",
+            ]
+        else:
+            lines += [
+                "The base branch `%s` has changed since this ticket was started. It has been merged into the ticket's" % config.BASE_BRANCH,
+                "branch, and these files have conflicts:",
+            ]
         lines += ["- " + path for path in conflicts]
         lines += [
             "They %scontain conflict markers (<<<<<<<, =======, >>>>>>>). Before anything else," % ("" if agentic else "are in the chat and "),
-            "resolve every conflict: keep what both sides intended (this ticket's change and the change from `%s`)" % config.BASE_BRANCH,
+            "resolve every conflict: keep what both sides intended (this ticket's change and the change from %s)" % ("what was merged in" if stacked else "`%s`" % config.BASE_BRANCH),
             "and remove all the markers. Then do the task of this step.",
         ]
     if reading:

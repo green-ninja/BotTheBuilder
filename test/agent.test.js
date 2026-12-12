@@ -248,6 +248,166 @@ test('a ticket that is blocked by another is not taken until that one is Done', 
   assert.deepEqual(edited, [], 'that clean-up is not an edit by the human');
 });
 
+test('with the setting on, a ticket blocked by work that waits for review is started on top of it', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent, itemIn } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha' });
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const waits = async (id) => {
+    const { blockers_open, builds_on, stacked_on } = await item(id);
+    return { blockers_open, builds_on, stacked_on };
+  };
+  const model = await itemIn('To Do', { title: 'Data model' });
+  const ui = await itemIn('To Do', { title: 'UI on top of it', blocked_by: [model] });
+  await agent('POST', `/items/${model}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${model}/review`, GOOD_REVIEW);
+
+  // Off, as it is to begin with: work in Review is not Done, and the ticket waits.
+  assert.deepEqual(await waits(ui), { blockers_open: [model], builds_on: [], stacked_on: [] });
+  assert.equal((await agent('GET', '/next')).status, 204);
+  assert.equal((await agent('POST', `/items/${ui}/claim`, { agent: 'aider' })).status, 409);
+
+  assert.equal((await human('PATCH', '/api/harness/config', { build_on_review: 'yes' })).status, 422);
+  assert.equal((await human('PATCH', '/api/harness/config', { build_on_review: true })).data.build_on_review, true);
+  assert.deepEqual(await waits(ui), { blockers_open: [], builds_on: [model], stacked_on: [] }, 'not blocked any more, and it says what it will be started on');
+  assert.equal((await agent('GET', '/next')).data.id, ui);
+
+  // Not every ticket in Review is work to build on.
+  // Put there by hand: no agent handed work over.
+  const byHand = await itemIn('Review', { title: 'Moved by hand' });
+  // In another project: its branch is in another repository.
+  const elsewhere = (await human('POST', '/api/items', { title: 'In beta', project: 'beta' })).data.id;
+  await human('POST', `/api/items/${elsewhere}/move`, { status: 'To Do' });
+  await agent('POST', `/items/${elsewhere}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${elsewhere}/review`, GOOD_REVIEW);
+  // Handed over with a step that was not satisfied: nothing to build a tower on.
+  const unsure = await itemIn('To Do', { title: 'Not every step satisfied' });
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Build', kind: 'code', prompt: 'Build.' }, { name: 'QA', kind: 'analyse', prompt: 'Check.' }], max_returns: 0 });
+  await agent('POST', `/items/${unsure}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${unsure}/step`, { step: 0, output: 'built' });
+  assert.equal((await agent('POST', `/items/${unsure}/step`, { step: 1, output: 'not good', result: 'send_back' })).data.limit_reached, true);
+  await agent('POST', `/items/${unsure}/review`, GOOD_REVIEW);
+  assert.equal((await item(unsure)).pipeline_unresolved, true);
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'Plan.' }, { name: 'Build', kind: 'code', prompt: 'Build.' }, { name: 'QA', kind: 'analyse', prompt: 'Check.' }] });
+  // Put away.
+  const shelved = await itemIn('To Do', { title: 'Shelved' });
+  await agent('POST', `/items/${shelved}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${shelved}/review`, GOOD_REVIEW);
+  await human('POST', `/api/items/${shelved}/archive`);
+  for (const [blocker, why] of [[byHand, 'moved to Review by hand'], [elsewhere, 'another project'], [unsure, 'not all steps satisfied'], [shelved, 'archived']]) {
+    const dependent = await itemIn('To Do', { title: `Waits for ${why}`, blocked_by: [blocker] });
+    assert.deepEqual(await waits(dependent), { blockers_open: [blocker], builds_on: [], stacked_on: [] }, why);
+    await human('DELETE', `/api/items/${dependent}`);
+  }
+  // One it can build on and one it cannot: it waits.
+  const both = await itemIn('To Do', { title: 'Waits for two', blocked_by: [model, byHand] });
+  assert.deepEqual(await waits(both), { blockers_open: [byHand], builds_on: [model], stacked_on: [] });
+  assert.equal((await agent('POST', `/items/${both}/claim`, { agent: 'aider' })).status, 409);
+  await human('DELETE', `/api/items/${both}`);
+
+  // Taken: what it was started on is kept with it, and said in its history.
+  const claimed = (await agent('POST', `/items/${ui}/claim`, { agent: 'aider' })).data;
+  assert.deepEqual([claimed.status, claimed.stacked_on, claimed.builds_on, claimed.blockers_open], ['In Progress', [model], [model], []]);
+  const history = await item(ui);
+  assert.equal(history.activity.at(-1).detail, `claimed by aider, built on the work of #${model}, which is in Review`);
+  assert.deepEqual(history.assignments.map((entry) => entry.agent), ['aider'], 'the list of who took it reads that line as before');
+  // Switching the setting off holds back what has not been started; what has been, goes on.
+  const late = await itemIn('To Do', { title: 'Comes later', blocked_by: [model] });
+  await human('PATCH', '/api/harness/config', { build_on_review: false });
+  assert.deepEqual([await waits(late), await waits(ui)], [{ blockers_open: [model], builds_on: [], stacked_on: [] }, { blockers_open: [], builds_on: [model], stacked_on: [model] }]);
+  await human('PATCH', '/api/harness/config', { build_on_review: true });
+
+  // Its branch holds the work of the other ticket: it cannot be approved before that one.
+  await agent('POST', `/items/${ui}/review`, GOOD_REVIEW);
+  const early = await human('POST', `/api/items/${ui}/move`, { status: 'Done' });
+  assert.equal(early.status, 409);
+  assert.equal(early.data.error, `Ticket #${ui} is built on the work of #${model}, which is not Done yet. Its branch contains that work, so approving it would deliver that work as well. Approve #${model} first (so the ticket was not moved to Done).`);
+  assert.deepEqual([(await item(ui)).status, launcher.merges], ['Review', []], 'nothing was moved, nothing merged');
+  assert.equal((await human('POST', `/api/items/${model}/move`, { status: 'Done' })).status, 200);
+  assert.deepEqual(await waits(ui), { blockers_open: [], builds_on: [], stacked_on: [] }, 'what is Done is on the base branch: nothing is built on it any more');
+  assert.equal((await human('POST', `/api/items/${ui}/move`, { status: 'Done' })).status, 200);
+  assert.deepEqual(launcher.merges.map((merge) => merge.ticket), [model, ui]);
+
+  // Deleting a ticket that others were built on: its work stays on their branches, as theirs.
+  const first = await itemIn('To Do', { title: 'First' });
+  const second = await itemIn('To Do', { title: 'Second', blocked_by: [first] });
+  await agent('POST', `/items/${first}/claim`, { agent: 'aider' });
+  await agent('POST', `/items/${first}/review`, GOOD_REVIEW);
+  await agent('POST', `/items/${second}/claim`, { agent: 'aider' });
+  assert.deepEqual((await item(second)).stacked_on, [first]);
+  await human('DELETE', `/api/items/${first}`);
+  assert.deepEqual([(await item(second)).stacked_on, (await item(second)).blocked_by], [[], []]);
+});
+
+test('work that is sent back takes the tickets built on it back with it', async (t) => {
+  const launcher = fakeLauncher();
+  const { human, agent, itemIn } = await start(t, { launcher });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha', build_on_review: true });
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const take = async (id) => (await agent('POST', `/items/${id}/claim`, { agent: 'aider' })).data;
+  const handOver = (id) => agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+  // model <- ui <- page, and one more on the model that is in the middle of its pipeline.
+  const model = await itemIn('To Do', { title: 'Data model' });
+  const ui = await itemIn('To Do', { title: 'UI', blocked_by: [model] });
+  const page = await itemIn('To Do', { title: 'Page', blocked_by: [ui] });
+  const report = await itemIn('To Do', { title: 'Report', blocked_by: [model] });
+  await take(model);
+  await handOver(model);
+  await take(ui);
+  await handOver(ui);
+  await take(page); // at the first step
+  await take(report);
+  for (const step of [0, 1, 2]) await agent('POST', `/items/${report}/step`, { step, output: 'done' }); // past "Write the code"
+  assert.deepEqual([(await item(page)).stacked_on, (await item(report)).pipeline_step], [[ui], 3]);
+
+  // Approving does not disturb what was built on the work: that is what it was built for.
+  const untouched = await itemIn('To Do', { title: 'Approved base' });
+  const onIt = await itemIn('To Do', { title: 'On the approved base', blocked_by: [untouched] });
+  await take(untouched);
+  await handOver(untouched);
+  await take(onIt);
+  await human('POST', `/api/items/${untouched}/move`, { status: 'Done' });
+  assert.deepEqual([(await item(onIt)).status, (await item(onIt)).stacked_on], ['In Progress', []]);
+
+  // The human rejects the model.
+  assert.equal((await human('POST', `/api/items/${model}/move`, { status: 'To Do', comment: 'Rename the field.' })).status, 200);
+  const sentBack = await item(ui);
+  assert.deepEqual([sentBack.status, sentBack.resume_step, sentBack.blockers_open, sentBack.stacked_on], ['To Do', 2, [model], [model]], 'in Review: back to where the code is written, and blocked until the model is in Review again');
+  assert.deepEqual([sentBack.comments.at(-1).author, sentBack.activity.at(-2).actor], ['BotTheBuilder', 'BotTheBuilder']);
+  assert.equal(
+    sentBack.comments.at(-1).body,
+    `Ticket #${model}, whose work this ticket is built on, was sent back, so that work is going to change. This ticket goes back to To Do and waits until #${model} is in Review again (or Done). ` +
+      `It is then taken again at step 3 (Write the code), on top of the changed work of #${model}: check that what was done for this ticket still fits it, and adapt it where it does not.`,
+  );
+  const further = await item(page);
+  assert.deepEqual([further.status, further.resume_step, further.blockers_open], ['To Do', null, [ui]], 'what was built on that in turn goes back too; it had not got past its first step');
+  assert.match(further.comments.at(-1).body, new RegExp(`^Ticket #${ui}, whose work this ticket is built on, was sent back`));
+  assert.deepEqual([(await item(report)).status, (await item(report)).resume_step], ['To Do', 2], 'in the middle of its pipeline, past the code: back to the code');
+  assert.equal((await agent('GET', '/next')).data.id, model, 'only the model can be worked on now');
+  assert.equal((await agent('POST', `/items/${ui}/claim`, { agent: 'aider' })).status, 409);
+
+  // The model is reworked and handed over again: the others are taken again, on top of it.
+  await take(model);
+  await handOver(model);
+  const again = await take(ui);
+  assert.deepEqual([again.pipeline_step, again.stacked_on, again.resume_step], [2, [model], null]);
+  for (const step of [2, 3, 4, 5]) await agent('POST', `/items/${ui}/step`, { step, output: 'done' });
+  await handOver(ui);
+  assert.deepEqual((await item(page)).blockers_open, []);
+
+  // What the human is shown of the UI: its own changes, without the model's.
+  launcher.diffs.length = 0;
+  const shown = (await human('GET', `/api/items/${ui}/changes`)).data;
+  assert.deepEqual(launcher.diffs, [{ repo: 'alpha', ticket: ui, base: '', built_on: [model] }]);
+  assert.deepEqual(shown.built_on, [model]);
+
+  // Taking work back out of Review by hand (to the Backlog, say) does the same; an archived ticket is left alone.
+  await take(page);
+  await human('POST', `/api/items/${page}/archive`);
+  await human('POST', `/api/items/${ui}/move`, { status: 'Backlog' });
+  assert.deepEqual([(await item(page)).status, (await item(page)).archived_at === null], ['In Progress', false]);
+});
+
 test('the agent can ask the human a question: the ticket waits, and the harness works on something else', async (t) => {
   const launcher = fakeLauncher();
   let clock = 0;

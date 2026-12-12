@@ -4,14 +4,20 @@
 import { githubClient } from './clients.js';
 import { GITHUB_POLL_MS, MAX_TEXT, MAX_TITLE } from './constants.js';
 import { loadPipeline } from './pipeline-config.js';
+import { sendBackBuiltOn } from './stacking.js';
 import { HttpError } from './validation.js';
 
-/** The description of the pull request that publishes an item's work. */
-function pullBody(item) {
+/**
+ * The description of the pull request that publishes an item's work. `bases`
+ * are the items whose work, not merged yet, the item's branch was started on.
+ */
+function pullBody(item, bases = []) {
+  const named = bases.map((base) => `ticket #${base.id}${base.pull?.number ? ` (pull request #${base.pull.number})` : ''}`).join(', ');
   return [
     item.description.trim(),
     item.acceptance_criteria.trim() ? `**Acceptance criteria**\n\n${item.acceptance_criteria.trim()}` : '',
     item.github_issue ? `Closes #${item.github_issue}` : '',
+    bases.length > 0 ? `**Built on work that is not merged yet:** ${named}. Until that is merged, this pull request shows its commits too. Merge it first.` : '',
     `_Opened by BotTheBuilder for ticket #${item.id}._`,
   ]
     .filter(Boolean)
@@ -57,7 +63,7 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
     try {
       const head = `${pushed.remote.split('/')[0]}:${pushed.branch}`;
       const open = await api.call('GET', `/repos/${pushed.remote}/pulls?state=open&head=${encodeURIComponent(head)}`);
-      const pull = open[0] ?? (await api.call('POST', `/repos/${pushed.remote}/pulls`, { title: item.title, head: pushed.branch, base: pushed.base, body: pullBody(item) }));
+      const pull = open[0] ?? (await api.call('POST', `/repos/${pushed.remote}/pulls`, { title: item.title, head: pushed.branch, base: pushed.base, body: pullBody(item, item.stacked_on.map((id) => db.getItem(id)).filter(Boolean)) }));
       const comment = open[0] ? `Pushed the new commits to pull request #${pull.number}: ${pull.html_url}` : `Opened pull request #${pull.number}: ${pull.html_url}`;
       return db.setPull(item.id, { number: pull.number, url: pull.html_url, repo: pushed.remote, state: 'open', ci: null, note: null, commit: pushed.commit }, { comment });
     } catch (err) {
@@ -100,6 +106,8 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
     db.setPull(item.id, noted);
     const moved = db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null, from: 'Review' });
     if (moved === false && db.getItem(item.id).status !== 'Done') db.addComment(item.id, 'github', text);
+    // The work is going to change: what was built on it goes back to wait for it.
+    if (moved) sendBackBuiltOn(db, item);
   }
 
   /** Brings one item up to date with its pull request: merged or closed, how the checks stand, and whether changes were requested. */
@@ -210,15 +218,18 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
 
   /**
    * What a ticket's branch changes compared with the base branch of its
-   * project's repository: { found, branch, base, files, patch, truncated,
-   * repo }. Nothing is changed by asking.
+   * project's repository, and with the work of the tickets it is built on,
+   * which is not the ticket's own: { found, branch, base, files, patch,
+   * truncated, notes, built_on, repo }. Nothing is changed by asking.
    */
   async function changes(item) {
     assertConfigured();
     const repo = item.project;
     try {
-      const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: configFor(repo).base_branch });
-      return { ...result, repo: repo || launcherStatus().default_repo || '' };
+      // built_on: the tickets whose work is on the branch too and is not this ticket's.
+      const extra = item.stacked_on.length > 0 ? { built_on: item.stacked_on } : {};
+      const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: configFor(repo).base_branch, ...extra });
+      return { ...result, built_on: item.stacked_on, repo: repo || launcherStatus().default_repo || '' };
     } catch (err) {
       if (err.refused) throw new HttpError(409, `The changes of ticket #${item.id} could not be read: ${err.message}`);
       throw new HttpError(502, `The harness launcher did not answer: ${err.message}`);

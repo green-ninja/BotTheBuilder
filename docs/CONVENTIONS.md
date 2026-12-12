@@ -74,7 +74,7 @@ differ, one fails if the generated code map section is stale.
 ```text
 server.js             the entry of the board: createApp (security headers, system routes, the lock on the
                       human's side, error answers) and the startup; it passes on what server/ exports
-server/               the server's code: constants, validation, csv, workflow, auth (token and key),
+server/               the server's code: constants, validation, csv, workflow, stacking, auth (token and key),
                       pipeline-config, clients (launcher, LLM, GitHub, notifications), routes-human, routes-agent,
                       and the harness control (harness-control puts together harness-supervisor,
                       harness-settings and harness-delivery)
@@ -142,7 +142,8 @@ on each file.
   locked with the board key, but the lock can be switched off, and the
   launcher must not depend on it. A caller may supply the agent
   token, a repository name from `listRepos`, the name of a new repository to
-  create, a ticket number and base branch for a merge, a ticket number and a
+  create, a ticket number and base branch for a merge, for a diff also the
+  numbers of the tickets a ticket is built on, a ticket number and a
   GitHub token for a push (which goes only to the repository's own `origin`
   on the GitHub the host names), the number of the slot
   a harness container is started in (within `HARNESS_MAX_PARALLEL`), whether

@@ -1,13 +1,14 @@
 // harness.py end to end, with a stand-in for Aider: one ticket per run, branches, a board that restarts, time limits,
 // failures. Needs python3 and git.
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { DIFF_SCRIPT } from '../launcher.js';
 import { ROOT, TOKEN, python, hasGit, start } from './helpers.js';
 
 /**
@@ -18,7 +19,8 @@ import { ROOT, TOKEN, python, hasGit, start } from './helpers.js';
  * `still-alive` behind if it lived for two and a half seconds. "linger" does the work and ends, but leaves a program
  * running, in a session of its own, that keeps the output open for half a minute (its process id is in `linger.pid`).
  * "latin1" commits a text file that is not UTF-8, and "wreck" deletes the working copy it was started in.
- * Asked for an answer, it writes one into the chat history the way Aider does.
+ * Asked for an answer, it writes one into the chat history the way Aider does. Every call also notes which
+ * work-<ticket>.txt files it found in its working copy (`files`).
  */
 function harnessSetup(t, base) {
   const dir = mkdtempSync(join(tmpdir(), 'btb-harness-'));
@@ -37,13 +39,13 @@ function harnessSetup(t, base) {
   const stubLog = join(dir, 'stub-log.jsonl');
   writeFileSync(stub, `
     import { execFileSync, spawn } from 'node:child_process';
-    import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
     const args = process.argv.slice(2);
     const prompt = readFileSync(args[args.indexOf('--message-file') + 1], 'utf8');
     const id = prompt.match(/ticket #(\\d+)/)[1];
     const ask = args[args.indexOf('--chat-mode') + 1] === 'ask';
     const mode = process.env.STUB_MODE ?? 'work';
-    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode, prompt }) + '\\n');
+    appendFileSync(process.env.STUB_LOG, JSON.stringify({ id, ask, mode, prompt, files: readdirSync('.').filter((name) => name.startsWith('work-')).sort() }) + '\\n');
     if (mode === 'wreck') {
       console.log('tidying up');
       rmSync(process.cwd(), { recursive: true, force: true });
@@ -738,4 +740,78 @@ test('harness.py says on the ticket why it stopped, also for an error nobody for
   front.down = () => null;
   assert.equal((await runHarness({ BOTTHEBUILDER_URL: front.url })).code, 0);
   assert.equal((await item(second)).status, 'Review');
+});
+
+test('a ticket built on work in Review starts from that work, and only its own changes count as its own', { skip: !python || !hasGit ? 'needs python3 and git' : false }, async (t) => {
+  const { human, base, itemIn, db } = await start(t);
+  db.setSetting('harness_config', JSON.stringify({ build_on_review: true }));
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'Plan it.' }, { name: 'Write the code', kind: 'code', prompt: 'Implement the ticket.' }] });
+  const { dir, repo, git, runHarness, stubCalls } = harnessSetup(t, base);
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const twice = async (env) => [await runHarness(env), await runHarness(env)];
+  const mainHead = git('rev-parse', 'main');
+  const model = await itemIn('To Do', { title: 'Data model' });
+  const ui = await itemIn('To Do', { title: 'UI', blocked_by: [model] });
+  const modelBranch = `botthebuilder/${model}-data-model`;
+  const uiBranch = `botthebuilder/${ui}-ui`;
+
+  // The model: planned, written and handed over.
+  for (const run of await twice()) assert.equal(run.code, 0, run.stdout);
+  assert.equal((await item(model)).status, 'Review');
+
+  // The UI is taken although the model is not Done. Its plan is made with the model's work in the working copy,
+  // and that work is not called a change of this ticket.
+  let run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual([(await item(ui)).status, (await item(ui)).pipeline_step, (await item(ui)).stacked_on], ['In Progress', 1, [model]]);
+  const plan = stubCalls().at(-1);
+  assert.deepEqual([plan.id, plan.ask, plan.files], [String(ui), true, [`work-${model}.txt`]]);
+  assert.match(plan.prompt, new RegExp(`# Work this ticket is built on\\n[^#]*\\n- ticket #${model}, branch \`${modelBranch}\`\\nThat work has been merged into this ticket's branch`));
+  assert.ok(plan.prompt.includes('(no code has been changed for this ticket yet)'), plan.prompt);
+  assert.equal(git('branch', '--list', `botthebuilder/${ui}*`), '', 'a step that writes no code pushes nothing');
+
+  // The code step: the model's work is merged into the new branch, and the UI's own commit goes on top.
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  const done = await item(ui);
+  assert.equal(done.status, 'Review');
+  assert.equal(
+    done.comments.at(-2).body,
+    `**Step 2/2 · Write the code**\n\nThe work of ticket #${model} (\`${modelBranch}\`) holds 1 commit(s) that this ticket's branch did not have yet and was merged into \`${uiBranch}\` first.\n\n` +
+      `Committed to \`${uiBranch}\`:\n- stub: work on ticket ${ui}\n\nFiles changed in this step:\n- work-${ui}.txt`,
+  );
+  const summary = done.comments.at(-1).body;
+  assert.ok(summary.includes(`Built on the work of #${model}, which is in Review and not on \`main\` yet.`), summary);
+  assert.ok(summary.includes(`Commits on the branch:\n- stub: work on ticket ${ui}\n\nFiles changed on the branch:\n- work-${ui}.txt\n`), summary);
+  assert.ok(!summary.includes(`work-${model}.txt`) && !summary.includes(`ticket ${model}\n`), 'the model\'s commit and file are not listed as this ticket\'s');
+  assert.equal(git('show', `${uiBranch}:work-${model}.txt`), 'a round of work', 'the branch holds the model\'s work');
+  assert.equal(git('rev-parse', 'main'), mainHead);
+
+  // A first code step that commits nothing has failed, also when the work it is built on was merged in: that is not the ticket's.
+  const empty = await itemIn('To Do', { title: 'Nothing done', blocked_by: [model] });
+  const [planned, coded] = await twice({ STUB_MODE: 'noop' });
+  assert.deepEqual([planned.code, coded.code], [0, 1], coded.stdout);
+  assert.match((await item(empty)).comments.at(-1).body, /Aider finished without committing any change\./);
+  await human('POST', `/api/items/${empty}/move`, { status: 'Backlog' });
+
+  // The model is rejected. The UI goes back and waits; when the model has been reworked, the UI is taken again at
+  // its code step, and what the model gained is merged into its branch first.
+  await human('POST', `/api/items/${model}/move`, { status: 'To Do', comment: 'One more line.' });
+  assert.deepEqual([(await item(ui)).status, (await item(ui)).resume_step, (await item(ui)).blockers_open], ['To Do', 1, [model]]);
+  for (const again of await twice()) assert.equal(again.code, 0, again.stdout);
+  assert.equal((await item(model)).status, 'Review');
+  run = await runHarness();
+  assert.equal(run.code, 0, run.stdout);
+  const reworked = await item(ui);
+  assert.equal(reworked.status, 'Review');
+  assert.match(reworked.comments.at(-2).body, new RegExp(`^\\*\\*Step 2/2 · Write the code\\*\\*\\n\\nThe work of ticket #${model} \\(\`${modelBranch}\`\\) holds 1 commit\\(s\\) that this ticket's branch did not have yet and was merged into \`${uiBranch}\` first\\.\\n\\nCommitted to `));
+  assert.equal(git('show', `${uiBranch}:work-${model}.txt`), 'a round of work\na round of work');
+  const code = stubCalls().at(-1);
+  assert.deepEqual([code.id, code.ask], [String(ui), false]);
+  assert.match(code.prompt, /Comments by "BotTheBuilder" are the board's own/);
+  assert.ok(code.prompt.includes(`work-${ui}.txt`) && !code.prompt.includes(`work-${model}.txt`), 'what was changed for this ticket so far: its own file, not the model\'s');
+
+  // What the human is shown of it: the launcher's diff of the same repository, told what the ticket is built on.
+  const diff = (extra) => spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', REPO_DIR: repo, TICKET_ID: String(ui), WORK_BASE: '', BUILT_ON: String(model), ...extra }, encoding: 'utf8' }).stdout.split('\nPATCH:\n')[0].split('\n').slice(1);
+  assert.deepEqual(diff({}), [`2\t0\twork-${ui}.txt`], 'all of its own work, none of the model\'s');
 });

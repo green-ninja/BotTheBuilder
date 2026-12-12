@@ -76,6 +76,9 @@ const HARNESS_DEFAULTS = {
   diff_chars: 20000,
   diff_parts: 8,
   require_ready: false, // whether the harness leaves To Do tickets alone that say too little (see readyProblems)
+  // Whether a ticket may be started while tickets it waits for are in Review: on top of their work, which is not
+  // on the base branch yet. Read by db/items.js, where it decides which tickets are blocked.
+  build_on_review: false,
   retry_limit: 2, // how often a step is tried again by itself after a passing failure of the model provider
   notify_url: '', // where a message is POSTed when something needs the human; a credential, never returned
   notify_events: NOTIFY_EVENTS, // which events are worth a message
@@ -159,6 +162,10 @@ export function mergeHarnessConfig(current, body, { repos, slots = 1 }) {
   if (body.require_ready !== undefined) {
     if (typeof body.require_ready !== 'boolean') throw new HttpError(422, 'require_ready must be true or false');
     next.require_ready = body.require_ready;
+  }
+  if (body.build_on_review !== undefined) {
+    if (typeof body.build_on_review !== 'boolean') throw new HttpError(422, 'build_on_review must be true or false');
+    next.build_on_review = body.build_on_review;
   }
   if (body.retry_limit !== undefined) {
     if (!Number.isInteger(body.retry_limit) || body.retry_limit < 0 || body.retry_limit > MAX_RETRY_LIMIT) throw new HttpError(422, `retry_limit must be a whole number from 0 (never try again by itself) to ${MAX_RETRY_LIMIT}`);
@@ -321,6 +328,7 @@ export function createHarnessSettings({ db, launcher, loadConfig, currentProject
       diff_chars: config.diff_chars,
       diff_parts: config.diff_parts,
       require_ready: config.require_ready,
+      build_on_review: config.build_on_review,
       retry_limit: config.retry_limit,
       // The address itself is a credential (whoever has it can post there): only whether one is set is told.
       notify_url_set: Boolean(config.notify_url),

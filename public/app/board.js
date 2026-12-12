@@ -74,6 +74,16 @@ function card(item, isNext) {
     const waitsFor = item.blockers_open.map((id) => `#${id}`).join(', ');
     meta.append(el('span', { className: 'badge blocked', textContent: `blocked by ${waitsFor}`, title: `The agent does not take this ticket until ${waitsFor} ${item.blockers_open.length === 1 ? 'is' : 'are'} Done` }));
   }
+  // Work in Review that the ticket is started on instead of waiting for it to be Done (a setting).
+  if (item.builds_on.length > 0 && !['Backlog', 'Done'].includes(item.status)) {
+    const on = item.builds_on.map((id) => `#${id}`).join(', ');
+    const is = item.builds_on.length === 1 ? 'is' : 'are';
+    meta.append(
+      item.status === 'To Do'
+        ? el('span', { className: 'badge files', textContent: `builds on ${on}`, title: `${on} ${is} in Review. The agent starts this ticket on top of that work instead of waiting until it is Done.` })
+        : el('span', { className: 'badge files', textContent: `built on ${on}`, title: `The branch of this ticket was started on the work of ${on}, which ${is} not Done yet. Approve ${on} first.` }),
+    );
+  }
   if (item.status === 'In Progress' && item.claimed_by && item.pipeline_step !== null && state.pipelineSteps.length > 0) {
     const step = Math.min(item.pipeline_step, state.pipelineSteps.length - 1);
     const again = item.pipeline_returns > 0 ? `, sent back ${item.pipeline_returns}×` : '';

@@ -26,7 +26,7 @@ export function launcherClient(baseUrl) {
     createRepo: (name) => call('POST', '/repos', { name }),
     mergeTicket: ({ repo, ticket, base }) => call('POST', '/merge', { repo, ticket, base }),
     pushTicket: ({ repo, ticket, base, token }) => call('POST', '/push', { repo, ticket, base, token }),
-    diffTicket: ({ repo, ticket, base }) => call('POST', '/diff', { repo, ticket, base }),
+    diffTicket: ({ repo, ticket, base, built_on }) => call('POST', '/diff', { repo, ticket, base, built_on }),
     start: ({ agentToken, repo, env, slot = 0, cache = false }) => call('POST', '/start', { agent_token: agentToken, repo, env, slot, cache }),
     // slot: only that container; without it, all of them.
     stop: (slot = null) => call('POST', '/stop', slot === null ? undefined : { slot }),

@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS items (
   digest_upto         INTEGER,
   digest_at           TEXT,
   digest_wanted       INTEGER NOT NULL DEFAULT 0,
-  stage_done          TEXT    NOT NULL DEFAULT '{}'
+  stage_done          TEXT    NOT NULL DEFAULT '{}',
+  stacked_on          TEXT    NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -184,7 +185,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
 // The number of the schema this code works with, kept in the database file as PRAGMA user_version, so that a file
 // says which version of the schema it was last brought to. Raise it by one with every upgrade step that is added
 // below. The steps do not rely on it: each looks at the actual schema.
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 // How many of the copies made before an upgrade are kept beside the database. Older ones are deleted.
 const BACKUPS_KEPT = 3;
@@ -245,6 +246,10 @@ const ADDED_COLUMNS = [
   ['items', 'digest_upto', 'INTEGER'],
   ['items', 'digest_at', 'TEXT'],
   ['items', 'digest_wanted', 'INTEGER NOT NULL DEFAULT 0'],
+  // 1.41: an item can be started on work that is still in Review. stacked_on: the items (a JSON list of ids)
+  // whose work, not yet on the base branch, the item's branch was started on; an id leaves the list when that
+  // item is Done or deleted.
+  ['items', 'stacked_on', "TEXT NOT NULL DEFAULT '[]'"],
 ];
 
 // What the rows that exist already get in a column that has just been added, where the default is not it.

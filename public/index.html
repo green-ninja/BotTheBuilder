@@ -237,6 +237,7 @@
           <div class="box">
             <p id="changes-status" class="hint"></p>
             <ul id="changes-files" class="changes-files"></ul>
+            <p id="changes-note" class="hint" hidden></p>
             <div class="actions">
               <button type="button" id="changes-load">Show Changes</button>
               <button type="button" id="changes-view" hidden>View Diff</button>
@@ -516,6 +517,9 @@
         <div class="form-group">
           <label class="form-row"><span class="row-label">Only take tickets that say enough<small>A description of a sentence or more, and acceptance criteria. Others stay in To Do with a "needs detail" badge.</small></span>
             <input type="checkbox" class="switch" name="require_ready">
+          </label>
+          <label class="form-row"><span class="row-label">Start tickets on work that waits for review<small>A ticket blocked by tickets that are in Review is started on top of their work, instead of waiting until you have approved them.</small></span>
+            <input type="checkbox" class="switch" name="build_on_review">
           </label>
           <label class="form-row"><span class="row-label">Keep a download cache per project<small>Test commands such as "npm ci" need not fetch every package again in each fresh container.</small></span>
             <input type="checkbox" class="switch" name="dep_cache">

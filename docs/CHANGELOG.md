@@ -7,6 +7,73 @@ the files touched. An entry without a ticket number was asked for by the
 owner directly, not through the board; the request is quoted where it was
 recorded.
 
+## 1.41.0
+
+### 2026-12-12 · A ticket can be started on work that still waits for review
+
+The request: "ok implement as suggested", after the suggestion to let a chain
+of tickets run through unattended: "Stacking on a blocker's branch, opt-in.
+[...] rejecting a base ticket makes the tickets built on it stale, so they
+need to pick up the fixed branch and rerun from the code step."
+
+- **The setting.** "Start tickets on work that waits for review" (Settings,
+  pane General; `build_on_review` in the harness settings, off by default).
+  With it, a To Do ticket whose blockers are all Done or in Review is taken.
+  Work can be built on if an agent handed it over, in the same project, with
+  every pipeline step satisfied, and it is not archived. `blockers_open` no
+  longer names such blockers; the new `builds_on` does.
+- **The branch.** The claim stores what the ticket is started on
+  (`items.stacked_on`). The harness starts the ticket's branch from the base
+  branch and merges the branches of those tickets into it: at every `code`
+  step, with the base branch, and resolving conflicts as before; at every
+  other step only in the working copy, so that a plan is made on that work.
+  The prompt has a section that names the tickets and says their work is not
+  to be redone or reported.
+- **Only the ticket's own changes count as its own**: in the diff a step is
+  shown, in the summary and the docs checklist, in the check that the first
+  code step left work, and under Changes on the board. Both the harness
+  (`own_base`) and the launcher (`DIFF_SCRIPT`) compare with what the branch
+  was started from, worked out from the commits it shares with the base
+  branch and with the branches it is built on; where those stand side by
+  side, with their merge, made only to compare with. For a ticket built on
+  nothing the result is the same as before.
+- **Approval in order.** A ticket whose branch holds unapproved work cannot
+  be moved to Done before that work is (409). When a ticket becomes Done or
+  is deleted, it leaves the `stacked_on` lists of the others.
+- **A rejection goes up the chain.** When a ticket leaves Review without
+  becoming Done (on the board, or because of a review or failed checks on
+  GitHub), the tickets built on it that are In Progress or in Review are
+  moved back to To Do by the board, with a comment, to start again at the
+  first code step once it is in Review again; and so on for what was built
+  on them.
+- A pull request for such a ticket names the pull request it is built on.
+  Cards say `builds on #n` (To Do) or `built on #n`; the inspector says the
+  same in a sentence.
+- The database gets the column with `SCHEMA_VERSION` 2; existing tickets are
+  built on nothing.
+
+Files: `db/schema.js`, `db/items.js`, `db.js`, `server/stacking.js` (new),
+`server/routes-human.js`, `server/routes-agent.js`,
+`server/harness-settings.js`, `server/harness-control.js`,
+`server/harness-delivery.js`, `server/clients.js`, `launcher.js`,
+`harness_lib/gitrepo.py`, `harness_lib/run.py`, `harness_lib/diffparts.py`,
+`harness_lib/prompts.py`, `public/index.html`, `public/app.js`,
+`public/app/board.js`, `public/app/inspector.js`, `public/app/settings.js`,
+`scripts/ui-smoke.mjs`, the tests (`agent`, `harness`, `launcher`,
+`launcher-scripts`, `delivery`, `settings`, `database`), `openapi.json`,
+`AGENT_API.md`, `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+`docs/CODEMAP.md`, `docs/CONVENTIONS.md`.
+
+How it was checked: `scripts/check.sh`. The diff script against real git, in
+a repository with a chain, two branches side by side, a base branch that
+moved on, and two branches that do not merge cleanly. `harness.py` end to
+end with the stand-in for Aider. And live, beside the running installation:
+a chain of three tickets through real harness containers with a stand-in for
+Aider, all three in Review without an approval; the first rejected, the
+other two sent back and done again on the changed work; approval in order,
+with everything on `main` at the end. Not checked: a real model on a real
+chain, and how the new badge and switch look in a browser.
+
 ## 1.40.0
 
 ### 2026-12-05 · The rest of the review: smaller files, one set of pipeline rules, tidier documents

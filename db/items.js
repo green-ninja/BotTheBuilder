@@ -11,10 +11,32 @@ const EDITABLE = ['title', 'description', 'acceptance_criteria', 'priority', 'pr
  */
 export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRuns, itemSpend, listNotes }) {
 
-  function toItem(row) {
+  /**
+   * Whether the human lets an item be started on work that is still in Review (the harness setting
+   * build_on_review). It decides which items are blocked, so it is read here, where that is worked out.
+   */
+  function stacking() {
+    try {
+      return JSON.parse(q("SELECT value FROM settings WHERE key = 'harness_config'").get()?.value ?? '{}').build_on_review === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Work that an item can be started on before it is approved: an agent handed it over for review, in the same
+  // project (so on a branch of the same repository), with every pipeline step satisfied, and it is not put away.
+  const canBuildOn = (other, row) => other.status === 'Review' && other.archived_at === null && other.project === row.project && other.pipeline_unresolved === 0 && other.work_repo !== null;
+
+  function toItem(row, stack = stacking()) {
     if (!row) return undefined;
     const blocked_by = JSON.parse(row.blocked_by);
     const { digest_upto, digest_at, ...rest } = row;
+    // The items it waits for that are not Done yet.
+    const open = blocked_by.map((id) => q('SELECT id, status, archived_at, project, pipeline_unresolved, work_repo FROM items WHERE id = ?').get(id)).filter((other) => other && other.status !== 'Done');
+    // The items whose work, in Review and not on the base branch yet, this one is built on. Until it is taken:
+    // those it would be started on now. From then on: those it was started on (stacked_on), until they are Done.
+    const waiting = row.status === 'Backlog' || row.status === 'To Do';
+    const builds_on = waiting ? (stack ? open.filter((other) => canBuildOn(other, row)).map((other) => other.id) : []) : JSON.parse(row.stacked_on);
     return {
       ...rest,
       // The summary that stands in for the older comments when the item is given to a model, or null. Its text
@@ -30,11 +52,11 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
       pull: row.pull ? JSON.parse(row.pull) : null,
       attachment_count: q('SELECT COUNT(*) AS n FROM attachments WHERE item_id = ?').get(row.id).n,
       blocked_by,
-      // Those of them that are not Done yet. While there is one, the item is blocked: no agent may take it.
-      blockers_open: blocked_by.filter((id) => {
-        const status = q('SELECT status FROM items WHERE id = ?').get(id)?.status;
-        return status !== undefined && status !== 'Done';
-      }),
+      stacked_on: JSON.parse(row.stacked_on),
+      builds_on,
+      // Those of them that hold the item back: not Done, and not work it is built on. While there is one, the
+      // item is blocked: no agent may take it.
+      blockers_open: open.map((other) => other.id).filter((id) => !builds_on.includes(id)),
     };
   }
 
@@ -126,9 +148,10 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
     if (archived === 'active') where.push('archived_at IS NULL');
     if (archived === 'only') where.push('archived_at IS NOT NULL');
     const order = byPriority ? 'priority, position, id' : 'position, id';
+    const stack = stacking();
     return q(`SELECT * FROM items ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`)
       .all(...params)
-      .map(toItem);
+      .map((row) => toItem(row, stack));
   }
 
   /**
@@ -184,15 +207,34 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
     });
   }
 
-  /** Deletes an item. Items that were waiting for it no longer are. */
+  /** Deletes an item. Items that were waiting for it no longer are, and none counts as built on it any more. */
   function deleteItem(id) {
     return tx(() => {
       for (const row of q("SELECT id, blocked_by FROM items WHERE blocked_by != '[]'").all()) {
         const rest = JSON.parse(row.blocked_by).filter((other) => other !== id);
         if (rest.length !== JSON.parse(row.blocked_by).length) q('UPDATE items SET blocked_by = ? WHERE id = ?').run(JSON.stringify(rest), row.id);
       }
+      unstack(id);
       return q('DELETE FROM items WHERE id = ?').run(id).changes > 0;
     });
+  }
+
+  // Takes an item out of every list of work that other items are built on: it is Done (its work is on the base
+  // branch, so nothing is "built on" it any more) or deleted. Call inside a transaction.
+  function unstack(id) {
+    for (const row of q("SELECT id, stacked_on FROM items WHERE stacked_on != '[]'").all()) {
+      const list = JSON.parse(row.stacked_on);
+      if (list.includes(id)) q('UPDATE items SET stacked_on = ? WHERE id = ?').run(JSON.stringify(list.filter((other) => other !== id)), row.id);
+    }
+  }
+
+  /** The items whose branch was started on the work of item `id` while that was not Done, whatever column they are in. */
+  function itemsBuiltOn(id) {
+    const stack = stacking();
+    return q("SELECT * FROM items WHERE stacked_on != '[]' ORDER BY id")
+      .all()
+      .filter((row) => JSON.parse(row.stacked_on).includes(id))
+      .map((row) => toItem(row, stack));
   }
 
   /**
@@ -207,6 +249,9 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
    * then happens only if the item is still there, as one conditional UPDATE:
    * if it was moved meanwhile, nothing is changed (no comment either) and the
    * result is false. Returns the item, or undefined if there is none.
+   *
+   * An item that becomes Done is taken out of the lists of work other items
+   * are built on.
    */
   function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null, from } = {}) {
     return tx(() => {
@@ -222,6 +267,7 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
             WHERE id = ? AND status = ?`,
         ).run(to, resumeStep, now(), to, id, from ?? item.status);
         if (changes === 0) return false;
+        if (to === 'Done') unstack(id);
         const detail = resumeStep ? `to start again at pipeline step ${resumeStep + 1}` : null;
         logActivity(id, actor, 'status', { from: item.status, to, detail });
         place(id, to, index);
@@ -241,17 +287,21 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
    */
   function claimItem(id, agent, { step = 0 } = {}) {
     return tx(() => {
+      // The work in Review the item is started on: what its branch will hold besides its own, until that is Done.
+      const stackedOn = getItem(id)?.builds_on ?? [];
       const { changes } = q(
         `UPDATE items
-            SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?,
+            SET status = 'In Progress', claimed_by = ?, assignee = ?, updated_at = ?, stacked_on = ?,
                 round_run = (SELECT COALESCE(MAX(id), 0) FROM runs WHERE item_id = items.id AND ended_at IS NOT NULL),
                 hold_kind = NULL, hold_reason = NULL, budget_grants = 0, retries = 0, retry_at = NULL,
                 pipeline_step = ?, stage_done = '{}', pipeline_returns = 0, pipeline_unresolved = 0, question_at = NULL, resume_step = NULL,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'In Progress')
           WHERE id = ? AND status = 'To Do' AND claimed_by IS NULL AND archived_at IS NULL`,
-      ).run(agent, agent, now(), step, id);
+      ).run(agent, agent, now(), JSON.stringify(stackedOn), step, id);
       if (changes === 0) return false;
-      logActivity(id, agent, 'status', { from: 'To Do', to: 'In Progress', detail: `claimed by ${agent}` });
+      // The wording "claimed by <agent>" is what the list of an item's assignments is read from: it stays first.
+      const onto = stackedOn.length > 0 ? `, built on the work of ${stackedOn.map((other) => `#${other}`).join(', ')}, which is in Review` : '';
+      logActivity(id, agent, 'status', { from: 'To Do', to: 'In Progress', detail: `claimed by ${agent}${onto}` });
       return true;
     });
   }
@@ -424,7 +474,7 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
     const item = getItem(id);
     if (!item) return [];
     const origin = item.replay_of ?? item.id;
-    return q('SELECT * FROM items WHERE id = ? OR replay_of = ? ORDER BY id').all(origin, origin).map(toItem);
+    return q('SELECT * FROM items WHERE id = ? OR replay_of = ? ORDER BY id').all(origin, origin).map((row) => toItem(row));
   }
 
   // --- Pull requests ---------------------------------------------------------
@@ -562,6 +612,7 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
     createItems,
     updateItem,
     deleteItem,
+    itemsBuiltOn,
     moveItem,
     claimItem,
     submitReview,

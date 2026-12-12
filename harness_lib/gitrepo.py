@@ -1,4 +1,11 @@
-"""git: the private clone of the mounted repository, the ticket's branch, merging the base branch, commits, the push."""
+"""git: the private clone of the mounted repository, the ticket's branch, what it is started from, commits, the push.
+
+A ticket's branch is started from the base branch and, if the ticket is built
+on work that is still in Review, from the branches of those tickets as well.
+STARTED_FROM holds them once the ticket's branch is checked out; what the
+ticket itself changed is counted from there (own_base), never from the base
+branch alone.
+"""
 
 import os
 import re
@@ -8,6 +15,12 @@ import time
 
 from . import config
 from .base import ConfigError, TicketFailed, log
+
+
+# What the ticket's branch is started from and kept up to date with: one entry for the base branch, then one for
+# every branch of a ticket it is built on. Each is {"ref", "name" (in words), "ticket" (None for the base branch),
+# "skipped" (it could not be merged into the working copy of this step)}. Set by checkout_ticket_branch.
+STARTED_FROM = []
 
 
 def git(*args, cwd=config.CLONE, check=True):
@@ -91,7 +104,61 @@ def checkout_ticket_branch(item):
         )
     branch = found[0] if found else branch_name(item)
     git("checkout", "--quiet", "-B", branch, "origin/" + (branch if found else config.BASE_BRANCH))
+    STARTED_FROM[:] = [{"ref": "origin/" + config.BASE_BRANCH, "name": "The base branch `%s`" % config.BASE_BRANCH, "ticket": None, "skipped": False}]
+    # The tickets this one is built on: their work is in Review, on their branches, and not on the base branch yet.
+    # One that has no branch (it changed no code, or was merged and removed meanwhile) has nothing to start from.
+    for other in item.get("builds_on") or []:
+        for name in ticket_branches(other):
+            STARTED_FROM.append({"ref": "origin/" + name, "name": "The work of ticket #%d (`%s`)" % (other, name), "ticket": other, "skipped": False})
     return branch, bool(found)
+
+
+def built_on():
+    """The branches of other tickets that this ticket's branch is started from (see STARTED_FROM)."""
+    return [source for source in STARTED_FROM if source["ticket"] is not None]
+
+
+def own_commits():
+    """What selects, for git log and git rev-list, the commits on the ticket's branch that none of what it is started
+    from has: the ticket's own. For a ticket built on nothing that is `origin/<base>..HEAD`."""
+    return ["HEAD", "--not"] + [source["ref"] for source in STARTED_FROM]
+
+
+def own_diff():
+    """The arguments of the git command that prints the ticket's own changes: against the base branch, or, for a
+    ticket built on other tickets' work, against the commit that holds that work too (see own_base)."""
+    return ["diff", own_base(), "HEAD"] if built_on() else ["diff", "origin/%s...HEAD" % config.BASE_BRANCH]
+
+
+def own_base():
+    """The commit the ticket's own changes are counted from.
+
+    Of the base branch, and of each branch the ticket is built on, the
+    ticket's branch holds everything up to the newest commits the two share.
+    Usually one of these commits holds the others (for a ticket built on
+    nothing there is only one: `git diff <it> HEAD` is `git diff
+    origin/<base>...HEAD`). If several stand side by side, their merge is
+    made here, as a commit that is never pushed, to compare with. The same
+    rule as DIFF_SCRIPT in launcher.js: change both.
+    """
+    shared = []
+    for source in STARTED_FROM:
+        # All of them: where each was merged into the other at some time, there is more than one.
+        found = subprocess.run(["git", "merge-base", "--all", source["ref"], "HEAD"], cwd=config.CLONE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if found.returncode == 0:
+            shared += found.stdout.split()
+    if not shared:
+        raise TicketFailed("The ticket's branch has no commit in common with the base branch `%s`." % config.BASE_BRANCH)
+    parts = git("merge-base", "--independent", *shared).split()
+    own = parts[0]
+    for part in parts[1:]:
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", own, part], cwd=config.CLONE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        tree = (merged.stdout.splitlines() or [""])[0].strip()
+        # 0: merged; 1: merged with conflicts (the tree holds the markers); anything else: this git cannot do it.
+        if merged.returncode not in (0, 1) or not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+            break
+        own = git("commit-tree", tree, "-p", own, "-p", part, "-m", "What the ticket was started from")
+    return own
 
 
 def push_branch(branch):
@@ -111,28 +178,53 @@ def push_branch(branch):
         raise TicketFailed("git push origin %s failed:\n%s" % (branch, pushed.stdout.strip()))
 
 
-def merge_base(branch):
-    """Brings the ticket's branch up to date with the base branch, which may have moved on since the ticket was started.
+def merge_started_from(branch, code):
+    """Brings the ticket's branch up to date with what it is started from (STARTED_FROM).
 
-    Returns (how many commits the branch was behind, the files left with
-    conflicts). With conflicts the merge is committed as it is, conflict
-    markers included, so that resolving them is an ordinary edit for the model;
-    nothing of this leaves the working copy unless the step succeeds.
+    A step that writes code (`code`) takes in everything: the base branch,
+    which may have moved on since the ticket was started, and the branches
+    of the tickets it is built on. With conflicts the merge is committed as
+    it is, conflict markers included, so that resolving them is an ordinary
+    edit for the model; nothing of this leaves the working copy unless the
+    step succeeds.
+
+    Any other step changes no code and pushes nothing, so it only makes sure
+    that the work the ticket is built on is in its working copy (it is not,
+    before the first step that writes code): the base branch is left as the
+    branch has it, and a merge that conflicts is given up and noted as
+    skipped, for the next step that writes code to deal with.
+
+    Returns (the sources that were merged, each with "behind": how many of
+    its commits the branch lacked; the files left with conflicts).
     """
-    behind = int(git("rev-list", "--count", "HEAD..origin/" + config.BASE_BRANCH) or 0)
-    if behind == 0:
-        return 0, []
-    merged = subprocess.run(["git", "merge", "--no-edit", "origin/" + config.BASE_BRANCH], cwd=config.CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    if merged.returncode == 0:
-        log("merged %s into %s (it was %d commit(s) ahead)" % (config.BASE_BRANCH, branch, behind))
-        return behind, []
-    conflicted = [path for path in git("diff", "--name-only", "--diff-filter=U").splitlines() if path]
-    if not conflicted:
-        raise TicketFailed("Merging %s into %s failed:\n%s" % (config.BASE_BRANCH, branch, merged.stdout.strip()[-2000:]))
-    git("add", "-A")
-    git("commit", "--quiet", "--no-verify", "-m", "Merge %s into %s (conflicts to resolve)" % (config.BASE_BRANCH, branch))
-    log("merged %s into %s with conflicts in: %s" % (config.BASE_BRANCH, branch, ", ".join(conflicted)))
-    return behind, conflicted
+    merged, conflicted = [], []
+    for source in STARTED_FROM:
+        if not code and source["ticket"] is None:
+            continue
+        behind = int(git("rev-list", "--count", "HEAD..%s" % source["ref"]) or 0)
+        if behind == 0:
+            continue
+        result = subprocess.run(["git", "merge", "--no-edit", source["ref"]], cwd=config.CLONE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        what = source["ref"][len("origin/"):]
+        if result.returncode == 0:
+            log("merged %s into %s (it was %d commit(s) ahead)" % (what, branch, behind))
+            merged.append(dict(source, behind=behind))
+            continue
+        clashing = [path for path in git("diff", "--name-only", "--diff-filter=U").splitlines() if path]
+        if not code:
+            git("merge", "--abort", check=False)
+            git("reset", "--quiet", "--hard")
+            source["skipped"] = True
+            log("%s does not merge into %s without conflicts (%s); this step goes on without it" % (what, branch, ", ".join(clashing) or "see above"))
+            continue
+        if not clashing:
+            raise TicketFailed("Merging %s into %s failed:\n%s" % (what, branch, result.stdout.strip()[-2000:]))
+        git("add", "-A")
+        git("commit", "--quiet", "--no-verify", "-m", "Merge %s into %s (conflicts to resolve)" % (what, branch))
+        log("merged %s into %s with conflicts in: %s" % (what, branch, ", ".join(clashing)))
+        merged.append(dict(source, behind=behind))
+        conflicted += [path for path in clashing if path not in conflicted]
+    return merged, conflicted
 
 
 def unresolved_conflicts(paths):

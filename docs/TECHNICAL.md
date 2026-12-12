@@ -103,7 +103,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
 (1.28); add `items.pull` and `items.github_issue` (1.30); add
 `attachments.source` and `attachments.step` (1.31); add `items.replay_of`,
-`items.run_model` and `items.run_tool` (1.32). The tables `lessons` (1.32)
+`items.run_model` and `items.run_tool` (1.32); add `items.stacked_on` (1.41, with
+`SCHEMA_VERSION` 2). The tables `lessons` (1.32)
 and `review_notes` (1.33) are new, like `plans`. The table `plans` (1.29) is new and is created like any table of a
 new database.
 
@@ -145,6 +146,7 @@ new database.
 | `digest`, `digest_upto`, `digest_at` | TEXT, INTEGER, TEXT | nullable | The summary that stands in for the older comments when the item is given to a model, the id of the last comment it covers, and when it was written. In the API one object `digest` (`upto`, `created_at`, `chars`; in the detail also `body` and `comments`), or null |
 | `stage_done` | TEXT | NOT NULL DEFAULT '{}' | JSON: which steps of the stage the item is on have reported, step index to `done` or `send_back`. An object in the API |
 | `digest_wanted` | INTEGER | NOT NULL DEFAULT 0 | 1 while the human has asked for a summary that is not written yet; a boolean in the API |
+| `stacked_on` | TEXT | NOT NULL DEFAULT '[]' | JSON array of the ids of the items whose work, in Review and not on the base branch, this item's branch was started on. Set by a claim; an id leaves it when that item becomes Done or is deleted. See "Work built on work in Review" |
 
 Index: `items_by_column (status, position)`.
 
@@ -287,7 +289,7 @@ Key/value table.
 | `harness_auto_start` | `1` or `0`; absent means on |
 | `harness_pipeline` | JSON `{steps, max_returns, questions, general_prompt}`: the pipeline steps (`name`, `kind`, `prompt` or `command`), the send-back limit, whether steps may ask the human a question, and the general instructions for every step. Empty or absent means the default pipeline. A bare list of steps, as version 1.6 stored it, is still read |
 | `project_config` | JSON `{ "<project>": { base_branch?, read_files?, aider_args?, delivery?, pipeline? } }`: what each project sets differently from the shared settings. A field that is absent means "as shared"; a project with nothing of its own has no entry. |
-| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit), `dep_cache` and `require_ready` (both off by default), `retry_limit` (default 2), `notify_url` (a credential: stored, never returned) and `notify_events`, `delivery` (`merge` or `pr`), `github_token` (a credential too) and `pr_ci_reject`, and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
+| `harness_config` | JSON with the harness settings edited in the board: `repo` (the current project's name), `model`, `tool` (the coding tool for steps that name none; default `aider`), `base_branch`, `read_files`, `aider_args`, `timeout_minutes`, `max_parallel` (how many tickets are worked on at a time; default 1), the budgets `budget_ticket_usd`, `budget_ticket_tokens`, `budget_day_usd` and `budget_day_tokens` (0 = no limit), `dep_cache` and `require_ready`, `build_on_review` (all three off by default), `retry_limit` (default 2), `notify_url` (a credential: stored, never returned) and `notify_events`, `delivery` (`merge` or `pr`), `github_token` (a credential too) and `pr_ci_reject`, and `variables` (a map of environment variables for Aider, including API keys, unencrypted) |
 
 ## API design
 
@@ -827,9 +829,11 @@ An item can wait for other items: `blocked_by` is a list of item ids, set by
 the human with `POST /api/items` or `PATCH /api/items/:id`.
 
 - Every item is returned with `blockers_open`: those ids of `blocked_by`
-  whose item exists and is not Done (`toItem` in `db.js`). The item is blocked
-  while that list is not empty. It is computed on every read, so moving a
-  blocker in or out of Done takes effect at once, in both directions.
+  whose item exists, is not Done and is not work the item is built on (see
+  "Work built on work in Review"; `toItem` in `db/items.js`). The item is
+  blocked while that list is not empty. It is computed on every read, so
+  moving a blocker in or out of Done takes effect at once, in both
+  directions.
 - A blocked item is not offered or given to an agent: `nextItem` passes over
   it, the claim route answers 409 naming the open blockers, and the
   supervisor's `nextWork` and `waiting` ignore it (so `todo` in
@@ -844,6 +848,53 @@ the human with `POST /api/items` or `PATCH /api/items/:id`.
 - Blockers may belong to other projects. With `merge_on_done` on, Done
   implies merged, which is what makes the dependency useful: the waiting
   item's branch starts from a base branch that contains the blocker's work.
+
+### Work built on work in Review
+
+With the setting `build_on_review` (off by default) an item need not wait
+until its blockers are Done: it is started on top of their work while that
+waits for review ("stacking"). The setting is part of `harness_config`;
+`toItem` reads it there (`stacking`), because it decides what is blocked.
+
+- **What can be built on** (`canBuildOn` in `db/items.js`): a blocker that
+  is in Review, was submitted by an agent (`work_repo` is set), belongs to
+  the same project (its branch is in the same repository), has no
+  unsatisfied step (`pipeline_unresolved` is 0) and is not archived.
+- **`builds_on`**, computed on every read: for an item in Backlog or To Do,
+  its open blockers that can be built on, if the setting is on; for any
+  other item, the stored `stacked_on`. These ids are left out of
+  `blockers_open`, so `nextItem`, the claim route and the supervisor take
+  the item without knowing about any of this.
+- **The claim** (`claimItem`) stores `builds_on` as `stacked_on` in the same
+  UPDATE and says so in the activity log. From then on the list is what the
+  item's branch holds of other items' work. `unstack` removes an id from
+  every such list when that item becomes Done (in `moveItem`: its work is on
+  the base branch then) or is deleted.
+- **The harness** merges the branches of the items in `builds_on` into the
+  item's branch and counts the item's own changes from there; see "What a
+  ticket's branch is started from" under "Harness".
+- **Approval in order** (`assertBaseApproved` in `server/stacking.js`): a
+  move to Done by the human is refused with 409 while `stacked_on` is not
+  empty, whatever the way of delivery. The branch contains the other items'
+  commits, so merging it would deliver work nobody approved. The look at
+  GitHub is not held to this: a pull request that was merged there is merged.
+- **A base that is sent back** (`sendBackBuiltOn`): when an item leaves
+  Review for any column but Done (the move route, and `sendBack` in
+  `harness-delivery.js` for what happened on GitHub), every item that has it
+  in `stacked_on` and is In Progress or in Review is moved to To Do by
+  `BotTheBuilder`, with a comment, and `resume_step` at the first code step
+  (for an In Progress item that had not reached it: at the step it was on).
+  It keeps its `stacked_on`, is blocked until the base is in Review again,
+  and is then claimed anew. The same is done for what was built on it, and
+  so on. Archived items are left alone. A container that is at work on such
+  an item finds its report refused with 409, as when the human takes a
+  ticket away.
+- A pull request for such an item is opened against the base branch, and its
+  text names the items it is built on with their pull requests (`pullBody`).
+
+What it costs: the steps from the code step on are run again for every item
+above a rejected one. What it does not do: it never rebases, and it never
+changes an item that is in Review except by moving it.
 
 ### Settings of one project
 
@@ -1383,15 +1434,30 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
 
 - The supervisor's `changes` asks the launcher's `diffTicket` with the item's
   project as the repository, the item's id and `base_branch` from the
-  settings, exactly as a merge is asked for.
+  settings, exactly as a merge is asked for; for an item that is built on
+  other items' work also their ids (`built_on`: the item's `stacked_on`).
 - The launcher runs the one-off container `botthebuilder-repo-diff` (`diffSpec`: like
   the merge container, but the repository is mounted read-only) with the
-  fixed `DIFF_SCRIPT`. The branch is found by ticket number, as in a merge.
-  The script prints `git diff --numstat` and the patch of
-  `base...branch` (three dots: what the branch added since it left the base),
-  with `--no-ext-diff --no-textconv`, so nothing configured in the repository
-  is run; hooks and the file-system monitor are off as in the merge
-  (`NO_HOOKS`). The patch is cut off after 400,000 bytes (`truncated`).
+  fixed `DIFF_SCRIPT`. The branch is found by ticket number, as in a merge,
+  and so are the branches of the items in `built_on`. The script prints
+  `git diff --numstat` and the patch with `--no-ext-diff --no-textconv`, so
+  nothing configured in the repository is run; hooks and the file-system
+  monitor are off as in the merge (`NO_HOOKS`). The patch is cut off after
+  400,000 bytes (`truncated`).
+- **What the diff is against.** The item's own work is what its branch holds
+  beyond what it was started from: the base branch and the branches it is
+  built on. Of each of those the branch holds everything up to the commits
+  the two share (`git merge-base --all`). `git merge-base --independent`
+  leaves the ones that no other holds. If that is one commit, the diff is
+  against it: for an item built on nothing, exactly `base...branch`. If
+  there are several (two items it is built on; a base branch that moved on
+  and was merged into the branch), the script merges them with
+  `git merge-tree --write-tree` and `git commit-tree` and diffs against the
+  result. The objects this makes go to a temporary object directory
+  (`GIT_OBJECT_DIRECTORY`, with the repository's own as an alternate):
+  nothing is written to the repository. If they do not merge cleanly the
+  result says `base-conflict` in `notes` and the diff may show some of that
+  work.
 - No branch gives `found: false`, not an error. A refusal by the launcher is
   a 409, an unreachable launcher a 502, no launcher a 409.
 - The board renders the patch line by line with `textContent`; the colour of a
@@ -1757,18 +1823,40 @@ Per step:
   applies the limit); 126 and 127 (the program cannot be run) and a timeout
   are failures of the run instead (exit code 1, the ticket is put on hold), because
   repeating the code step cannot fix them.
-- Keeping the branch current (`merge_base`): before a `code` step runs the
-  model, the harness merges `origin/<base branch>` into the ticket's branch if
-  the base branch has commits the branch lacks. A clean merge is just
-  recorded in the step's comment. With conflicts, the merge is committed with
+- What a ticket's branch is started from (`STARTED_FROM` in
+  `harness_lib/gitrepo.py`, set by `checkout_ticket_branch`): the base
+  branch, and for a ticket that is built on work in Review (`builds_on` of
+  the item) the branches of those tickets, found by ticket number. A ticket
+  of that list without a branch is left out.
+- Keeping the branch current (`merge_started_from`): before a `code` step
+  runs the model, the harness merges into the ticket's branch whatever of
+  these has commits the branch lacks: `origin/<base branch>`, then each
+  branch it is built on. A clean merge is just recorded in the step's
+  comment. With conflicts, the merge is committed with
   the conflict markers in place, the conflicted files are added to Aider's
   chat (`--file`) and the prompt gets a section "Merge conflicts to resolve
   first". Afterwards `unresolved_conflicts` looks for lines starting with
   `<<<<<<< ` or `>>>>>>> ` in those files; if any are left the step fails and
   nothing is pushed (the commit with the markers exists only in the
   container's clone). Otherwise the branch, which now contains the base
-  branch, is pushed, so the merge at Done is clean. `analyse` and `test`
-  steps do not merge.
+  branch, is pushed, so the merge at Done is clean. Every other kind of step
+  leaves the base branch as the branch has it and pushes nothing; it only
+  merges the branches the ticket is built on into its working copy, so that
+  a plan or a test made before the first `code` step sees that work. A merge
+  that conflicts there is given up (`git merge --abort`), the prompt says
+  that this work is not in the working copy, and the next `code` step deals
+  with it.
+- What counts as the ticket's own (`own_base`, `own_diff`, `own_commits`):
+  the diff a step is shown, the files and commits of the summary, the docs
+  checklist and the count of commits behind "the first code step must leave
+  work" are all taken against what the branch was started from, not against
+  the base branch alone. For a ticket built on nothing that is
+  `origin/<base>...HEAD`, as before. Otherwise `own_base` finds the commit
+  to compare with by the rule of `DIFF_SCRIPT` (see "Changes of a ticket");
+  the two are written twice, in Python and in shell, and must agree. The
+  prompt of such a ticket has a section "Work this ticket is built on" that
+  names the tickets and branches and says that their work is not to be
+  redone or reported.
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
@@ -1984,6 +2072,13 @@ Aider harness:
   a read-only filesystem and no capabilities, and exposes a fixed set of routes.
   Containers on `agent-net`, including the harness itself, cannot reach the
   launcher.
+- **Reading a ticket's changes.** For a diff, a caller names a repository of
+  the projects folder, a ticket by number, optionally a base branch, the
+  numbers of the tickets it is built on (at most 50 positive integers; their
+  branches are found by number, as the ticket's own is). None of these can
+  be read by git as an option or a path. The helper has the repository
+  read-only and no network, and what it has to create to compare with goes
+  to its own temporary folder.
 - **Pushing.** Delivery by pull request is the one case in which code
   leaves the machine, and only if the human switched it on and stored a
   token. The launcher pushes nothing but a ticket's own `botthebuilder/`
@@ -2285,6 +2380,12 @@ README.
 | A question parks one ticket, not the harness | The human may answer in a minute or tomorrow. Holding the harness for that would stop all work, so the ticket is set aside and the next one is taken; the price is that the harness's agent can hold more than one In Progress ticket at a time. |
 | Any comment by the human answers a pending question | A separate "answer" action would be one more thing to learn, and a human commenting on a ticket that waits for them is answering it in every case that matters. |
 | A dependency is released by Done, not by Review | The point of a dependency is that the later ticket's branch starts from code that contains the earlier work, and that is only so once it is merged, which happens on Done. |
+| Starting on work in Review is a setting, and it merges that work in instead of waiting | With dependencies released only by Done, a chain of tickets moves one ticket per review, which defeats leaving the harness alone. The earlier work exists, on a branch: merging that branch gives the later ticket the same starting point as waiting would. It is off by default because it spends model runs on work that may be rejected. |
+| A ticket built on unapproved work cannot be approved before it | Its branch contains that work. Merging it would put changes on the base branch that the human has not approved, which is the one thing the board exists to prevent. |
+| Rejecting a ticket sends back what was built on it | Work built on something that is about to change may no longer fit, and the human would otherwise review it twice or approve it stale. Moving it back to wait costs the steps from the code step on, once, and needs no rebase: the changed branch is merged in like a base branch that moved on. |
+| Work with an unsatisfied step is not built on | Such a ticket reaches Review marked as suspect. Putting further tickets on top of it would multiply what has to be redone. |
+| A ticket's own changes are counted from what it was started from | The branch of a ticket built on other work holds that work too. A diff against the base branch alone would show the human, and the reviewing model, changes that belong to another ticket. |
+| What a ticket was started from is worked out from the branches, not stored | The commits a branch shares with the base branch and with the branches it is built on say exactly what it took in from each, also after later merges. A stored starting point would have to be kept in step with every merge. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
 | General instructions are a field of the pipeline, placed before each step's own | Role, style and ground rules were being repeated in every step's instructions, or forgotten in some. One field that every step gets, in front of what is specific to the step, keeps them in one place; putting it first lets the step's instructions refine or narrow it. |
 | The assignee is a field of its own, next to `claimed_by` | `claimed_by` has to disappear when the agent lets go, or a stale claim would lock the item; that is exactly when the human wants to know who did the work. Deriving the assignee from the activity log on every read would work for one item but not for a board of cards. So it is stored, set by the claim, and cleared only where the item really is nobody's. |

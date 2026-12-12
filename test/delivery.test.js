@@ -465,6 +465,70 @@ test('the open issues of a project\'s GitHub repository can be imported as Backl
   assert.deepEqual([none.status, none.data.error], [409, 'The issues of "beta" cannot be imported: The repository has no remote named origin, so there is nowhere to push to.']);
 });
 
+test('a pull request for work that is built on other work says so, and a review on GitHub sends back what was built on it', async (t) => {
+  let number = 20;
+  let reviews = [];
+  let checks = [];
+  const byBranch = new Map();
+  const opened = (which) => ({ number: which, html_url: `https://github.com/octo/proj/pull/${which}`, state: 'open', merged: false, head: { sha: `c0ffee${which}` }, base: { ref: 'main' } });
+  const hub = await fakeGitHub(t, {
+    // One pull request per branch: asked again for the same branch, GitHub has it open already.
+    'GET /repos/octo/proj/pulls': (body, url) => [byBranch.get(new URL(url, 'http://github.test').searchParams.get('head').split(':')[1])].filter(Boolean),
+    'POST /repos/octo/proj/pulls': (body) => byBranch.set(body.head, opened((number += 1))).get(body.head),
+    'GET /repos/octo/proj/pulls/21': () => opened(21),
+    'GET /repos/octo/proj/pulls/22': () => opened(22),
+    'GET /repos/octo/proj/commits/c0ffee21/check-runs': () => ({ check_runs: checks }),
+    'GET /repos/octo/proj/commits/c0ffee22/check-runs': () => ({ check_runs: [] }),
+    'GET /repos/octo/proj/pulls/21/reviews': () => reviews,
+    'GET /repos/octo/proj/pulls/22/reviews': () => [],
+    'GET /repos/octo/proj/pulls/21/comments': () => [],
+  });
+  const launcher = fakeLauncher();
+  let clock = Date.parse('2026-12-12T10:00:00Z');
+  const { human, agent, harness } = await start(t, { launcher, now: () => clock, githubApi: hub.url });
+  const next = () => {
+    clock += 61_000;
+    return harness.tick();
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+  const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
+  await human('POST', '/api/harness/auto-start', { enabled: false });
+  await human('PATCH', '/api/harness/config', { repo: 'alpha', github_token: 'ghp_secretsecretsecret', delivery: 'pr', build_on_review: true });
+  const handOver = async (id) => {
+    await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
+    for (const step of [0, 1]) await agent('POST', `/items/${id}/step`, { step, output: 'done' });
+    await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+    await settle();
+  };
+  const model = (await human('POST', '/api/items', { title: 'Data model', description: 'The model.' })).data.id;
+  const ui = (await human('POST', '/api/items', { title: 'UI', description: 'The UI.', blocked_by: [model] })).data.id;
+  for (const id of [model, ui]) await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
+  await handOver(model);
+  await handOver(ui);
+  const bodies = hub.calls.filter((call) => call.key === 'POST /repos/octo/proj/pulls').map((call) => call.body.body);
+  assert.deepEqual(bodies, [
+    `The model.\n\n_Opened by BotTheBuilder for ticket #${model}._`,
+    `The UI.\n\n**Built on work that is not merged yet:** ticket #${model} (pull request #21). Until that is merged, this pull request shows its commits too. Merge it first.\n\n_Opened by BotTheBuilder for ticket #${ui}._`,
+  ]);
+  // The board does not merge the second pull request before the first.
+  const early = await human('POST', `/api/items/${ui}/move`, { status: 'Done' });
+  assert.deepEqual([early.status, /is built on the work of #\d+, which is not Done yet/.test(early.data.error)], [409, true]);
+  assert.ok(!hub.calls.some((call) => call.key.startsWith('PUT ')), 'nothing was merged on GitHub');
+
+  // Checks that fail on the model's pull request send it back, and the UI with it.
+  await human('PATCH', '/api/harness/config', { pr_ci_reject: true });
+  checks = [{ name: 'test', status: 'completed', conclusion: 'failure' }];
+  await next();
+  assert.deepEqual([(await item(model)).status, (await item(ui)).status, (await item(ui)).resume_step, (await item(ui)).comments.at(-1).author], ['To Do', 'To Do', 1, 'BotTheBuilder']);
+  // So does a reviewer who requests changes.
+  checks = [];
+  await handOver(model);
+  reviews = [{ id: 9, state: 'CHANGES_REQUESTED', body: 'Rename it.', user: { login: 'mona' } }];
+  await next();
+  assert.equal((await item(model)).status, 'To Do');
+});
+
 test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
   const launcher = fakeLauncher();
   const { human, agent, harness } = await start(t, { launcher });
@@ -482,6 +546,7 @@ test('the changes of a ticket can be read: the diff of its branch in its own pro
     files: [{ path: 'app.js', added: 2, removed: 1 }],
     patch: 'diff --git a/app.js b/app.js\n+new line\n',
     truncated: false,
+    built_on: [],
     repo: 'alpha',
   });
 

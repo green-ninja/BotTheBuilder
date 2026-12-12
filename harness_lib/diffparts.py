@@ -8,12 +8,17 @@ and the section of a prompt that carries all this.
 import re
 
 from . import config
-from .gitrepo import git
+from .gitrepo import built_on, git, own_diff
 
 
 def full_diff():
-    """The changes on the ticket's branch compared with the base branch, whole."""
-    return git("diff", "origin/%s...HEAD" % config.BASE_BRANCH, check=False)
+    """The changes the ticket made on its branch, whole: compared with the base branch and with the work it is built on."""
+    return git(*own_diff(), check=False)
+
+
+def against():
+    """What the ticket's changes are compared with, in words for a prompt."""
+    return "`%s`%s" % (config.BASE_BRANCH, " and the work this ticket is built on" if built_on() else "")
 
 
 def split_file(text, limit, first=None):
@@ -287,7 +292,7 @@ def changes_section(changes, analyse, agentic, reading=0, notes=()):
         return [
             "",
             "# What has been changed for this ticket so far",
-            "Earlier steps changed these files on the ticket's branch (%d characters of diff against `%s`). The working" % (len(diff), config.BASE_BRANCH),
+            "Earlier steps changed these files on the ticket's branch (%d characters of diff against %s). The working" % (len(diff), against()),
             "copy is in that state: build on it and do not start over. This is what the changes define and call.",
             names,
             "",
@@ -302,7 +307,7 @@ def changes_section(changes, analyse, agentic, reading=0, notes=()):
             "",
             "# Changes made for this ticket so far",
             "The diff against the base branch is %d characters long, too long to show here. Read it yourself, a file at" % len(diff),
-            "a time: `git diff origin/%s...HEAD -- <file>` (without a file name it prints all of it). This index says" % config.BASE_BRANCH,
+            "a time: `%s -- <file>` (without a file name it prints all of it). This index says" % " ".join(["git"] + own_diff()),
             "what it holds, so that you can read it in an order that makes sense and leave nothing out.",
             names,
             "",

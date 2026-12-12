@@ -41,6 +41,7 @@ function renderSettings(config, { full }) {
   if (full) for (const name of SETTINGS_FIELDS) settingsForm.elements[name].value = config[name];
   if (full) settingsForm.elements.merge_on_done.checked = config.merge_on_done;
   if (full) settingsForm.elements.require_ready.checked = config.require_ready;
+  if (full) settingsForm.elements.build_on_review.checked = config.build_on_review;
   if (full) settingsForm.elements.dep_cache.checked = config.dep_cache;
   if (full) settingsForm.elements.max_parallel.value = config.max_parallel;
   settingsForm.elements.max_parallel.max = config.max_parallel_limit;

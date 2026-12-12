@@ -16,7 +16,8 @@ the [README](../README.md).
   [Grooming](#grooming-getting-a-ticket-ready),
   [Planning tickets from a goal](#planning-tickets-from-a-goal),
   [Which ticket the agent takes next](#which-ticket-the-agent-takes-next),
-  [Tickets that depend on each other](#tickets-that-depend-on-each-other),
+  [Tickets that depend on each other](#tickets-that-depend-on-each-other)
+  and [starting on work that waits for review](#starting-on-work-that-waits-for-review),
   [Moving and ordering cards](#moving-and-ordering-cards),
   [Filtering the board](#filtering-the-board),
   [Editing and deleting](#editing-and-deleting), [Archiving](#archiving).
@@ -170,6 +171,9 @@ contrast or less motion, the board follows.
   - An orange `not all steps satisfied` badge on a card in Review means the
     pipeline could not satisfy one of its steps (see "The pipeline").
   - A `next` badge in To Do marks the card the agent will take next.
+  - A `builds on #3` badge in To Do, or `built on #3` once the agent has
+    taken the card, means the ticket is started on top of work that still
+    waits for your review (see "Starting on work that waits for review").
   - Cards in Review also show the docs checklist (see "Reviewing").
   - A card without a background, with a thin outline and an `archived` badge,
     is an archived ticket. You only see these when the **Show** filter
@@ -474,6 +478,9 @@ Tickets**.
   side on tickets that do not build on each other). They are ordinary
   tickets from then on: edit them, reorder them, and drag them to To Do when
   you are happy. Nothing is a ticket until you create it.
+- Each of these tickets normally waits until the ticket before it is Done,
+  so a chain moves one ticket per review of yours. "Starting on work that
+  waits for review" says how to let a chain run through without you.
 - If nothing usable came of it, the sheet says why. **Try Again** repeats
   it; **Discard** drops it. Writing the goal more concretely usually helps
   more than trying again.
@@ -519,6 +526,51 @@ dependency and it keeps the order for you.
 - The board refuses a circle (#3 waits for #5 and #5 for #3), because neither
   could ever start.
 - You can still move a blocked ticket by hand; only the agent is held back.
+
+### Starting on work that waits for review
+
+A chain of tickets (#3, then #4 on top of it, then #5) normally moves one
+ticket per visit of yours: #4 is not started until you have approved #3. If
+you would rather find the whole chain waiting in Review, switch on **Start
+tickets on work that waits for review** in **Settings** (pane "General").
+
+- A ticket in To Do is then taken when every ticket it waits for is Done
+  **or in Review**. Its card says `builds on #3` instead of `blocked by #3`.
+- The agent starts the ticket's branch from your main branch and merges the
+  branch of #3 into it, so the work of #3 is there to build on. Every step
+  is told that this work belongs to another ticket: it is not to be redone,
+  and not to be reported as the ticket's own.
+- Once the ticket is taken, its card says `built on #3`. Under **Changes**
+  and in the agent's summary you see only what the ticket itself changed:
+  the work of #3 is on its branch, but it is left out.
+- **Approve in order.** A ticket that is built on #3 cannot be moved to Done
+  before #3 is: its branch holds the work of #3, and approving it would
+  deliver work you have not approved. The board says so and leaves the
+  ticket in Review. Once #3 is Done, the badge is gone.
+- **If you reject #3,** what was built on it no longer fits. The board sends
+  those tickets back to To Do by itself (the ones in Review and the ones
+  the agent is working on, and what was built on them in turn), each with a
+  comment that says why. They wait until #3 is in Review again and are then
+  taken again at the step that writes the code, where the changed work of
+  #3 is merged into their branch first; the steps after it (review, tests)
+  run again. A ticket that had not got as far as writing code starts again
+  where it was. This repeats the model runs of those steps, which is the
+  price of not waiting for you.
+- Only work that is worth building on counts: handed over by an agent, in
+  the same project, with every pipeline step satisfied (a card marked "not
+  all steps satisfied" releases nothing), and not archived. A ticket that
+  waits for a ticket of another project waits until that one is Done.
+- If two tickets it is built on changed the same lines, the ticket's code
+  step finds a merge conflict and the model is asked to resolve it, as when
+  your main branch has moved on.
+- With delivery by pull request, the ticket's pull request is opened against
+  your main branch and says which pull request it is built on. Until that
+  one is merged, GitHub shows its commits in this one too. Merge them in
+  order.
+- Deleting a ticket that others were built on leaves its work on their
+  branches, from then on as part of their own.
+- Switching the setting off later holds back what has not been started.
+  What has been started goes on.
 
 ## Letting Aider do the work
 
@@ -580,6 +632,7 @@ table says in which pane each one is:
 | Read-only context files (General) | Give Aider files to read but not change on every ticket, such as your conventions: a list separated by commas, used if the files exist. `docs/CONVENTIONS.md` unless you change it. |
 | Extra Aider arguments (General) | Pass further options to Aider, for example `--test-cmd "npm test" --auto-test` to run your tests after each change. |
 | Only take tickets that say enough (General) | Have the harness leave To Do tickets alone that have next to no description or no acceptance criteria. Off unless you switch it on. See "Grooming". |
+| Start tickets on work that waits for review (General) | Let a ticket be started when the tickets it waits for are in Review, on top of their work, instead of waiting until you have approved them. Off unless you switch it on. See "Starting on work that waits for review". |
 | Keep a download cache per project (General) | Make test steps faster: packages your project installs (with `npm ci`, `pip install` and the like) are downloaded once and kept, instead of once per step. Off unless you switch it on. See "Test steps and the harness image" below. |
 | Images attached to tickets (General) | Decide whether the model is shown the images you attach. "Show to models that can see" shows them if the model accepts images, which the line below the group tells you. "Always show to the model" is for a local server that does not report it. "Never show to the model" keeps them away from the model. |
 | The pane Budgets | Limit what the work may use, per ticket and per 24 hours, in US dollars and in tokens. 0 means no limit. See "What it costs, and budgets" below. |
@@ -709,7 +762,8 @@ model can take it, let it work on several at once: open **Settings**, set
   the same project or to different ones.
 - Tickets that build on each other should not run side by side. Say so with
   **Blocked by** in the later ticket; it then waits until the earlier one is
-  Done. Two tickets that change the same lines independently give a merge
+  Done (or in Review, if you let tickets be started on work that waits for
+  review). Two tickets that change the same lines independently give a merge
   conflict when the second one is approved, which the board offers to hand
   back to the agent.
 - **Log** shows one harness at a time; with several at work, choose the
@@ -1223,7 +1277,9 @@ Things to know:
 
 - **The pull request.** The ticket's branch is pushed to the repository's
   remote `origin`, and the pull request is opened against the base branch,
-  with the ticket's description and acceptance criteria as its text.
+  with the ticket's description and acceptance criteria as its text. For a
+  ticket that was started on work still in Review, the text also names the
+  pull request it is built on, to be merged first.
 - **Checks.** About once a minute BotTheBuilder asks GitHub how the pull
   request's checks stand. With "Send failed checks back to the agent"
   switched on, failing checks reject the ticket once per commit, with what
@@ -1386,6 +1442,7 @@ each case.
 | The setup is wrong for certain (no repository, base branch missing, a wrong agent token) | Stops everything until you press **Start** |
 | You pressed **Stop** | Stays stopped until you press **Start** |
 | A step asks you a question | Sets the ticket aside until you answer in a comment |
+| A ticket waits for tickets that are in Review | Leaves it in To Do until you have approved them. With "Start tickets on work that waits for review" switched on, starts it on top of their work instead |
 
 ### When a step fails
 
@@ -1723,6 +1780,9 @@ About the Changes section:
 - A very long diff is cut off after about 400,000 characters. The file list is
   always complete.
 - Looking at the changes never modifies your project folder.
+- For a ticket that is built on work still in Review (see "Starting on work
+  that waits for review"), that work is left out: you see what this ticket
+  changed, compared with your main branch and the work it is built on.
 
 ### Approving
 
@@ -1737,6 +1797,10 @@ up").
 
 You can also drag the card to Done; you will be asked to tick "Docs checked"
 first. The tick is a reminder for you. It is not recorded.
+
+A ticket whose card says `built on #3` is approved after #3: until then the
+board refuses to move it to Done (see "Starting on work that waits for
+review").
 
 ### Notes on single lines
 
@@ -2068,6 +2132,9 @@ The API has an interactive reference at <http://127.0.0.1:8000/docs>
 | A message says to "set the base branch in Settings" | You have a ticket's branch checked out, and your repository has neither a `main` nor a `master` branch that could be taken as its main branch. Enter the name of your main branch as **Base branch** in **Settings**. |
 | I cannot find Aider's changes | Until you approve the ticket they are on the branch named in its summary. Moving the ticket to Done merges them into your main branch. If the ticket is in Done without a green `merged` badge, open it and press **Merge Now** on its Work tab. |
 | A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: press **Send Back** when the board asks whether to send the ticket back to the agent. |
+| A ticket will not move to Done because it "is built on the work of" another | It was started on top of work that is still in Review, and its branch holds that work. Approve the ticket it names first, then this one. |
+| A ticket I had in Review is back in To Do, and I did not move it | A ticket it was built on was rejected or taken out of Review, so its work no longer fits. The ticket's last comment, by BotTheBuilder, names that ticket. It is taken again by itself when that ticket is in Review again. |
+| The changes of a ticket show less than I expect | If the card says `built on #3`, the work of #3 is left out on purpose; open #3 for it. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
 | A ticket is on hold because a run "ended without making progress" | A harness finished without completing its step, so it was not started again for that ticket. Open the ticket, press **Log** on its last harness run (Work tab) to see what happened, then **Resume** (Comments tab). |
 | A ticket keeps going back and forth between two steps | A step keeps finding its requirements unmet. It stops by itself when the send-back limit is used up, and the ticket then reaches Review marked "not all steps satisfied". To stop it sooner press **Stop**, read the latest "sent back" comment, and either add a comment with guidance and press **Start**, or loosen that step's requirement in **Pipeline**. |

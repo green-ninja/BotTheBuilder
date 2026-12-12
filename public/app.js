@@ -271,6 +271,7 @@ settingsForm.addEventListener('submit', async (event) => {
       aider_args: fields.aider_args.value,
       merge_on_done: fields.merge_on_done.checked,
       require_ready: fields.require_ready.checked,
+      build_on_review: fields.build_on_review.checked,
       dep_cache: fields.dep_cache.checked,
       images: fields.images.value,
     },

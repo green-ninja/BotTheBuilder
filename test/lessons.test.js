@@ -1,7 +1,7 @@
 // What surrounds the work on a ticket: suggested follow-ups, plans, lessons from rejections, replays, notes on lines.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parsePatch } from '../public/diff.js';
+import { changesText, parsePatch } from '../public/diff.js';
 import { notesText, planTickets, withoutTickets } from '../server.js';
 import { GOOD_REVIEW, MEDIA, start, fakeLauncher } from './helpers.js';
 
@@ -451,4 +451,24 @@ test('the human can note things on single lines of a ticket\'s changes; a reject
   await agent('POST', `/items/${other}/review`, GOOD_REVIEW);
   for (let n = 1; n <= 50; n++) assert.equal((await human('POST', `/api/items/${other}/notes`, { path: 'a.js', line: n, body: 'x' })).status, 201);
   assert.equal((await human('POST', `/api/items/${other}/notes`, { path: 'a.js', line: 51, body: 'x' })).status, 409);
+});
+
+test('the page says what a ticket\'s changes are compared with', () => {
+  const found = { found: true, branch: 'botthebuilder/7-ui', base: 'main', files: [{ path: 'ui.js', added: 2, removed: 0 }], patch: '', truncated: false, notes: [], built_on: [] };
+  assert.deepEqual(changesText(found, { id: 7 }), {
+    status: 'The branch botthebuilder/7-ui changes 1 file compared with main:',
+    note: '',
+    heading: 'Changes of #7',
+    compared: 'botthebuilder/7-ui compared with main',
+  });
+  assert.equal(changesText({ ...found, files: [] }, { id: 7 }).status, 'The branch botthebuilder/7-ui does not differ from main.');
+  // Built on work in Review: that work is on the branch too, and is said to be left out.
+  const stacked = changesText({ ...found, built_on: [3, 5], files: [found.files[0], found.files[0]] }, { id: 7 });
+  assert.equal(stacked.status, 'The branch botthebuilder/7-ui changes 2 files compared with main and the work of #3, #5, which this ticket is built on:');
+  assert.equal(stacked.compared, 'botthebuilder/7-ui compared with main and the work of #3, #5, which this ticket is built on');
+  // What the diff could not do is said in a sentence.
+  assert.match(changesText({ ...found, notes: ['base-conflict'] }, { id: 7 }).note, /^The work this ticket is built on does not merge cleanly/);
+  // An answer of an older launcher, without the new fields, reads as before.
+  const { notes, built_on, ...old } = found;
+  assert.equal(changesText(old, { id: 7 }).status, 'The branch botthebuilder/7-ui changes 1 file compared with main:');
 });

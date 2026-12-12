@@ -28,7 +28,9 @@ planned, written, reviewed and checked before it ever reaches you.
   satisfied sends the work back until it is.
 - **Built to run overnight.** Several tickets at once if you turn it up. A
   ticket that fails is set aside and the rest carry on, provider hiccups are
-  retried, and you get a message when something needs you.
+  retried, and you get a message when something needs you. Tickets that
+  build on each other need not wait for your review: if you allow it, each
+  is started on top of the one before.
 - **Your models, your budget.** A model on your own machine (llama.cpp,
   Ollama, LM Studio) or a hosted one with your own key, and another one for
   each step if you like. Aider is built in; Claude Code or an agent of your

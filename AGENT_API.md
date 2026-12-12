@@ -88,10 +88,25 @@ curl -s -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H "Content-Type: applic
   (see below). Do not work on it. Go back to step 1.
 
 The human can make an item wait for others. Such an item lists them in
-`blocked_by`, and `blockers_open` names those that are not `Done` yet. While
+`blocked_by`, and `blockers_open` names those that hold it back. While
 `blockers_open` is not empty the item is blocked: `next` never returns it and
 a claim answers `409`. You do not need to do anything about it; it is offered
 once the items it waits for are done.
+
+The human can also let an item be started while items it waits for are still
+in `Review`. Then `builds_on` is not empty: it names the items whose work is
+finished and waiting for review, on their branches (`botthebuilder/<id>-...`
+if the built-in harness made them), and not on the base branch yet. If you
+claim such an item:
+
+- Start your branch from the base branch and merge the branches of the items
+  in `builds_on` into it, so that their work is there to build on.
+- That work is not yours: do not redo, rework or revert it, and do not report
+  it as your change.
+- If one of those items is sent back, the board moves your item back to
+  `To Do` with a comment by `BotTheBuilder` that says so. Stop working on it.
+  It is offered again when that item is in `Review` again: merge its branch
+  into yours once more, and check your work against what changed.
 
 Never start work on an item you have not successfully claimed.
 

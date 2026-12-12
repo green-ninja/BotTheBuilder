@@ -33,9 +33,12 @@ export function createHarnessControl({ db, token, launcher, now = Date.now, dete
   const { publish, publishLater, mergePull, syncPulls, importIssues, deliveryFor, mergesOnDone, deliver, changes } = createDelivery({ db, launcher, now, githubApi, loadConfig, configFor, assertConfigured, launcherStatus });
   const { getConfig, setConfig, createRepo, projects, assertProject } = createHarnessSettings({ db, launcher, loadConfig, currentProject, assertConfigured, reachable, refresh, checkLlm, llmView, launcherStatus, clearRefusal, heardFolders });
 
+  // Whether a ticket may be started on work that is still in Review (the setting; db/items.js acts on it).
+  const buildsOnReview = () => loadConfig().build_on_review === true;
+
   // Asked for from outside (after a pull request was opened), the look at GitHub takes its turn like a tick: both
   // act on what they find.
   const syncPullsInTurn = (options) => inTurn(() => syncPulls(options));
 
-  return { publish, publishLater, mergePull, syncPulls: syncPullsInTurn, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, deliver, changes };
+  return { publish, publishLater, mergePull, syncPulls: syncPullsInTurn, importIssues, deliveryFor, notify, testNotification, forget, view, tick, start, stop, logs, setAutoStart, getConfig, setConfig, createRepo, currentProject, projects, assertProject, sharedProjectSettings, mergesOnDone, buildsOnReview, deliver, changes };
 }

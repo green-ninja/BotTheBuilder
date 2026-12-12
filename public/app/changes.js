@@ -1,7 +1,7 @@
 // What a ticket's branch changes: the list of files in the inspector, and the diff with the human's notes on
 // its lines.
 
-import { parsePatch } from '../diff.js';
+import { changesText, parsePatch } from '../diff.js';
 import { $, api, el, toast } from './dom.js';
 import { refreshPanel } from './inspector.js';
 import { state } from './state.js';
@@ -14,6 +14,7 @@ export function renderChanges() {
   const files = $('#changes-files');
   files.replaceChildren();
   $('#changes-view').hidden = true;
+  $('#changes-note').hidden = true;
   $('#changes-load').textContent = changes ? 'Refresh' : 'Show Changes';
   if (!changes) {
     $('#changes-status').textContent = "See which files this ticket's branch changes, and the diff.";
@@ -29,15 +30,15 @@ export function renderChanges() {
       : 'There is no branch for this ticket yet, so nothing has been changed.';
     return;
   }
-  const count = changes.files.length;
-  $('#changes-status').textContent = count === 0
-    ? `The branch ${changes.branch} does not differ from ${changes.base}.`
-    : `The branch ${changes.branch} changes ${count} file${count === 1 ? '' : 's'} compared with ${changes.base}:`;
+  const text = changesText(changes, state.open.detail);
+  $('#changes-status').textContent = text.status;
+  $('#changes-note').textContent = text.note;
+  $('#changes-note').hidden = text.note === '';
   for (const file of changes.files) {
     const counts = file.added === null ? 'binary' : `+${file.added} −${file.removed}`;
     files.append(el('li', {}, el('span', { className: 'path', textContent: file.path }), el('span', { className: 'counts', textContent: counts })));
   }
-  $('#changes-view').hidden = count === 0;
+  $('#changes-view').hidden = changes.files.length === 0;
 }
 
 /** Asks the server what the open ticket's branch changes. */
@@ -130,8 +131,9 @@ export function showDiff({ keepPlace = false } = {}) {
   if (!changes?.found) return;
   const reviewing = state.open.detail?.status === 'Review' && !state.open.detail?.archived_at;
   const notes = state.open.detail?.notes ?? [];
-  $('#diff-heading').textContent = `Changes of #${state.open.id}`;
-  $('#diff-status').textContent = `${changes.branch} compared with ${changes.base}${changes.repo ? `, in ${changes.repo}` : ''}.${changes.truncated ? ' The diff is long and was cut off; see the rest with git in the project folder.' : ''}`;
+  const said = changesText(changes, state.open.detail);
+  $('#diff-heading').textContent = said.heading;
+  $('#diff-status').textContent = `${said.compared}${changes.repo ? `, in ${changes.repo}` : ''}.${changes.truncated ? ' The diff is long and was cut off; see the rest with git in the project folder.' : ''}${said.note ? ` ${said.note}` : ''}`;
   $('#diff-notes-status').textContent = !reviewing
     ? ''
     : notes.length === 0
