@@ -163,6 +163,7 @@ The body must contain:
 | `docs_updated` | Required, `true` or `false`. |
 | `docs_files` | Required and non-empty when `docs_updated` is `true`: the paths of the doc files you changed. |
 | `docs_skipped_reason` | Required when `docs_updated` is `false`: why no doc needed to change. |
+| `head` | Optional: the full id of the commit your branch stands at (`git rev-parse HEAD`). With it, the human can be shown what changed since their last review when the item comes back to them. |
 
 If you did not update docs, say so honestly:
 

@@ -103,7 +103,8 @@ from the claiming agent or the activity log, and `runs.agent` and
 `items.budget_grants` (1.27); add `items.retries` and `items.retry_at`
 (1.28); add `items.pull` and `items.github_issue` (1.30); add
 `attachments.source` and `attachments.step` (1.31); add `items.replay_of`,
-`items.run_model` and `items.run_tool` (1.32); add `items.stacked_on` (1.41, with
+`items.run_model` and `items.run_tool` (1.32); add `items.stacked_on`,
+`items.submitted_head` and `items.reviewed_head` (1.41, with
 `SCHEMA_VERSION` 2). The tables `lessons` (1.32)
 and `review_notes` (1.33) are new, like `plans`. The table `plans` (1.29) is new and is created like any table of a
 new database.
@@ -147,6 +148,8 @@ new database.
 | `stage_done` | TEXT | NOT NULL DEFAULT '{}' | JSON: which steps of the stage the item is on have reported, step index to `done` or `send_back`. An object in the API |
 | `digest_wanted` | INTEGER | NOT NULL DEFAULT 0 | 1 while the human has asked for a summary that is not written yet; a boolean in the API |
 | `stacked_on` | TEXT | NOT NULL DEFAULT '[]' | JSON array of the ids of the items whose work, in Review and not on the base branch, this item's branch was started on. Set by a claim; an id leaves it when that item becomes Done or is deleted. See "Work built on work in Review" |
+| `submitted_head` | TEXT | nullable | The commit the item's branch stood at when it was last submitted for review, if the agent said so |
+| `reviewed_head` | TEXT | nullable | `submitted_head` as it was when a person last took the item out of Review: what "since the last review" is counted from |
 
 Index: `items_by_column (status, position)`.
 
@@ -1435,7 +1438,9 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
 - The supervisor's `changes` asks the launcher's `diffTicket` with the item's
   project as the repository, the item's id and `base_branch` from the
   settings, exactly as a merge is asked for; for an item that is built on
-  other items' work also their ids (`built_on`: the item's `stacked_on`).
+  other items' work also their ids (`built_on`: the item's `stacked_on`),
+  and with `?since=review` the item's `reviewed_head` (`since`; 409 if there
+  is none).
 - The launcher runs the one-off container `botthebuilder-repo-diff` (`diffSpec`: like
   the merge container, but the repository is mounted read-only) with the
   fixed `DIFF_SCRIPT`. The branch is found by ticket number, as in a merge,
@@ -1458,6 +1463,19 @@ harness as `HARNESS_HISTORY_CHARS`, `HARNESS_DIFF_CHARS` and
   nothing is written to the repository. If they do not merge cleanly the
   result says `base-conflict` in `notes` and the diff may show some of that
   work.
+- **Since the last review.** With `since`, the diff is counted from that
+  commit merged with the commit above ("what the branch held then, brought
+  up to date with what it holds of the others now"), so that a base branch
+  that was merged in between two rounds does not show as the item's change.
+  If that merge has conflicts, the diff is taken from the commit as it
+  stood and `notes` has `since-merged`; if the commit is not in the
+  repository, everything is shown and `notes` has `since-unknown`. `since`
+  in the answer says whether the diff is counted from it.
+- `submitted_head` is set by `submitReview` from the `head` of the agent's
+  review (the harness sends `git rev-parse HEAD` of the branch).
+  `moveItem` copies it to `reviewed_head` when the item leaves Review and
+  the move is somebody's verdict (`seen`): a move by the human, or changes
+  requested on GitHub; not failed checks, and not a move by the board.
 - No branch gives `found: false`, not an error. A refusal by the launcher is
   a 409, an unreachable launcher a 502, no launcher a 409.
 - The board renders the patch line by line with `textContent`; the colour of a
@@ -1857,6 +1875,8 @@ Per step:
   prompt of such a ticket has a section "Work this ticket is built on" that
   names the tickets and branches and says that their work is not to be
   redone or reported.
+- The hand-over (`submit_for_review`) sends the commit the branch stands at
+  as `head`, which the board keeps for "since the last review".
 - Result of a `code` step: the commits Aider made, pushed into the mounted
   repository (a local push; nothing goes to a remote), reported as the list
   of commits and changed files. The first `code` step of the pipeline must
@@ -1966,7 +1986,9 @@ Side effects of moves:
 Review payload rules (`reviewPayload`, 422 on failure): `summary` is a
 non-empty string; `docs_updated` is a boolean; if it is `true`, `docs_files`
 must be a non-empty array of path strings; if it is `false`,
-`docs_skipped_reason` must be a non-empty string.
+`docs_skipped_reason` must be a non-empty string. `head`, if given, is the
+full id of a commit (40 or 64 hexadecimal digits): where the item's branch
+stands, kept as `submitted_head`.
 
 Agents may read items in every column but may comment only on items in To Do,
 In Progress or Review.
@@ -2075,7 +2097,8 @@ Aider harness:
 - **Reading a ticket's changes.** For a diff, a caller names a repository of
   the projects folder, a ticket by number, optionally a base branch, the
   numbers of the tickets it is built on (at most 50 positive integers; their
-  branches are found by number, as the ticket's own is). None of these can
+  branches are found by number, as the ticket's own is) and a commit to
+  count from (40 or 64 hexadecimal digits, nothing else). None of these can
   be read by git as an option or a path. The helper has the repository
   read-only and no network, and what it has to create to compare with goes
   to its own temporary folder.
@@ -2386,6 +2409,8 @@ README.
 | Work with an unsatisfied step is not built on | Such a ticket reaches Review marked as suspect. Putting further tickets on top of it would multiply what has to be redone. |
 | A ticket's own changes are counted from what it was started from | The branch of a ticket built on other work holds that work too. A diff against the base branch alone would show the human, and the reviewing model, changes that belong to another ticket. |
 | What a ticket was started from is worked out from the branches, not stored | The commits a branch shares with the base branch and with the branches it is built on say exactly what it took in from each, also after later merges. A stored starting point would have to be kept in step with every merge. |
+| "Since the last review" counts from a commit the agent reports | The board has no repository. The harness knows where the branch stands when it hands the ticket over; the launcher only ever uses the value as a commit id in a read-only helper. |
+| The diff since the last review leaves out what was merged in | Between two rounds the base branch often moves on and is merged into the ticket's branch. Showing that as the ticket's change would bury the few lines the human asked for. |
 | Only four settings can differ per project | Base branch, context files, Aider arguments and the pipeline are properties of a codebase. Model, keys and time limit are properties of the machine and the user. Keeping the second group shared means there is one place to change a key or a model. |
 | General instructions are a field of the pipeline, placed before each step's own | Role, style and ground rules were being repeated in every step's instructions, or forgotten in some. One field that every step gets, in front of what is specific to the step, keeps them in one place; putting it first lets the step's instructions refine or narrow it. |
 | The assignee is a field of its own, next to `claimed_by` | `claimed_by` has to disappear when the agent lets go, or a stale claim would lock the item; that is exactly when the human wants to know who did the work. Deriving the assignee from the activity log on every read would work for one item but not for a board of cards. So it is stored, set by the claim, and cleared only where the item really is nobody's. |

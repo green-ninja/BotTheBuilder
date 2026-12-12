@@ -755,9 +755,9 @@ test('a ticket built on work in Review starts from that work, and only its own c
   const modelBranch = `botthebuilder/${model}-data-model`;
   const uiBranch = `botthebuilder/${ui}-ui`;
 
-  // The model: planned, written and handed over.
+  // The model: planned, written and handed over, with the commit its branch stands at.
   for (const run of await twice()) assert.equal(run.code, 0, run.stdout);
-  assert.equal((await item(model)).status, 'Review');
+  assert.deepEqual([(await item(model)).status, (await item(model)).submitted_head], ['Review', git('rev-parse', modelBranch)]);
 
   // The UI is taken although the model is not Done. Its plan is made with the model's work in the working copy,
   // and that work is not called a change of this ticket.
@@ -785,7 +785,8 @@ test('a ticket built on work in Review starts from that work, and only its own c
   assert.ok(summary.includes(`Commits on the branch:\n- stub: work on ticket ${ui}\n\nFiles changed on the branch:\n- work-${ui}.txt\n`), summary);
   assert.ok(!summary.includes(`work-${model}.txt`) && !summary.includes(`ticket ${model}\n`), 'the model\'s commit and file are not listed as this ticket\'s');
   assert.equal(git('show', `${uiBranch}:work-${model}.txt`), 'a round of work', 'the branch holds the model\'s work');
-  assert.equal(git('rev-parse', 'main'), mainHead);
+  const firstHead = git('rev-parse', uiBranch);
+  assert.deepEqual([done.submitted_head, git('rev-parse', 'main')], [firstHead, mainHead]);
 
   // A first code step that commits nothing has failed, also when the work it is built on was merged in: that is not the ticket's.
   const empty = await itemIn('To Do', { title: 'Nothing done', blocked_by: [model] });
@@ -814,4 +815,5 @@ test('a ticket built on work in Review starts from that work, and only its own c
   // What the human is shown of it: the launcher's diff of the same repository, told what the ticket is built on.
   const diff = (extra) => spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', REPO_DIR: repo, TICKET_ID: String(ui), WORK_BASE: '', BUILT_ON: String(model), ...extra }, encoding: 'utf8' }).stdout.split('\nPATCH:\n')[0].split('\n').slice(1);
   assert.deepEqual(diff({}), [`2\t0\twork-${ui}.txt`], 'all of its own work, none of the model\'s');
+  assert.deepEqual(diff({ SINCE: firstHead }), ['NOTE: since', `1\t0\twork-${ui}.txt`], 'since it was first handed over: its second round, not what it took in from the model');
 });

@@ -64,15 +64,53 @@ Files: `db/schema.js`, `db/items.js`, `db.js`, `server/stacking.js` (new),
 `AGENT_API.md`, `README.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
 `docs/CODEMAP.md`, `docs/CONVENTIONS.md`.
 
-How it was checked: `scripts/check.sh`. The diff script against real git, in
-a repository with a chain, two branches side by side, a base branch that
-moved on, and two branches that do not merge cleanly. `harness.py` end to
-end with the stand-in for Aider. And live, beside the running installation:
-a chain of three tickets through real harness containers with a stand-in for
+### 2026-12-12 · The changes of a ticket since the last review
+
+The request: the same "ok implement as suggested"; the suggestion was "The
+round-to-round diff. It makes the morning review of a deep stack fast enough
+that stacking pays off."
+
+- The harness reports the commit a ticket's branch stands at when it hands
+  the ticket over (`head` of `POST /api/agent/items/:id/review`, optional
+  for other agents; `items.submitted_head`). When a person takes the ticket
+  out of Review (the human on the board, or a reviewer who requests changes
+  on GitHub), that commit is kept as `items.reviewed_head`. Failed checks
+  and moves by the board itself do not count as a review.
+- `GET /api/items/:id/changes?since=review` shows what changed since that
+  commit. The launcher's diff script counts from the commit brought up to
+  date with what the branch has taken in from elsewhere since, so that a
+  base branch (or a ticket it is built on) that was merged in between two
+  rounds is not shown as the ticket's change. Where the two changed the same
+  lines it shows both and says so (`notes`), and if the commit is gone it
+  shows everything and says that.
+- On the board, the Changes section of a ticket that was reviewed before
+  opens on "Since the last review"; **Show All Changes** and **Show Changes
+  Since Last Review** switch. Notes on lines work in both. The wording is in
+  `changesText` (`public/diff.js`), without DOM access.
+- The diff script no longer picks one of several commits a branch shares
+  with its base where each was merged into the other: it takes all of them.
+  Reading a diff still writes nothing to the repository: what it has to
+  create to compare with goes to a folder of the helper container.
+
+Files: `db/schema.js`, `db/items.js`, `server/validation.js`,
+`server/routes-human.js`, `server/harness-delivery.js`, `launcher.js`,
+`harness_lib/run.py`, `public/diff.js`, `public/app/changes.js`,
+`public/app.js`, `public/index.html`, `scripts/ui-smoke.mjs`, the tests
+(`agent`, `delivery`, `launcher`, `launcher-scripts`, `lessons`, `harness`),
+`openapi.json`, `AGENT_API.md`, `docs/USER_GUIDE.md`, `docs/TECHNICAL.md`,
+`docs/CODEMAP.md`.
+
+How both were checked: `scripts/check.sh` (137 tests, none skipped; 130
+click-through checks). The diff script against real git, in a repository
+with a chain, two branches side by side, a base branch that moved on, a
+rejected base, and the two cases it cannot separate. `harness.py` end to end
+with the stand-in for Aider. And live, beside the running installation: a
+chain of three tickets through real harness containers with a stand-in for
 Aider, all three in Review without an approval; the first rejected, the
-other two sent back and done again on the changed work; approval in order,
-with everything on `main` at the end. Not checked: a real model on a real
-chain, and how the new badge and switch look in a browser.
+other two sent back and done again on the changed work; the diff since the
+review; approval in order, with everything on `main` at the end. Not
+checked: a real model on a real chain, and how the new badge, switch and
+button look in a browser.
 
 ## 1.40.0
 

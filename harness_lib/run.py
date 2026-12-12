@@ -277,6 +277,9 @@ def submit_for_review(item, steps):
         + ["", "The result of each step is in the comments above."]
     )
     review = {"summary": summary, "docs_updated": bool(docs), "docs_files": docs}
+    if existing:
+        # Where the branch stands now: what the human is later shown as changed "since the last review" is counted from here.
+        review["head"] = git("rev-parse", "HEAD")
     if not docs:
         review["docs_skipped_reason"] = "No documentation file was changed on the ticket's branch (no docs/ path, Markdown or OpenAPI file)."
     status, body = api("POST", "/items/%d/review" % item_id, review)

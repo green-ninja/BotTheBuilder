@@ -99,12 +99,13 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
    * it since, their move stands. What GitHub said is then added as a comment
    * for whoever works on the item next, unless the item is Done.
    */
-  function sendBack(item, text, noted) {
+  function sendBack(item, text, noted, { reviewed = false } = {}) {
     const { steps } = loadPipeline(db, item.project);
     const code = steps.findIndex((step) => step.kind === 'code');
     // Seen is seen, moved or not: the same review or commit does not send the item back at a later time.
     db.setPull(item.id, noted);
-    const moved = db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null, from: 'Review' });
+    // reviewed: a person looked at the work as it stands (a review, not a failed check), so "since the last review" counts from here.
+    const moved = db.moveItem(item.id, 'To Do', { actor: 'github', comment: text, resumeStep: code > 0 ? code : null, from: 'Review', seen: reviewed });
     if (moved === false && db.getItem(item.id).status !== 'Done') db.addComment(item.id, 'github', text);
     // The work is going to change: what was built on it goes back to wait for it.
     if (moved) sendBackBuiltOn(db, item);
@@ -143,7 +144,7 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
       const lines = (await api.call('GET', `/repos/${repo}/pulls/${number}/comments?per_page=100`)).filter((entry) => entry.pull_request_review_id === asked.id);
       const inline = lines.map((entry) => `- \`${entry.path}${entry.line ? `:${entry.line}` : ''}\`: ${entry.body}`).join('\n');
       const text = [`Changes were requested on GitHub by ${asked.user?.login ?? 'a reviewer'} in pull request #${number} (${item.pull.url}):`, asked.body?.trim() ?? '', inline].filter(Boolean).join('\n\n');
-      sendBack(item, text, { review: asked.id });
+      sendBack(item, text, { review: asked.id }, { reviewed: true });
       return;
     }
     // Failing checks send the ticket back too, if the human wants that, once for each commit.
@@ -220,14 +221,19 @@ export function createDelivery({ db, launcher, now, githubApi, loadConfig, confi
    * What a ticket's branch changes compared with the base branch of its
    * project's repository, and with the work of the tickets it is built on,
    * which is not the ticket's own: { found, branch, base, files, patch,
-   * truncated, notes, built_on, repo }. Nothing is changed by asking.
+   * truncated, since, notes, built_on, repo }. With `sinceReview`, only what
+   * changed since the commit the human last reviewed. Nothing is changed by
+   * asking.
    */
-  async function changes(item) {
+  async function changes(item, { sinceReview = false } = {}) {
     assertConfigured();
     const repo = item.project;
+    if (sinceReview && !item.reviewed_head) {
+      throw new HttpError(409, `Ticket #${item.id} has not been taken out of Review before with a known commit, so there is nothing to count from. Ask for all its changes instead.`);
+    }
     try {
-      // built_on: the tickets whose work is on the branch too and is not this ticket's.
-      const extra = item.stacked_on.length > 0 ? { built_on: item.stacked_on } : {};
+      // built_on: the tickets whose work is on the branch too and is not this ticket's. since: the commit to count from.
+      const extra = { ...(item.stacked_on.length > 0 ? { built_on: item.stacked_on } : {}), ...(sinceReview ? { since: item.reviewed_head } : {}) };
       const result = await launcher.diffTicket({ repo: repo || undefined, ticket: item.id, base: configFor(repo).base_branch, ...extra });
       return { ...result, built_on: item.stacked_on, repo: repo || launcherStatus().default_repo || '' };
     } catch (err) {

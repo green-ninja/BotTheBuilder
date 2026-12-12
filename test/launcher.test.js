@@ -778,30 +778,32 @@ test('launcher reads a ticket\'s diff through a one-off container that cannot ch
     ],
     patch: patch.trim(),
     truncated: false,
+    since: false,
     notes: [],
   });
   const spec = daemon.diffs[0];
   assert.deepEqual(spec, diffSpec(config, { image: 'botthebuilder:local', repoPath: '/Users/me/code/alpha', ticket: 7, base: '' }));
   assert.deepEqual(spec.Entrypoint, ['sh', '-euc', DIFF_SCRIPT]);
-  assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp', 'BUILT_ON=']);
+  assert.deepEqual(spec.Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp', 'BUILT_ON=', 'SINCE=']);
   assert.deepEqual(spec.HostConfig.Binds, ['/Users/me/code/alpha:/repo:ro'], 'the repository is mounted read-only');
   assert.deepEqual([spec.HostConfig.NetworkMode, spec.HostConfig.ReadonlyRootfs, spec.HostConfig.Privileged, spec.HostConfig.CapDrop], ['none', true, false, ['ALL']]);
   assert.ok(daemon.requests.some((request) => request.includes('/containers/botthebuilder-repo-diff/logs') && request.includes('tail=all')), 'the whole output is read, not just its end');
   assert.equal(daemon.helper, null, 'the helper container is removed afterwards');
 
   daemon.repoDiff = () => ({ exit: 0, output: 'RESULT: nothing\n' });
-  assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { found: false, branch: null, base: 'develop', files: [], patch: '', truncated: false, notes: [] });
+  assert.deepEqual(await launcher.diffTicket({ repo: 'alpha', ticket: 8, base: 'develop' }), { found: false, branch: null, base: 'develop', files: [], patch: '', truncated: false, since: false, notes: [] });
 
-  // A ticket built on other tickets' work: the caller names those tickets by number, nothing that could be read
-  // as an option or a path.
-  for (const request of [{ built_on: '3' }, { built_on: [0] }, { built_on: ['3'] }, { built_on: [3.5] }, { built_on: Array.from({ length: 51 }, (unused, index) => index + 1) }]) {
+  // A ticket built on other tickets' work, and a diff counted from the commit of the last review: the caller
+  // names tickets by number and a commit by its id, nothing that could be read as an option or a path.
+  const head = 'c0ffee'.repeat(7).slice(0, 40);
+  for (const request of [{ built_on: '3' }, { built_on: [0] }, { built_on: ['3'] }, { built_on: [3.5] }, { built_on: Array.from({ length: 51 }, (unused, index) => index + 1) }, { since: 'HEAD' }, { since: 'c0ffee' }, { since: `${head} --output=/repo/x` }, { since: head.toUpperCase() }, { since: 7 }]) {
     await assert.rejects(() => launcher.diffTicket({ repo: 'alpha', ticket: 7, ...request }), Refused, JSON.stringify(request));
   }
   daemon.diffs.length = 0;
-  daemon.repoDiff = () => ({ exit: 0, output: 'RESULT: diff botthebuilder/7-add-export against main\nNOTE: base-conflict\n1\t0\tapp.js\nPATCH:\n+two\n' });
-  const stacked = await launcher.diffTicket({ repo: 'alpha', ticket: 7, built_on: [3, 5] });
-  assert.deepEqual([stacked.notes, stacked.files], [['base-conflict'], [{ path: 'app.js', added: 1, removed: 0 }]]);
-  assert.deepEqual(daemon.diffs[0].Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp', 'BUILT_ON=3 5']);
+  daemon.repoDiff = () => ({ exit: 0, output: 'RESULT: diff botthebuilder/7-add-export against main\nNOTE: base-conflict\nNOTE: since\nNOTE: since-merged\n1\t0\tapp.js\nPATCH:\n+two\n' });
+  const counted = await launcher.diffTicket({ repo: 'alpha', ticket: 7, built_on: [3, 5], since: head });
+  assert.deepEqual([counted.since, counted.notes, counted.files], [true, ['base-conflict', 'since-merged'], [{ path: 'app.js', added: 1, removed: 0 }]]);
+  assert.deepEqual(daemon.diffs[0].Env, ['TICKET_ID=7', 'WORK_BASE=', 'HOME=/tmp', 'BUILT_ON=3 5', `SINCE=${head}`]);
   daemon.repoDiff = () => ({ exit: 0, output: `RESULT: diff botthebuilder/9-x against main\n400000\t0\tbig.txt\nPATCH:\n${'+x\n'.repeat(140_000)}` });
   assert.equal((await launcher.diffTicket({ repo: 'alpha', ticket: 9 })).truncated, true, 'a diff as long as the limit was cut off');
   daemon.repoDiff = () => ({ exit: 3, output: "The base branch 'develop' does not exist in the repository.\n" });

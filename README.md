@@ -40,7 +40,8 @@ planned, written, reviewed and checked before it ever reaches you.
   failures back to the agent; screenshot steps start your app and attach
   pictures of the result to the ticket.
 - **Review that respects your time.** Click a line of the diff, say what is
-  wrong, reject. Turn a rejection into a lesson for every later ticket.
+  wrong, reject. When the ticket comes back, see what changed since. Turn a
+  rejection into a lesson for every later ticket.
   Replay a ticket with another model and compare time, cost and rework.
 - **GitHub, if you want it.** Pull requests opened for you, failing checks and
   review comments handed back to the agent, issues imported as tickets.

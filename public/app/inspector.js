@@ -134,7 +134,7 @@ export async function openItem(id, { force = false } = {}) {
   try {
     const detail = await api('GET', `/api/items/${id}`);
     const another = state.open?.id !== id;
-    state.open = { id, detail: null, loaded: null, changes: null };
+    state.open = { id, detail: null, loaded: null, changes: null, allChanges: false };
     state.pendingFiles = [];
     docsChecked.checked = false;
     commentForm.reset();

@@ -59,7 +59,9 @@ CREATE TABLE IF NOT EXISTS items (
   digest_at           TEXT,
   digest_wanted       INTEGER NOT NULL DEFAULT 0,
   stage_done          TEXT    NOT NULL DEFAULT '{}',
-  stacked_on          TEXT    NOT NULL DEFAULT '[]'
+  stacked_on          TEXT    NOT NULL DEFAULT '[]',
+  submitted_head      TEXT,
+  reviewed_head       TEXT
 );
 CREATE INDEX IF NOT EXISTS items_by_column ON items (status, position);
 
@@ -250,6 +252,11 @@ const ADDED_COLUMNS = [
   // whose work, not yet on the base branch, the item's branch was started on; an id leaves the list when that
   // item is Done or deleted.
   ['items', 'stacked_on', "TEXT NOT NULL DEFAULT '[]'"],
+  // 1.41: the commit an item's branch stood at when it was last handed over for review, and the one the human
+  // last decided on (it stood there when they took the item out of Review): what "since the last review" is
+  // counted from.
+  ['items', 'submitted_head', 'TEXT'],
+  ['items', 'reviewed_head', 'TEXT'],
 ];
 
 // What the rows that exist already get in a column that has just been added, where the default is not it.

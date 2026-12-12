@@ -407,15 +407,18 @@
       "get": {
         "tags": ["Items (human)"],
         "summary": "What the item's branch changes",
-        "description": "The diff of the branch the harness made for this item (botthebuilder/<id>-...) against the base branch of its project's repository: what the branch added since it left the base branch, as a list of files and a patch. Work done on the base branch meanwhile is not part of it, and neither is the work of the items this one is built on (`stacked_on`), although the branch holds it. Nothing is changed by asking; the launcher reads the repository through a short-lived container that mounts it read-only.\n\nThe board shows this in the item's panel under \"Changes\", so that a ticket in Review can be reviewed without leaving the board. `found` is false if the item has no branch: nothing was changed for it yet, or the branch was merged and removed.",
-        "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+        "description": "The diff of the branch the harness made for this item (botthebuilder/<id>-...) against the base branch of its project's repository: what the branch added since it left the base branch, as a list of files and a patch. Work done on the base branch meanwhile is not part of it, and neither is the work of the items this one is built on (`stacked_on`), although the branch holds it. Nothing is changed by asking; the launcher reads the repository through a short-lived container that mounts it read-only.\n\nWith `since=review` the diff shows only what changed since a person last took the item out of Review (`reviewed_head`). Work that was merged into the branch since then, from the base branch or from the items it is built on, is left out where it can be told from the item's own changes.\n\nThe board shows this in the item's panel under \"Changes\", so that a ticket in Review can be reviewed without leaving the board. `found` is false if the item has no branch: nothing was changed for it yet, or the branch was merged and removed.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ItemId" },
+          { "name": "since", "in": "query", "required": false, "schema": { "type": "string", "enum": ["review"] }, "description": "`review`: only what changed since the item was last taken out of Review. 409 if it never was, or the commit it stood at then is not known" }
+        ],
         "responses": {
           "200": {
             "description": "The changes, or `found: false` if the item has no branch",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Changes" },
-                "example": { "found": true, "branch": "botthebuilder/7-add-csv-export", "base": "main", "files": [{ "path": "reports.js", "added": 24, "removed": 2 }, { "path": "docs/CHANGELOG.md", "added": 6, "removed": 0 }], "patch": "diff --git a/reports.js b/reports.js\n--- a/reports.js\n+++ b/reports.js\n@@ -10,2 +10,3 @@\n context\n+added line\n", "truncated": false, "notes": [], "built_on": [], "repo": "my-project" }
+                "example": { "found": true, "branch": "botthebuilder/7-add-csv-export", "base": "main", "files": [{ "path": "reports.js", "added": 24, "removed": 2 }, { "path": "docs/CHANGELOG.md", "added": 6, "removed": 0 }], "patch": "diff --git a/reports.js b/reports.js\n--- a/reports.js\n+++ b/reports.js\n@@ -10,2 +10,3 @@\n context\n+added line\n", "truncated": false, "since": false, "notes": [], "built_on": [], "repo": "my-project" }
               }
             }
           },
@@ -1761,6 +1764,8 @@
           "blockers_open": { "type": "array", "items": { "type": "integer" }, "description": "Those of `blocked_by` that hold the item back: not Done, and not work the item is built on (see `builds_on`). Not empty means the item is blocked: GET /api/agent/next passes over it and a claim answers 409" },
           "builds_on": { "type": "array", "items": { "type": "integer" }, "description": "The items whose work, in Review and not on the base branch yet, this item is built on. For an item in Backlog or To Do: those of `blocked_by` it would be started on if it were taken now, which is only ever any with the setting `build_on_review` (work an agent handed over for review, in the same project, with every pipeline step satisfied, not archived). From the claim on: `stacked_on`. An agent that takes such an item starts its branch from the base branch and merges the branches of these items into it" },
           "stacked_on": { "type": "array", "items": { "type": "integer" }, "description": "The items whose work this item's branch was started on while they were not Done: `builds_on` as it was when the item was claimed. An id leaves the list when that item becomes Done (its work is on the base branch then) or is deleted. While the list is not empty the item cannot be moved to Done, and if one of these items leaves Review without becoming Done, this item is sent back to To Do" },
+          "submitted_head": { "type": ["string", "null"], "description": "The commit the item's branch stood at when it was last submitted for review, if the agent said so (`head` of POST /api/agent/items/{id}/review)" },
+          "reviewed_head": { "type": ["string", "null"], "description": "The commit the item's branch stood at when a person last took the item out of Review (the human on the board, or a reviewer who requested changes on GitHub): what GET /api/items/{id}/changes?since=review counts from. null if that has not happened, or the commit was not known" },
           "question_at": { "type": ["string", "null"], "format": "date-time", "description": "When the agent asked the human a question about this item that is not answered yet; null otherwise. While it is set the agent cannot report a step or submit the item, and the harness works on other tickets. The human's next comment on the item is the answer and clears it" },
           "pull": { "type": ["object", "null"], "description": "The pull request the item's work was published as, or null. number and url; repo (owner/name on GitHub); state (open, merged or closed); ci, how its checks stand as last asked (pending, passing, failing, or none if the repository has no checks; null before the first look); note (the failing checks, or why GitHub could not be asked, or why no pull request could be opened, in which case there is no number); commit (the head commit); review (the id of the last review that requested changes and sent the item back); rejected (the commit whose failing checks sent it back)", "properties": { "number": { "type": "integer" }, "url": { "type": "string" }, "repo": { "type": "string" }, "state": { "type": "string" }, "ci": { "type": ["string", "null"] }, "note": { "type": ["string", "null"] }, "commit": { "type": "string" } } },
           "github_issue": { "type": ["integer", "null"], "description": "The number of the GitHub issue the item was imported from, if it was" },
@@ -2171,7 +2176,8 @@
           "files": { "type": "array", "description": "The files the branch changes", "items": { "type": "object", "required": ["path", "added", "removed"], "properties": { "path": { "type": "string" }, "added": { "type": ["integer", "null"], "description": "Lines added; null for a binary file" }, "removed": { "type": ["integer", "null"], "description": "Lines removed; null for a binary file" } } } },
           "patch": { "type": "string", "description": "The diff in git's unified format. Text written by an agent: display it as text only" },
           "truncated": { "type": "boolean", "description": "True if the patch was cut off because it is longer than about 400,000 bytes" },
-          "notes": { "type": "array", "items": { "type": "string", "enum": ["base-conflict"] }, "description": "What else there is to know about this diff. `base-conflict`: the work the item is built on does not merge cleanly, so some of it may show as changed by the item" },
+          "since": { "type": "boolean", "description": "Whether the diff is counted from the commit of the last review (asked for with `since=review`, and that commit is in the repository)" },
+          "notes": { "type": "array", "items": { "type": "string", "enum": ["since-unknown", "since-merged", "base-conflict"] }, "description": "What else there is to know about this diff. `since-unknown`: the commit of the last review is not in the repository any more, so all changes are shown. `since-merged`: what was merged into the branch since the last review could not be told from the item's own changes, so it is shown as well. `base-conflict`: the work the item is built on does not merge cleanly, so some of it may show as changed by the item" },
           "built_on": { "type": "array", "items": { "type": "integer" }, "description": "The items whose work is on the branch too and was left out of the diff: the item's `stacked_on`" },
           "repo": { "type": "string", "description": "The project (repository) the branch is in" }
         }
@@ -2335,7 +2341,8 @@
           "summary": { "type": "string", "description": "What was done, the branch or PR name, and how to test it. Stored as a comment by the agent" },
           "docs_updated": { "type": "boolean", "description": "true if documentation was updated as part of this change" },
           "docs_files": { "type": "array", "items": { "type": "string" }, "description": "Paths of the updated doc files. Must not be empty when docs_updated is true" },
-          "docs_skipped_reason": { "type": "string", "description": "Why no docs were updated. Required when docs_updated is false" }
+          "docs_skipped_reason": { "type": "string", "description": "Why no docs were updated. Required when docs_updated is false" },
+          "head": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$", "description": "The full id of the commit your branch stands at. Optional. With it, the human can be shown what changed since their last review when the item comes back to them" }
         }
       },
       "Error": {

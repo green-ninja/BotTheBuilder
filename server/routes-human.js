@@ -274,8 +274,12 @@ export function humanRoutes(app, { db, harness, existingItem, sendAttachment }) 
     res.status(204).end();
   });
 
+  // ?since=review: only what changed since the human last took the ticket out of Review.
   app.get('/api/items/:id/changes', async (req, res) => {
-    res.json(await harness.changes(existingItem(req)));
+    const item = existingItem(req);
+    const since = req.query.since;
+    if (since !== undefined && since !== 'review') throw new HttpError(422, 'since must be "review" (what changed since the last review), or be left out');
+    res.json(await harness.changes(item, { sinceReview: since === 'review' }));
   });
 
   app.get('/api/items/:id/runs/:run/log', (req, res) => {

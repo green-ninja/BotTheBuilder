@@ -45,6 +45,7 @@ const REPO_PUSH_CONTAINER = 'botthebuilder-repo-push';
 const LOCAL_HARNESS_IMAGE = 'botthebuilder-harness:local';
 const MAX_DIFF_BYTES = 400_000; // how much of a ticket's diff is handed out
 const MAX_BUILT_ON = 50; // how many tickets a caller may name as the ones a ticket was built on (as many as it can wait for)
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/; // the full id of a commit, as git prints it
 // How long each kind of one-off container may take before it is stopped, in milliseconds. They do small, local
 // things, except the push, which talks to GitHub and may have a large branch to send. Without a limit, one that
 // stalls (a push on a connection that went dead) would never end, and nothing of its kind could be done again.
@@ -214,12 +215,20 @@ echo "RESULT: merged $branch into $base"
  * is built on; a base branch that moved on and was merged in), the diff is
  * against their merge, which is made here only to compare with.
  *
+ * With SINCE (a commit: where the branch stood when the human last reviewed
+ * it) the diff shows what changed since then. It is counted from that commit
+ * brought up to date with what the branch holds of the others now, so that
+ * work merged in from them meanwhile is not shown as the ticket's.
+ *
  * Nothing is written to the repository: the commits made to compare with go
  * to a folder of the container. It prints "RESULT: nothing" if the ticket
  * has no branch, otherwise "RESULT: diff <branch> against <base>", a line
  * "NOTE: <word>" for each thing to know about the diff, one line per changed
  * file (added, removed, path; tab-separated), the line "PATCH:" and the
- * patch, cut off after a fixed size. The one note there is: "base-conflict"
+ * patch, cut off after a fixed size. The notes: "since" (the diff is counted
+ * from SINCE), "since-unknown" (that commit is not in the repository, so the
+ * diff shows everything), "since-merged" (it is counted from SINCE as it
+ * stood, so it also shows what was merged in since) and "base-conflict"
  * (the work the ticket is built on does not merge cleanly, so some of it
  * may show).
  */
@@ -259,6 +268,14 @@ for part in $(git merge-base --independent $shared); do
   own=$(git commit-tree "$tree" -p "$own" -p "$part" -m "What ticket $TICKET_ID was started from")
 done
 from=$own
+if [ -n "\${SINCE:-}" ]; then
+  if git cat-file -e "$SINCE^{commit}" 2>/dev/null; then
+    notes="$notes since"
+    if tree=$(git merge-tree --write-tree "$SINCE" "$own" 2>/dev/null); then from=$tree; else from=$SINCE; notes="$notes since-merged"; fi
+  else
+    notes="$notes since-unknown"
+  fi
+fi
 echo "RESULT: diff $branch against $base"
 for note in $notes; do echo "NOTE: $note"; done
 git -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat "$from" "$head"
@@ -591,13 +608,13 @@ export function mergeSpec(config, { image, repoPath, ticket, base }) {
  * The one-off container that reads a ticket's diff: like the one that merges,
  * but the repository is mounted read-only, so it cannot change anything.
  */
-export function diffSpec(config, { image, repoPath, ticket, base, builtOn = [] }) {
+export function diffSpec(config, { image, repoPath, ticket, base, builtOn = [], since = '' }) {
   const spec = mergeSpec(config, { image, repoPath, ticket, base });
   return {
     ...spec,
     Entrypoint: ['sh', '-euc', DIFF_SCRIPT],
-    // BUILT_ON: the numbers of the tickets whose work the ticket was started on.
-    Env: [...spec.Env, `BUILT_ON=${builtOn.join(' ')}`],
+    // BUILT_ON: the numbers of the tickets whose work the ticket was started on. SINCE: the commit to count from.
+    Env: [...spec.Env, `BUILT_ON=${builtOn.join(' ')}`, `SINCE=${since}`],
     Labels: { 'botthebuilder.role': 'repo-diff' },
     HostConfig: { ...spec.HostConfig, Binds: [`${repoPath}:/repo:ro`] },
   };
@@ -880,23 +897,24 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
    * base branch and with the work of the tickets it was built on. The
    * caller names the repository, the ticket and optionally the base branch,
    * exactly as for a merge; \`built_on\` are the numbers of those tickets
-   * (their branches are found by number, like the ticket's own; see
-   * DIFF_SCRIPT). Returns { found: false }
+   * (their branches are found by number, like the ticket's own) and \`since\`
+   * a commit to count from instead (see DIFF_SCRIPT). Returns { found: false }
    * if the ticket has no branch, else { found, branch, base, files: [{ path,
-   * added, removed }], patch, truncated, notes }; added and removed
-   * are null for a binary file, and \`notes\` says what else there is to
-   * know about the diff.
+   * added, removed }], patch, truncated, since, notes }; added and removed
+   * are null for a binary file, \`since\` says whether the diff is counted
+   * from that commit, and \`notes\` what else there is to know about it.
    */
-  async function diffTicket({ repo, ticket, base = '', built_on: builtOn = [] } = {}) {
+  async function diffTicket({ repo, ticket, base = '', built_on: builtOn = [], since = '' } = {}) {
     if (!Number.isInteger(ticket) || ticket < 1) throw new Refused('ticket must be the number of a ticket');
     if (typeof base !== 'string' || (base !== '' && !/^[A-Za-z0-9][\w./-]{0,199}$/.test(base))) throw new Refused('base must be a branch name');
     if (!Array.isArray(builtOn) || builtOn.length > MAX_BUILT_ON || builtOn.some((id) => !Number.isInteger(id) || id < 1)) throw new Refused(`built_on must be a list of at most ${MAX_BUILT_ON} ticket numbers`);
+    if (typeof since !== 'string' || (since !== '' && !COMMIT_ID.test(since))) throw new Refused('since must be the full id of a commit');
     const repoPath = await resolveRepo(repo);
     const image = await helperImage();
-    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base, builtOn }), { tail: 'all', what: 'Reading the changes' });
+    const { exitCode, output } = await runHelper(REPO_DIFF_CONTAINER, diffSpec(config, { image, repoPath, ticket, base, builtOn, since }), { tail: 'all', what: 'Reading the changes' });
     if (exitCode !== 0) throw new Refused(output.slice(-2000) || `Reading the changes failed with exit code ${exitCode}.`);
     const result = output.match(/^RESULT: diff (.+) against (.+)$/m);
-    if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false, notes: [] };
+    if (!result) return { found: false, branch: null, base: base || null, files: [], patch: '', truncated: false, since: false, notes: [] };
     const rest = output.slice(result.index + result[0].length + 1);
     const split = rest.match(/^PATCH:$/m);
     const stats = split ? rest.slice(0, split.index) : rest;
@@ -908,7 +926,7 @@ export function createLauncher({ docker, config, script = () => readFileSync(HAR
       .filter((parts) => parts.length >= 3)
       .map(([added, removed, ...path]) => ({ path: path.join('\t'), added: count(added), removed: count(removed) }));
     const notes = [...stats.matchAll(/^NOTE: (\S+)$/gm)].map((match) => match[1]);
-    return { found: true, branch: result[1], base: result[2], files, patch, truncated: Buffer.byteLength(patch) >= MAX_DIFF_BYTES - 4, notes };
+    return { found: true, branch: result[1], base: result[2], files, patch, truncated: Buffer.byteLength(patch) >= MAX_DIFF_BYTES - 4, since: notes.includes('since'), notes: notes.filter((note) => note !== 'since') };
   }
 
   /**

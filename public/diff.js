@@ -56,7 +56,9 @@ export function parsePatch(patch) {
  * What the page says about a ticket's changes as the server gave them
  * (`changes`, which was found; `detail` is the ticket). Returns { status:
  * the sentence above the list of files; note: what else there is to know
- * about this diff, or ''; heading and compared: the title and the first
+ * about this diff, or ''; scope: the label of the button that switches
+ * between all changes and those since the last review, or null where there
+ * is nothing to switch to; heading and compared: the title and the first
  * sentence of the diff viewer }.
  */
 export function changesText(changes, detail) {
@@ -67,11 +69,19 @@ export function changesText(changes, detail) {
   const against = `${changes.base}${on ? ` and the work of ${on}, which this ticket is built on` : ''}`;
   const notes = changes.notes ?? [];
   const said = [];
+  if (notes.includes('since-unknown')) said.push('The commit this ticket stood at when it was last reviewed is not in the repository any more, so all its changes are shown.');
+  if (notes.includes('since-merged')) said.push("What was merged into the branch since the last review could not be told from the ticket's own changes, so it is shown as well.");
   if (notes.includes('base-conflict')) said.push('The work this ticket is built on does not merge cleanly, so some of it may be shown as changed by this ticket.');
+  let status;
+  if (changes.since) status = count === 0 ? `Nothing has changed on ${changes.branch} since the last review.` : `Since the last review, ${files} changed on ${changes.branch}:`;
+  else status = count === 0 ? `The branch ${changes.branch} does not differ from ${against}.` : `The branch ${changes.branch} changes ${files} compared with ${against}:`;
+  let scope = null;
+  if (detail?.reviewed_head && !notes.includes('since-unknown')) scope = changes.since ? 'Show All Changes' : 'Show Changes Since Last Review';
   return {
-    status: count === 0 ? `The branch ${changes.branch} does not differ from ${against}.` : `The branch ${changes.branch} changes ${files} compared with ${against}:`,
+    status,
     note: said.join(' '),
-    heading: `Changes of #${detail?.id ?? ''}`,
-    compared: `${changes.branch} compared with ${against}`,
+    scope,
+    heading: `Changes of #${detail?.id ?? ''}${changes.since ? ' Since the Last Review' : ''}`,
+    compared: changes.since ? `What changed on ${changes.branch} since the last review` : `${changes.branch} compared with ${against}`,
   };
 }

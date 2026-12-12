@@ -14,6 +14,7 @@ export function renderChanges() {
   const files = $('#changes-files');
   files.replaceChildren();
   $('#changes-view').hidden = true;
+  $('#changes-scope').hidden = true;
   $('#changes-note').hidden = true;
   $('#changes-load').textContent = changes ? 'Refresh' : 'Show Changes';
   if (!changes) {
@@ -39,6 +40,19 @@ export function renderChanges() {
     files.append(el('li', {}, el('span', { className: 'path', textContent: file.path }), el('span', { className: 'counts', textContent: counts })));
   }
   $('#changes-view').hidden = changes.files.length === 0;
+  // A ticket that was reviewed before: what changed since then, or everything.
+  $('#changes-scope').hidden = text.scope === null;
+  $('#changes-scope').textContent = text.scope ?? '';
+}
+
+// A ticket that comes back from a rejection is shown what changed since the human last looked, unless they ask for all of it.
+const sinceReview = () => Boolean(state.open?.detail?.reviewed_head) && !state.open.allChanges;
+
+/** Switches between the changes since the last review and all changes of the open ticket, and fetches them. */
+export function switchChangesScope() {
+  if (!state.open?.changes?.found) return undefined;
+  state.open.allChanges = Boolean(state.open.changes.since);
+  return loadChanges();
 }
 
 /** Asks the server what the open ticket's branch changes. */
@@ -49,7 +63,7 @@ export async function loadChanges() {
   button.disabled = true;
   let changes;
   try {
-    changes = await api('GET', `/api/items/${id}/changes`);
+    changes = await api('GET', `/api/items/${id}/changes${sinceReview() ? '?since=review' : ''}`);
   } catch (err) {
     changes = { error: err.message };
   }

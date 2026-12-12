@@ -250,10 +250,12 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
    * if it was moved meanwhile, nothing is changed (no comment either) and the
    * result is false. Returns the item, or undefined if there is none.
    *
-   * An item that becomes Done is taken out of the lists of work other items
-   * are built on.
+   * `seen` says whether a move out of Review is somebody's verdict on the
+   * work as it stands (the human's, unless told otherwise): the commit that
+   * was handed over is then noted as the one last reviewed. An item that
+   * becomes Done is taken out of the lists of work other items are built on.
    */
-  function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null, from } = {}) {
+  function moveItem(id, to, { actor = 'human', index, comment, resumeStep = null, from, seen = actor === 'human' } = {}) {
     return tx(() => {
       const item = getItem(id);
       if (!item) return undefined;
@@ -263,9 +265,10 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
         const { changes } = q(
           `UPDATE items SET status = ?, claimed_by = NULL, pipeline_step = NULL, stage_done = '{}', question_at = NULL, resume_step = ?, updated_at = ?,
                   hold_kind = NULL, hold_reason = NULL, retries = 0, retry_at = NULL,
+                  reviewed_head = CASE WHEN ? THEN submitted_head ELSE reviewed_head END,
                   assignee = CASE WHEN ? IN ('Backlog', 'To Do') THEN NULL ELSE assignee END
             WHERE id = ? AND status = ?`,
-        ).run(to, resumeStep, now(), to, id, from ?? item.status);
+        ).run(to, resumeStep, now(), item.status === 'Review' && seen ? 1 : 0, to, id, from ?? item.status);
         if (changes === 0) return false;
         if (to === 'Done') unstack(id);
         const detail = resumeStep ? `to start again at pipeline step ${resumeStep + 1}` : null;
@@ -309,18 +312,19 @@ export function itemStore({ q, tx, now, logActivity }, { listAttachments, listRu
   /**
    * In Progress -> Review, again as one conditional UPDATE. Stores the docs
    * checklist on the item and the summary as a comment by the claiming agent.
+   * `head` is the commit the item's branch stands at, if the agent says so.
    */
-  function submitReview(id, { summary, docs_updated, docs_files, docs_skipped_reason }) {
+  function submitReview(id, { summary, docs_updated, docs_files, docs_skipped_reason, head = null }) {
     return tx(() => {
       const before = getItem(id);
       const { changes } = q(
         `UPDATE items
             SET status = 'Review', claimed_by = NULL, pipeline_step = NULL, stage_done = '{}', question_at = NULL, updated_at = ?, hold_kind = NULL, hold_reason = NULL,
                 retries = 0, retry_at = NULL,
-                docs_updated = ?, docs_files = ?, docs_skipped_reason = ?,
+                docs_updated = ?, docs_files = ?, docs_skipped_reason = ?, submitted_head = ?,
                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM items WHERE status = 'Review')
           WHERE id = ? AND status = 'In Progress' AND archived_at IS NULL`,
-      ).run(now(), docs_updated ? 1 : 0, JSON.stringify(docs_files), docs_skipped_reason, id);
+      ).run(now(), docs_updated ? 1 : 0, JSON.stringify(docs_files), docs_skipped_reason, head, id);
       if (changes === 0) return false;
       const author = before.claimed_by ?? 'agent';
       const detail = docs_updated

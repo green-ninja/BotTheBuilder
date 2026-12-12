@@ -106,6 +106,9 @@ export function statusFilter(value) {
 }
 
 /** Validates the review payload, including the mandatory docs checklist. */
+/** The full id of a git commit, as git prints it: SHA-1 or SHA-256, lower case. */
+export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 export function reviewPayload(body) {
   const summary = requiredText(body.summary, 'summary');
   if (typeof body.docs_updated !== 'boolean') throw new HttpError(422, 'docs_updated is required and must be true or false');
@@ -124,7 +127,13 @@ export function reviewPayload(body) {
     }
     docs_skipped_reason = requiredText(body.docs_skipped_reason, 'docs_skipped_reason', 2000);
   }
-  return { summary, docs_updated: body.docs_updated, docs_files, docs_skipped_reason };
+  // head: the commit the item's branch stands at, so that the human can later be shown what changed since.
+  let head = null;
+  if (body.head !== undefined && body.head !== null) {
+    if (typeof body.head !== 'string' || !COMMIT_ID.test(body.head)) throw new HttpError(422, 'head must be the full id of a commit: 40 (or 64) hexadecimal digits');
+    head = body.head;
+  }
+  return { summary, docs_updated: body.docs_updated, docs_files, docs_skipped_reason, head };
 }
 
 // ---------------------------------------------------------------------------

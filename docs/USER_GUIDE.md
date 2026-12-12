@@ -40,8 +40,8 @@ the [README](../README.md).
   [Following the agent's work](#following-the-agents-work),
   [When the agent asks you a question](#when-the-agent-asks-you-a-question),
   [Follow-up tickets the agent suggests](#follow-up-tickets-the-agent-suggests),
-  [Reviewing](#reviewing) (approving, notes on lines, rejecting, lessons,
-  replays),
+  [Reviewing](#reviewing) (what changed since the last review, approving,
+  notes on lines, rejecting, lessons, replays),
   [Taking a ticket back from the agent](#taking-a-ticket-back-from-the-agent).
 - **Running the tool:**
   [Keeping a copy of your data](#keeping-a-copy-of-your-data) and
@@ -1784,6 +1784,29 @@ About the Changes section:
   that waits for review"), that work is left out: you see what this ticket
   changed, compared with your main branch and the work it is built on.
 
+### What changed since the last review
+
+When a ticket you rejected comes back to Review, you have read most of its
+changes before. The **Changes** section of such a ticket opens on what
+changed since you took it out of Review: "Since the last review, 2 files
+changed on ...". **View Diff** shows that diff, and you can put notes on its
+lines as on any other. **Show All Changes** switches to everything the
+ticket changed, and **Show Changes Since Last Review** back.
+
+- "The last review" is the last time a person took the ticket out of
+  Review: you on the board, or a reviewer who requested changes on GitHub. A
+  ticket that was sent back by a failed check, or because a ticket it is
+  built on was rejected, was not looked at then, so nothing is counted from
+  there.
+- What came into the branch from elsewhere since then (your main branch
+  moved on, or a ticket it is built on changed) is not shown as the ticket's
+  change. Where the two cannot be told apart, because both changed the same
+  lines, the diff shows them together and says so.
+- The commit a ticket stands at is noted when the harness hands it over for
+  review. For a ticket that was handed over by an earlier version, or by an
+  agent of your own that does not say which commit its branch stands at,
+  all changes are shown, as before.
+
 ### Approving
 
 Click **Approve** at the foot of the inspector. A sheet shows the docs
@@ -2134,7 +2157,7 @@ The API has an interactive reference at <http://127.0.0.1:8000/docs>
 | A ticket will not move to Done | Its work could not be merged; the red message says why. Usually you have uncommitted changes in the project folder that the merge would overwrite, or your main branch conflicts with the ticket's work. Nothing was changed. For uncommitted changes: commit them and approve again. For a conflict: press **Send Back** when the board asks whether to send the ticket back to the agent. |
 | A ticket will not move to Done because it "is built on the work of" another | It was started on top of work that is still in Review, and its branch holds that work. Approve the ticket it names first, then this one. |
 | A ticket I had in Review is back in To Do, and I did not move it | A ticket it was built on was rejected or taken out of Review, so its work no longer fits. The ticket's last comment, by BotTheBuilder, names that ticket. It is taken again by itself when that ticket is in Review again. |
-| The changes of a ticket show less than I expect | If the card says `built on #3`, the work of #3 is left out on purpose; open #3 for it. |
+| The changes of a ticket show less than I expect | If the line above the files begins "Since the last review", you are shown what changed since you rejected the ticket: press **Show All Changes**. If the card says `built on #3`, the work of #3 is left out on purpose; open #3 for it. |
 | The ticket is Done and merged, but I still do not see the files | Your project folder is probably on another branch. Run `git checkout main` there (or whichever your base branch is). |
 | A ticket is on hold because a run "ended without making progress" | A harness finished without completing its step, so it was not started again for that ticket. Open the ticket, press **Log** on its last harness run (Work tab) to see what happened, then **Resume** (Comments tab). |
 | A ticket keeps going back and forth between two steps | A step keeps finding its requirements unmet. It stops by itself when the send-back limit is used up, and the ticket then reaches Review marked "not all steps satisfied". To stop it sooner press **Stop**, read the latest "sent back" comment, and either add a comment with guidance and press **Start**, or loosen that step's requirement in **Pipeline**. |

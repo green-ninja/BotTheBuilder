@@ -143,7 +143,8 @@ on each file.
   launcher must not depend on it. A caller may supply the agent
   token, a repository name from `listRepos`, the name of a new repository to
   create, a ticket number and base branch for a merge, for a diff also the
-  numbers of the tickets a ticket is built on, a ticket number and a
+  numbers of the tickets a ticket is built on and the id of a commit to
+  count from, a ticket number and a
   GitHub token for a push (which goes only to the repository's own `origin`
   on the GitHub the host names), the number of the slot
   a harness container is started in (within `HARNESS_MAX_PARALLEL`), whether

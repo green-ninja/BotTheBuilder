@@ -492,20 +492,21 @@ test('a pull request for work that is built on other work says so, and a review 
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
   const item = async (id) => (await human('GET', `/api/items/${id}`)).data;
+  const head = (digit) => String(digit).repeat(40);
   await human('PUT', '/api/harness/pipeline', { steps: [{ name: 'Plan', kind: 'analyse', prompt: 'p' }, { name: 'Build', kind: 'code', prompt: 'b' }] });
   await human('POST', '/api/harness/auto-start', { enabled: false });
   await human('PATCH', '/api/harness/config', { repo: 'alpha', github_token: 'ghp_secretsecretsecret', delivery: 'pr', build_on_review: true });
-  const handOver = async (id) => {
+  const handOver = async (id, digit) => {
     await agent('POST', `/items/${id}/claim`, { agent: 'aider' });
     for (const step of [0, 1]) await agent('POST', `/items/${id}/step`, { step, output: 'done' });
-    await agent('POST', `/items/${id}/review`, GOOD_REVIEW);
+    await agent('POST', `/items/${id}/review`, { ...GOOD_REVIEW, head: head(digit) });
     await settle();
   };
   const model = (await human('POST', '/api/items', { title: 'Data model', description: 'The model.' })).data.id;
   const ui = (await human('POST', '/api/items', { title: 'UI', description: 'The UI.', blocked_by: [model] })).data.id;
   for (const id of [model, ui]) await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
-  await handOver(model);
-  await handOver(ui);
+  await handOver(model, 1);
+  await handOver(ui, 2);
   const bodies = hub.calls.filter((call) => call.key === 'POST /repos/octo/proj/pulls').map((call) => call.body.body);
   assert.deepEqual(bodies, [
     `The model.\n\n_Opened by BotTheBuilder for ticket #${model}._`,
@@ -516,17 +517,17 @@ test('a pull request for work that is built on other work says so, and a review 
   assert.deepEqual([early.status, /is built on the work of #\d+, which is not Done yet/.test(early.data.error)], [409, true]);
   assert.ok(!hub.calls.some((call) => call.key.startsWith('PUT ')), 'nothing was merged on GitHub');
 
-  // Checks that fail on the model's pull request send it back, and the UI with it.
+  // Checks that fail on the model's pull request send it back, and the UI with it. Nobody looked at either.
   await human('PATCH', '/api/harness/config', { pr_ci_reject: true });
   checks = [{ name: 'test', status: 'completed', conclusion: 'failure' }];
   await next();
-  assert.deepEqual([(await item(model)).status, (await item(ui)).status, (await item(ui)).resume_step, (await item(ui)).comments.at(-1).author], ['To Do', 'To Do', 1, 'BotTheBuilder']);
-  // So does a reviewer who requests changes.
+  assert.deepEqual([(await item(model)).status, (await item(model)).reviewed_head, (await item(ui)).status, (await item(ui)).resume_step, (await item(ui)).comments.at(-1).author], ['To Do', null, 'To Do', 1, 'BotTheBuilder']);
+  // A reviewer who requests changes has looked: "since the last review" counts from there.
   checks = [];
-  await handOver(model);
+  await handOver(model, 3);
   reviews = [{ id: 9, state: 'CHANGES_REQUESTED', body: 'Rename it.', user: { login: 'mona' } }];
   await next();
-  assert.equal((await item(model)).status, 'To Do');
+  assert.deepEqual([(await item(model)).status, (await item(model)).reviewed_head], ['To Do', head(3)]);
 });
 
 test('the changes of a ticket can be read: the diff of its branch in its own project', async (t) => {
@@ -549,6 +550,11 @@ test('the changes of a ticket can be read: the diff of its branch in its own pro
     built_on: [],
     repo: 'alpha',
   });
+  // Since the last review: only for a ticket that was reviewed, and nothing else can be asked for.
+  const never = await human('GET', `/api/items/${id}/changes?since=review`);
+  assert.deepEqual([never.status, /has not been taken out of Review before/.test(never.data.error)], [409, true]);
+  assert.equal((await human('GET', `/api/items/${id}/changes?since=c0ffee`)).status, 422);
+  assert.equal(launcher.diffs.length, 1, 'neither reached the launcher');
 
   launcher.diffFinds = false;
   const none = (await human('GET', `/api/items/${id}/changes`)).data;

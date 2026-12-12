@@ -22,9 +22,14 @@ let logCalls = 0; // how often the log of the harness was asked for; each answer
 const launcher = {
   status: async () => ({ state: 'idle', exit_code: null, default_repo: '', env_names: [], agent: 'aider', projects_dir: '/projects', repos: ['alpha', 'webGame'], max_slots: 1 }),
   start: async () => launcher.status(), stop: async () => launcher.status(), logs: async () => `line ${++logCalls}`, repos: async () => ({ projects_dir: '/projects', repos: ['alpha', 'webGame'], default_repo: '' }),
-  // What a ticket's branch changes.
-  diffTicket: async ({ ticket }) => ({ found: true, branch: `botthebuilder/${ticket}-reworked`, base: 'main', files: [{ path: 'ui.js', added: 3, removed: 0 }, { path: 'ui.css', added: 2, removed: 1 }], patch: 'diff --git a/ui.js b/ui.js\n--- a/ui.js\n+++ b/ui.js\n@@ -1 +1,2 @@\n one\n+two\n', truncated: false, notes: [] }),
+  // What a ticket's branch changes: one file since the last review, two in all.
+  diffTicket: async ({ ticket, since }) => {
+    diffs.push({ ticket, since });
+    const files = since ? [{ path: 'ui.js', added: 1, removed: 0 }] : [{ path: 'ui.js', added: 3, removed: 0 }, { path: 'ui.css', added: 2, removed: 1 }];
+    return { found: true, branch: `botthebuilder/${ticket}-reworked`, base: 'main', files, patch: 'diff --git a/ui.js b/ui.js\n--- a/ui.js\n+++ b/ui.js\n@@ -1 +1,2 @@\n one\n+two\n', truncated: false, since: Boolean(since), notes: [] };
+  },
 };
+const diffs = []; // what the launcher was asked to compare
 const harness = createHarnessControl({ db, token: 'tok', launcher });
 const app = createApp({ db, token: 'tok', harness });
 const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -406,7 +411,7 @@ check('what the server or the browser refuses keeps the sheet open', $('#setting
 await click($('#settings-close'));
 same('Cancel closes it without saving', [$('#settings-dialog').hasAttribute('open'), (await (await fetch('/api/harness/config')).json()).timeout_minutes > 0], [false, true]);
 
-// --- tickets started on work that waits for review
+// --- tickets started on work that waits for review, and what changed since the last review
 await press(',');
 await wait(300);
 check('Settings has the switch for starting tickets on work in Review, off to begin with', $('#settings-form [name=build_on_review]')?.checked === false);
@@ -418,11 +423,30 @@ const human = async (method, path, body) => (await fetch(path, { method, headers
 const reworked = await human('POST', '/api/items', { title: 'Reworked', project: 'alpha' });
 const onTop = await human('POST', '/api/items', { title: 'On top of it', project: 'alpha', blocked_by: [reworked.id] });
 for (const id of [reworked.id, onTop.id]) await human('POST', `/api/items/${id}/move`, { status: 'To Do' });
-await agent(`/items/${reworked.id}/claim`, { agent: 'aider' });
-await agent(`/items/${reworked.id}/review`, { summary: 'Done.', docs_updated: false, docs_skipped_reason: 'No docs.' });
+const handOver = async (id, head) => {
+  await agent(`/items/${id}/claim`, { agent: 'aider' });
+  await agent(`/items/${id}/review`, { summary: 'Done.', docs_updated: false, docs_skipped_reason: 'No docs.', head });
+};
+await handOver(reworked.id, 'a'.repeat(40));
+await human('POST', `/api/items/${reworked.id}/move`, { status: 'To Do', comment: 'One more thing.' });
+await handOver(reworked.id, 'b'.repeat(40));
 await wait(3400);
 const cardOf = (id) => $$('.card').find((card) => card.dataset.id === String(id));
 same('a ticket whose blocker is in Review says what it will be started on, and is not called blocked', [cardOf(onTop.id)?.querySelector('.badge.files')?.textContent, [...(cardOf(onTop.id)?.querySelectorAll('.badge') ?? [])].some((badge) => badge.textContent.startsWith('blocked by'))], [`builds on #${reworked.id}`, false]);
+await click(cardOf(reworked.id));
+await wait(500);
+await click($('#panel-tabs [data-pane=work]'));
+same('a ticket that was reviewed before opens on what changed since', [$('#changes-status').textContent, $('#changes-scope').hidden, $('#changes-scope').textContent, $$('#changes-files li').length], [`Since the last review, 1 file changed on botthebuilder/${reworked.id}-reworked:`, false, 'Show All Changes', 1]);
+same('the launcher was asked to count from the commit of that review', diffs.at(-1), { ticket: reworked.id, since: 'a'.repeat(40) });
+await click($('#changes-view'));
+same('the diff says so too', [$('#diff-dialog').hasAttribute('open'), $('#diff-heading').textContent, $('#diff-status').textContent.startsWith(`What changed on botthebuilder/${reworked.id}-reworked since the last review`)], [true, `Changes of #${reworked.id} Since the Last Review`, true]);
+await click($('#diff-close'));
+await click($('#changes-scope'));
+await wait(300);
+same('one button shows all changes instead', [$('#changes-status').textContent, $('#changes-scope').textContent, $$('#changes-files li').length, diffs.at(-1).since], [`The branch botthebuilder/${reworked.id}-reworked changes 2 files compared with main:`, 'Show Changes Since Last Review', 2, undefined]);
+await click($('#changes-scope'));
+await wait(300);
+same('and goes back', [$('#changes-scope').textContent, $$('#changes-files li').length], ['Show All Changes', 1]);
 await agent(`/items/${onTop.id}/claim`, { agent: 'aider' });
 await click(cardOf(onTop.id));
 await wait(500);
@@ -430,7 +454,7 @@ same('the ticket that was started on it says what it is built on', $('#blocked-s
 await click($('#panel-tabs [data-pane=work]'));
 await click($('#changes-load'));
 await wait(300);
-same('its changes are compared with that work too', $('#changes-status').textContent, `The branch botthebuilder/${onTop.id}-reworked changes 2 files compared with main and the work of #${reworked.id}, which this ticket is built on:`);
+same('its changes are compared with that work too, and it was never reviewed', [$('#changes-status').textContent, $('#changes-scope').hidden], [`The branch botthebuilder/${onTop.id}-reworked changes 2 files compared with main and the work of #${reworked.id}, which this ticket is built on:`, true]);
 await press('Escape');
 same('no box of the browser was used', boxes, []);
 

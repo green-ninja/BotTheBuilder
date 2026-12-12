@@ -524,7 +524,7 @@ test('the diff script shows what a ticket branch changed, and nothing else', { s
   assert.equal(two.stdout.trim(), 'Ticket #7 has more than one branch in the repository (botthebuilder/7-feature botthebuilder/7-renamed), so it is not clear which one holds its work. Delete the ones that do not (git branch -D <name>), then try again.');
 });
 
-test('the diff script leaves out the work a ticket is built on', { skip: !hasGit ? 'needs git' : false }, (t) => {
+test('the diff script leaves out the work a ticket is built on, and can count from the last review', { skip: !hasGit ? 'needs git' : false }, (t) => {
   const root = mkdtempSync(join(tmpdir(), 'btb-diff-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
@@ -541,8 +541,8 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   git('config', 'user.name', 'Test Human');
   git('config', 'user.email', 'human@example.test');
   commit('README.md', '# Project\n', 'initial');
-  const diff = (ticket, { on = '' } = {}) => {
-    const run = spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { ...env, REPO_DIR: repo, TICKET_ID: String(ticket), WORK_BASE: '', BUILT_ON: on }, encoding: 'utf8' });
+  const diff = (ticket, { on = '', since = '' } = {}) => {
+    const run = spawnSync('sh', ['-euc', DIFF_SCRIPT], { env: { ...env, REPO_DIR: repo, TICKET_ID: String(ticket), WORK_BASE: '', BUILT_ON: on, SINCE: since }, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stdout + run.stderr);
     const [head, patch] = run.stdout.split('\nPATCH:\n');
     const lines = head.split('\n').slice(1);
@@ -554,7 +554,7 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   git('checkout', '--quiet', '-b', 'botthebuilder/3-model');
   commit('model.txt', 'model v1\n', 'the model');
   git('checkout', '--quiet', '-b', 'botthebuilder/4-ui');
-  commit('ui.txt', 'the ui\n', 'the ui');
+  const reviewed = commit('ui.txt', 'the ui\n', 'the ui');
   const before = state();
   assert.deepEqual(diff(4).files, ['1\t0\tmodel.txt', '1\t0\tui.txt'], 'against the base branch alone it shows the work of ticket 3 as well');
   const own = diff(4, { on: '3' });
@@ -569,6 +569,11 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   git('merge', '--quiet', '--no-edit', 'botthebuilder/3-model');
   commit('ui.txt', 'the ui\nfor model v2\n', 'the ui, adapted');
   assert.deepEqual(diff(4, { on: '3' }).files, ['2\t0\tui.txt'], 'all of its own work, and still none of ticket 3');
+  const since = diff(4, { on: '3', since: reviewed });
+  assert.deepEqual([since.notes, since.files], [['since'], ['1\t0\tui.txt']], 'since the last review: what it changed itself, not what it took in from ticket 3');
+  assert.ok(since.patch.includes('+for model v2') && !since.patch.includes('model.txt'), since.patch);
+  const gone = diff(4, { on: '3', since: 'f'.repeat(40) });
+  assert.deepEqual([gone.notes, gone.files], [['since-unknown'], ['2\t0\tui.txt']], 'a commit that is not there: everything is shown, and it says so');
 
   // The base branch moved on and was merged into the ticket's branch: that is not the ticket's work either.
   git('checkout', '--quiet', 'main');
@@ -576,6 +581,7 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   git('checkout', '--quiet', 'botthebuilder/4-ui');
   git('merge', '--quiet', '--no-edit', 'main');
   assert.deepEqual(diff(4, { on: '3' }).files, ['2\t0\tui.txt'], 'compared with the merge of the base branch and the work it is built on');
+  assert.deepEqual(diff(4, { on: '3', since: reviewed }).files, ['1\t0\tui.txt']);
 
   // A ticket built on two others, which stand side by side.
   git('checkout', '--quiet', '-b', 'botthebuilder/5-api', 'main');
@@ -594,6 +600,17 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   assert.deepEqual(diff(4).files, ['2\t0\tui.txt']);
   assert.deepEqual(diff(4, { on: '3' }).files, ['2\t0\tui.txt']);
 
+  // What was merged in since the last review cannot always be told from the ticket's own changes: where the two
+  // changed the same lines. Then the diff is counted from the reviewed commit as it stood, and says so.
+  git('checkout', '--quiet', '-b', 'botthebuilder/8-notes', 'main');
+  const first = commit('other.txt', 'human work, with a note\n', 'a note');
+  git('checkout', '--quiet', 'main');
+  commit('other.txt', 'more human work\n', 'human: more work');
+  git('checkout', '--quiet', 'botthebuilder/8-notes');
+  assert.throws(() => git('merge', '--quiet', '--no-edit', 'main'));
+  commit('other.txt', 'more human work, with a note\n', 'Merge main (conflicts resolved)');
+  const mixed = diff(8, { since: first });
+  assert.deepEqual([mixed.notes, mixed.files], [['since', 'since-merged'], ['1\t1\tother.txt']]);
 
   // Two tickets it is built on that change the same line: what it started from cannot be put together cleanly.
   git('checkout', '--quiet', '-b', 'botthebuilder/10-left', 'main');
@@ -614,5 +631,6 @@ test('the diff script leaves out the work a ticket is built on', { skip: !hasGit
   assert.notEqual(before, after, 'the test itself changed the repository');
   const quiet = state();
   diff(12, { on: '10 11' });
+  diff(8, { since: first });
   assert.equal(state(), quiet, 'reading a diff writes nothing to the repository: no ref, no file, no object');
 });

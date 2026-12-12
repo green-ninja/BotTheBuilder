@@ -125,13 +125,13 @@ test('an upgrade of the database happens whole or not at all, repairs what an ea
 
     // What earlier versions could leave behind when they were stopped between two statements of one step: the
     // first column of the step is there, a later one is not. They looked at the first only, so this was never repaired.
-    const half = [['items', 'pipeline_unresolved'], ['items', 'merged_at'], ['items', 'budget_grants'], ['items', 'retry_at'], ['items', 'github_issue'], ['items', 'run_tool'], ['items', 'digest_wanted'], ['items', 'stacked_on'], ['runs', 'model'], ['runs', 'tokens_received'], ['attachments', 'step']];
+    const half = [['items', 'pipeline_unresolved'], ['items', 'merged_at'], ['items', 'budget_grants'], ['items', 'retry_at'], ['items', 'github_issue'], ['items', 'run_tool'], ['items', 'digest_wanted'], ['items', 'stacked_on'], ['items', 'reviewed_head'], ['runs', 'model'], ['runs', 'tokens_received'], ['attachments', 'step']];
     for (const [table, column] of half) raw.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     raw.close();
     db = openDb(file);
     assert.equal(db.getItem(id).title, 'Kept through every upgrade');
     assert.deepEqual([db.getItem(id).pipeline_unresolved, db.getItem(id).merged_at, db.getItem(id).budget_grants], [false, null, 0], 'the columns that were missing are there, with their defaults');
-    assert.deepEqual([db.getItem(id).stacked_on, db.getItem(id).builds_on], [[], []], 'also that of 1.41: nothing is built on anything');
+    assert.deepEqual([db.getItem(id).stacked_on, db.getItem(id).builds_on, db.getItem(id).submitted_head, db.getItem(id).reviewed_head], [[], [], null, null], 'also those of 1.41: nothing is built on anything, and no commit is known');
     db.startRun({ item_id: id, project: '', step: 0, step_name: 'Plan', step_kind: 'analyse', returns: 0, model: 'sonnet', started_at: '2026-12-05T10:00:00.000Z' });
     assert.equal(db.noteRunUsage(id, { tokens_sent: 10, tokens_received: 5, cost_usd: 0.01 }), true);
     db.close();
