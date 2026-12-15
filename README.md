@@ -1,4 +1,4 @@
-<img width="1445" height="535" alt="Screenshot 2026-12-03 at 22 40 44" src="https://github.com/user-attachments/assets/6b77ea41-b3c6-4f8c-b62e-0df523b41d4a" />
+<img width="1728" height="919" alt="Screenshot 2026-12-15 at 20 26 18" src="https://github.com/user-attachments/assets/4ba9df22-0288-4e53-a9ea-7362b9d95530" />
 
 # BotTheBuilder
 
